@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { whatsappUrl } from "@/config/site";
-import logoMark from "@/assets/logo-earnest-mark.png";
+import logoHorizontal from "@/assets/logo-earnest-horizontal.png";
 
 type RouteTo =
   | "/about"
@@ -331,25 +331,15 @@ export function SiteHeader() {
       className="sticky top-0 z-50 w-full border-b border-border/60 bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70"
     >
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-        <Link to="/" className="flex items-center gap-2.5" onClick={() => setActiveMegaMenu(null)}>
-          {/* 公司logo要大啲 (docx p1): 40px -> 56px on mobile (+40%) and 60px from sm
-              up (+50%), the range the brief asked for, set separately per breakpoint.
-              width/height carry the largest rendered size so the box is reserved
-              before CSS lands — the header grows a little but nothing shifts. */}
+        <Link to="/" className="flex items-center" onClick={() => setActiveMegaMenu(null)}>
           <img
-            src={logoMark}
-            alt=""
-            width={60}
-            height={60}
+            src={logoHorizontal}
+            alt="晉誠地產 Earnest Property Agency Ltd."
+            width={800}
+            height={227}
             fetchPriority="high"
-            className="h-14 w-14 object-contain sm:h-[60px] sm:w-[60px]"
+            className="h-12 w-auto object-contain sm:h-14"
           />
-          <div className="flex flex-col leading-none">
-            <span className="text-base font-bold tracking-tight text-primary">晉誠地產</span>
-            <span className="text-[10px] font-medium tracking-widest text-muted-foreground">
-              EARNEST PROPERTY
-            </span>
-          </div>
         </Link>
 
         <nav className="relative hidden items-center gap-1 lg:flex" aria-label="主選單">

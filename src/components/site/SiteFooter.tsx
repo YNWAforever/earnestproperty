@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { MapPin, Phone, Mail } from "lucide-react";
 import { SITE_BRANCHES, SITE_CONTACT } from "@/config/site";
-import logoMark from "@/assets/logo-earnest-mark.png";
+import logoSquare from "@/assets/logo-earnest-full.png";
 
 export function SiteFooter() {
   return (
@@ -9,18 +9,14 @@ export function SiteFooter() {
       <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
         <div className="grid gap-10 md:grid-cols-2 lg:grid-cols-4">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div>
               <img
-                src={logoMark}
-                alt=""
-                width={48}
-                height={48}
-                className="h-12 w-12 object-contain"
+                src={logoSquare}
+                alt="晉誠地產 Earnest Property Agency Ltd."
+                width={800}
+                height={800}
+                className="h-32 w-32 bg-white p-1 object-contain"
               />
-              <div className="flex flex-col leading-none">
-                <span className="text-base font-bold">晉誠地產</span>
-                <span className="text-[10px] tracking-widest opacity-70">EARNEST PROPERTY</span>
-              </div>
             </div>
             <p className="mt-4 text-sm leading-relaxed opacity-80">
               深井．青山公路．汀九我哋比你更熟。
