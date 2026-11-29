@@ -124,6 +124,47 @@ if (!listing?.listing_no) {
 }
 
 const listingNo = listing.listing_no;
+
+// Public listing numbers: one fixture that MUST redirect (single active offering
+// under the public number) and one that MUST NOT (several active offerings).
+const [aliasFixture = null] = await sql
+  .query(
+    `WITH active_counts AS (
+       SELECT member.public_listing_no, count(*)::int AS active_members
+       FROM property_public_members member
+       JOIN properties p ON p.id = member.property_id
+       WHERE p.status = 'active'
+       GROUP BY member.public_listing_no
+     )
+     SELECT p.listing_no, member.public_listing_no
+     FROM properties p
+     JOIN property_public_members member ON member.property_id = p.id
+     JOIN active_counts counts ON counts.public_listing_no = member.public_listing_no
+     WHERE p.status = 'active'
+       AND counts.active_members = 1
+       AND p.listing_no <> member.public_listing_no
+     ORDER BY p.last_seen_at DESC NULLS LAST, p.updated_at DESC NULLS LAST
+     LIMIT 1`,
+  )
+  .catch(() => []);
+const [ambiguousFixture = null] = await sql
+  .query(
+    `WITH active_counts AS (
+       SELECT member.public_listing_no, count(*)::int AS active_members
+       FROM property_public_members member
+       JOIN properties p ON p.id = member.property_id
+       WHERE p.status = 'active'
+       GROUP BY member.public_listing_no
+     )
+     SELECT p.listing_no, member.public_listing_no
+     FROM properties p
+     JOIN property_public_members member ON member.property_id = p.id
+     JOIN active_counts counts ON counts.public_listing_no = member.public_listing_no
+     WHERE p.status = 'active' AND counts.active_members > 1
+     ORDER BY p.last_seen_at DESC NULLS LAST, p.updated_at DESC NULLS LAST
+     LIMIT 1`,
+  )
+  .catch(() => []);
 const agentSlug = agent.public_slug;
 const agentPhone = digits(agent.phone);
 const agentWhatsapp = digits(agent.whatsapp || agent.phone);
@@ -241,7 +282,61 @@ check(
   canonicals(unknown.html).join(" | "),
 );
 
-// --- 4. Lead routing SQL (SELECT-only replica of persistWebsiteInquiry) -----
+// --- 4. Public listing-number canonicalisation ------------------------------
+console.log("\n[public listing numbers]");
+if (aliasFixture) {
+  const aliasPath = `/property/${aliasFixture.public_listing_no}`;
+  const aliasResponse = await fetch(`${base}${aliasPath}`, { redirect: "manual" });
+  const aliasHtml = await aliasResponse.text();
+  check(
+    "public listing number renders its offering directly",
+    aliasResponse.status === 200,
+    String(aliasResponse.status),
+  );
+  check(
+    "public listing number is self-canonical",
+    canonicals(aliasHtml).length === 1 && canonicals(aliasHtml)[0].endsWith(aliasPath),
+    canonicals(aliasHtml).join(" | "),
+  );
+
+  const redirectProbe = await fetch(
+    `${base}/property/${aliasFixture.listing_no}?agent=${encodeURIComponent(agentSlug)}`,
+    { redirect: "manual" },
+  );
+  const location = redirectProbe.headers.get("location") ?? "";
+  const resolved = location ? new URL(location, base) : null;
+  check(
+    "non-canonical listing number redirects with 301",
+    redirectProbe.status === 301,
+    String(redirectProbe.status),
+  );
+  check(
+    "redirect target is the public listing number",
+    resolved?.pathname === aliasPath,
+    resolved?.pathname ?? location,
+  );
+  check(
+    "redirect preserves the share attribution",
+    resolved?.searchParams.get("agent") === agentSlug,
+    resolved?.search ?? "",
+  );
+} else {
+  console.log("SKIP no unambiguous public listing number fixture");
+}
+if (ambiguousFixture) {
+  const ambiguousProbe = await fetch(`${base}/property/${ambiguousFixture.listing_no}`, {
+    redirect: "manual",
+  });
+  check(
+    "ambiguous public number keeps the listing URL (no redirect)",
+    ambiguousProbe.status === 200,
+    String(ambiguousProbe.status),
+  );
+} else {
+  console.log("SKIP no ambiguous public listing number fixture");
+}
+
+// --- 5. Lead routing SQL (SELECT-only replica of persistWebsiteInquiry) -----
 console.log("\n[lead routing sql]");
 const routingSql = `
   WITH resolved_listing AS (

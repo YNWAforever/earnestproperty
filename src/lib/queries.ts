@@ -14,6 +14,7 @@ import {
   fetchNeonListingsForEstate,
   fetchNeonPropertyByLegacyDetailId,
   fetchNeonPropertyByListingNo,
+  fetchNeonPropertyByPublicListingNo,
   fetchNeonPublishedArticles,
   fetchNeonSimilarListings,
   searchNeonListings,
@@ -180,6 +181,17 @@ export async function fetchDistrictTransactions(
 
 export async function fetchPropertyByListingNo(listingNo: string) {
   return (await fetchNeonPropertyByListingNo({ data: { listingNo } })) as NeonPropertyRow | null;
+}
+
+/**
+ * Resolve a canonical public listing number (`property_public_groups` /
+ * `property_public_members`) to its single active offering. Null when unknown or
+ * ambiguous -- the loader then 404s instead of guessing.
+ */
+export async function fetchPropertyByPublicListingNo(publicListingNo: string) {
+  return (await fetchNeonPropertyByPublicListingNo({
+    data: { publicListingNo },
+  })) as NeonPropertyRow | null;
 }
 
 export async function fetchListingCountsByEstate() {

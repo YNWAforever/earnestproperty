@@ -36,6 +36,7 @@ import {
 import { SITE_URL, canonicalLink } from "@/content/seo";
 import {
   fetchPropertyByListingNo,
+  fetchPropertyByPublicListingNo,
   fetchSimilarListings,
   fetchEstateTransactions,
   type SimilarListing,
@@ -119,13 +120,18 @@ export const Route = createFileRoute("/property/$listingNo")({
   // would reuse the cached loader data and keep showing the branch card.
   loaderDeps: ({ search }) => ({ agent: search.agent, deal: search.deal }),
   loader: async ({ params, deps }) => {
-    const property = await fetchPropertyByListingNo(params.listingNo);
+    // A listing is addressable by its own `listing_no` and, once the public
+    // identity tables are populated, by the shared public listing number. Try the
+    // exact number first; only fall back to the public alias resolver, which
+    // returns null when the alias identifies more than one active offering.
+    const property =
+      (await fetchPropertyByListingNo(params.listingNo)) ??
+      (await fetchPropertyByPublicListingNo(params.listingNo));
     if (!property) throw notFound();
 
-    // Canonical listing number (301). `public_listing_no` is not populated by the
-    // current data layer, so this resolves to `listing_no` and no redirect fires;
-    // when the public listing identity lands, an old/stale number redirects once
-    // instead of 404-ing, and the visitor's `agent` attribution survives the hop.
+    // Canonical public number (301). Only fired when the loader's row carries an
+    // unambiguous public alias that differs from the URL used, so the visitor's
+    // `agent`/`deal` attribution survives the hop and no redirect chain forms.
     const canonicalHref = canonicalListingHref({
       listingNo: params.listingNo,
       publicListingNo: publicListingNo(property),

@@ -27,6 +27,49 @@ const publicAgentJoin = `LEFT JOIN staff_users s ON s.id = p.agent_id
   AND s.active = true
   AND COALESCE((to_jsonb(s)->>'show_on_website')::boolean, false) = true`;
 
+/**
+ * Public listing identity.
+ *
+ * `property_public_members` maps every offering (`properties` row) to the public
+ * listing number it is advertised under. A number is only safe to treat as a
+ * canonical public URL when it identifies exactly ONE active offering: the live
+ * data has groups with up to 18 offerings, so redirecting everything would send
+ * visitors to a page that silently picked one sibling.
+ *
+ * The tables are created outside this repository's migrations, so every query that
+ * touches them degrades to "no public identity" (no redirect, listing URLs stay as
+ * they are) when the table is missing, instead of 500-ing the property page.
+ */
+const publicListingIdentityJoin = "LEFT JOIN property_public_members pub ON pub.property_id = p.id";
+
+const publicListingIdentityColumns = `
+  CASE
+    WHEN pub.public_listing_no IS NOT NULL
+      AND (
+        SELECT count(*)
+        FROM property_public_members sibling_member
+        JOIN properties sibling_property ON sibling_property.id = sibling_member.property_id
+        WHERE sibling_member.public_listing_no = pub.public_listing_no
+          AND sibling_property.status = 'active'
+      ) = 1
+    THEN pub.public_listing_no
+  END AS public_listing_no
+`;
+
+const publicIdentityTables = new Set(["property_public_members", "property_public_groups"]);
+
+function isMissingPublicIdentityTableError(error: unknown) {
+  if (!error || typeof error !== "object" || !("code" in error) || String(error.code) !== "42P01") {
+    return false;
+  }
+  const message =
+    error instanceof Error ? error.message : "message" in error ? String(error.message ?? "") : "";
+  for (const table of publicIdentityTables) {
+    if (message.toLowerCase().includes(table)) return true;
+  }
+  return false;
+}
+
 const publicAgentProfileColumns = `
   s.id AS agent_id,
   to_jsonb(s)->>'public_slug' AS agent_public_slug,
@@ -201,6 +244,7 @@ function mapListingRow(row: DbRow): NeonPropertyRow {
   return {
     id: stringOrEmpty(row.id),
     listing_no: stringOrEmpty(row.listing_no),
+    public_listing_no: stringOrNull(row.public_listing_no),
     title_zh: stringOrEmpty(row.title_zh),
     title_en: stringOrNull(row.title_en),
     deal_type: dealType(row.deal_type),
@@ -552,21 +596,61 @@ export async function fetchListingsForAgent(input: {
   return result.rows;
 }
 
+const propertyByListingNoQuery = (withPublicIdentity: boolean) => `
+  SELECT ${listingColumns}${withPublicIdentity ? `, ${publicListingIdentityColumns}` : ""}
+  FROM properties p
+  LEFT JOIN estates e ON e.id = p.estate_id
+  ${publicAgentJoin}
+  ${withPublicIdentity ? publicListingIdentityJoin : ""}
+  WHERE p.status = 'active' AND p.listing_no = $1
+  LIMIT 1
+`;
+
 export async function fetchPropertyByListingNo(input: {
   listingNo: string;
 }): Promise<NeonPropertyRow | null> {
-  const rows = await sql().query(
-    `
-    SELECT ${listingColumns}
-    FROM properties p
-    LEFT JOIN estates e ON e.id = p.estate_id
-    ${publicAgentJoin}
-    WHERE p.status = 'active' AND p.listing_no = $1
-    LIMIT 1
-    `,
-    [input.listingNo],
-  );
-  return rows[0] ? mapListingRow(rows[0]) : null;
+  try {
+    const rows = await sql().query(propertyByListingNoQuery(true), [input.listingNo]);
+    return rows[0] ? mapListingRow(rows[0]) : null;
+  } catch (error) {
+    if (!isMissingPublicIdentityTableError(error)) throw error;
+    // Rollout fallback: the public-identity tables have not been created in this
+    // environment yet, so the listing still renders, just without a public alias.
+    const rows = await sql().query(propertyByListingNoQuery(false), [input.listingNo]);
+    return rows[0] ? mapListingRow(rows[0]) : null;
+  }
+}
+
+/**
+ * Resolve a public listing number (e.g. `A043099`) back to its one active offering.
+ *
+ * Returns null when the number is unknown OR when it identifies more than one
+ * active offering -- the caller (the property loader) then 404s exactly as it did
+ * before public numbers existed, rather than showing a silently chosen sibling.
+ */
+export async function fetchPropertyByPublicListingNo(input: {
+  publicListingNo: string;
+}): Promise<NeonPropertyRow | null> {
+  try {
+    const rows = await sql().query(
+      `
+      SELECT ${listingColumns}, pub.public_listing_no AS public_listing_no
+      FROM property_public_members pub
+      JOIN properties p ON p.id = pub.property_id
+      LEFT JOIN estates e ON e.id = p.estate_id
+      ${publicAgentJoin}
+      WHERE p.status = 'active'
+        AND pub.public_listing_no = $1
+      LIMIT 2
+      `,
+      [input.publicListingNo],
+    );
+    if (rows.length !== 1) return null;
+    return mapListingRow(rows[0]);
+  } catch (error) {
+    if (isMissingPublicIdentityTableError(error)) return null;
+    throw error;
+  }
 }
 
 export async function fetchPropertyByLegacyDetailId(input: {

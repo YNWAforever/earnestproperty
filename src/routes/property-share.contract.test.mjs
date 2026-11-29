@@ -73,6 +73,37 @@ test("a canonical listing-number redirect keeps deal and agent and uses 301", ()
   assert.match(route, /deal: normalizeDealShareParam\(deps\.deal\)/);
 });
 
+test("public listing numbers resolve safely and only redirect when unambiguous", () => {
+  // The loader accepts both the listing's own number and the shared public number,
+  // and the alias resolver returns null for unknown/ambiguous groups.
+  assert.match(route, /fetchPropertyByPublicListingNo\(params\.listingNo\)/);
+  assert.match(route, /\(await fetchPropertyByListingNo\(params\.listingNo\)\)/);
+  assert.match(route, /publicListingNo: publicListingNo\(property\)/);
+
+  const server = read("src/lib/neon/public-data.server.ts");
+  assert.match(server, /LEFT JOIN property_public_members pub ON pub\.property_id = p\.id/);
+  assert.match(server, /FROM property_public_members sibling_member/);
+  assert.match(server, /sibling_property\.status = 'active'/);
+  assert.match(server, /\) = 1/);
+  assert.match(server, /export async function fetchPropertyByPublicListingNo\(/);
+  assert.match(server, /if \(rows\.length !== 1\) return null/);
+  // The alias tables are created outside this repo's migrations; a missing table
+  // must degrade to "no public identity", never a 500 on the property page.
+  assert.match(server, /function isMissingPublicIdentityTableError\(/);
+  assert.match(server, /"42P01"/);
+  assert.match(server, /propertyByListingNoQuery\(false\)/);
+
+  assert.match(
+    read("src/lib/neon/public-data.ts"),
+    /export const fetchNeonPropertyByPublicListingNo/,
+  );
+  assert.match(
+    read("src/lib/queries.ts"),
+    /export async function fetchPropertyByPublicListingNo\(/,
+  );
+  assert.match(read("src/lib/neon/public-data.types.ts"), /public_listing_no: string \| null;/);
+});
+
 test("canonical link and JSON-LD url never carry the agent query string", () => {
   assert.match(
     route,

@@ -73,6 +73,13 @@ export const fetchNeonPropertyByListingNo = createServerFn({ method: "GET" })
     return neonData.fetchPropertyByListingNo(data);
   });
 
+export const fetchNeonPropertyByPublicListingNo = createServerFn({ method: "GET" })
+  .inputValidator((data: { publicListingNo: string }) => data)
+  .handler(async ({ data }) => {
+    const neonData = await import("./public-data.server");
+    return neonData.fetchPropertyByPublicListingNo(data);
+  });
+
 export const fetchNeonPropertyByLegacyDetailId = createServerFn({ method: "GET" })
   .inputValidator((data: { oldId: string }) => data)
   .handler(async ({ data }) => {

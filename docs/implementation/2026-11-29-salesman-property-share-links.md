@@ -27,6 +27,13 @@ _them_, and enquiries from a shared link could not be credited to them.
   and a branded URL re-runs the loader instead of reusing branch-level data.
 - `deal` is preserved through redirects and re-shares. It does not select an
   offering yet — see §10.
+- **Public listing number.** When the offering has an unambiguous public listing
+  number (`property_public_members` reports exactly one active member for it), the
+  listing URL `301`s to `/property/<public_listing_no>` with `agent`/`deal` kept,
+  and that number becomes the canonical URL. Groups with more than one active
+  offering keep their own listing URL, so the redirect can never land on a page that
+  silently picked one sibling. Both URLs resolve: the loader tries the listing
+  number first, then the public alias (null when unknown or ambiguous → 404).
 
 ## 3. Resolution rules
 
@@ -48,11 +55,13 @@ _them_, and enquiries from a shared link could not be credited to them.
 
 - `<link rel="canonical">` and JSON-LD `url` are built from `publicListingNo(property)`
   and never include `agent`/`deal`; covered by contract tests and the live check.
-  Today `publicListingNo` resolves to `listing_no` (see §10).
-- The app sets no `Cache-Control` on SSR routes (only the sitemap does — verified in
-  `vercel.ts` and by test), so personalised HTML cannot be served from a shared
-  cache. Nothing needs to vary on `?agent=` until a public cache policy is added; if
-  that ever happens, bypass or vary on the query string.
+  That resolves to the unambiguous public listing number when the DB supplies one,
+  otherwise to `listing_no`.
+- A public cache policy still does not exist: the app sets no `Cache-Control` on SSR
+  routes (only the sitemap does — verified in `vercel.ts` and by test), so
+  personalised HTML cannot be served from a shared cache. Nothing needs to vary on
+  `?agent=` until such a policy is added; if that happens, bypass or vary on the
+  query string.
 
 ## 5. Admin behaviour
 
@@ -136,13 +145,18 @@ Changed:
 
 ## 10. Known deviations and deferred work
 
-1. **Public listing identity / 301 redirect is wired but inert.** The brief assumed a
-   `property.public_listing_no`; the data layer has none (the DB-only
-   `property_public_groups`/`property_public_members` tables are not read by the app
-   and 489 `(public_listing_no, deal_type)` pairs map to more than one active row,
-   so enabling a redirect today would 404 or show the wrong offering).
-   `canonicalListingHref` + the loader hop + tests are in place; see the development
-   plan for the unambiguous-resolution follow-up.
+1. **Public listing identity is enabled for unambiguous aliases only.** The brief
+   assumed a `property.public_listing_no`; the data layer has none, but the DB-only
+   `property_public_groups`/`property_public_members` tables map offerings to public
+   numbers. 272 of 884 active offerings are the sole active member of their public
+   number: those `301` to `/property/<public_listing_no>` and use it as canonical.
+   The remaining 612 are members of multi-offering groups (up to 18), so they keep
+   their listing URL — a redirect there would have to guess an offering. Follow-up
+   (needs a product decision) is either an aggregate group page or a `deal`-aware
+   selector; the `canonicalListingHref`/loader seam and the resolver already support
+   both URLs. Rollout note: the alias tables are created outside this repo's
+   migrations. If they are absent, `fetchPropertyByListingNo` catches `42P01` and
+   serves the listing exactly as before (no alias, no redirect).
 2. **Dual-offering selector not implemented.** `deal` is preserved but the page
    renders one `properties` row; every admin link therefore uses the single-offering
    URL shape and `&deal=` is only produced when a caller explicitly supplies a deal.

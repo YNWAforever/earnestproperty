@@ -50,6 +50,13 @@ export type NeonStaffProfile = NeonPublicAgentProfile;
 export type NeonPropertyRow = {
   id: string;
   listing_no: string;
+  /**
+   * The public listing number from `property_public_members`, present only when
+   * that number unambiguously identifies this offering (exactly one active member
+   * of the group). Null when the alias table is absent or the group has more than
+   * one active offering -- see `fetchPropertyByListingNo` in public-data.server.ts.
+   */
+  public_listing_no: string | null;
   title_zh: string;
   title_en: string | null;
   deal_type: "sale" | "rent";

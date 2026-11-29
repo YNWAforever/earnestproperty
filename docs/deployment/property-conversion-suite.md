@@ -19,7 +19,24 @@ No migration is required for salesman-branded property links
 - Enquiries from a shared link are routed to the agent only when that staff row is
   active + publicly listed; otherwise the enquiry keeps the listing's own routing.
 
-After a deploy, verify the rollout against the live site (reads only — every query
+## Public listing numbers (`/property/<public_listing_no>`)
+
+The public URL for a listing is its `property_public_members.public_listing_no` when
+that number identifies exactly one active offering. In that case the old listing URL
+(`/property/<listing_no>`) `301`s to the public number, keeping `?agent=`/`?deal=`,
+and the canonical link/JSON-LD use the public number.
+
+- Groups with more than one active offering are not redirected — those listings keep
+  their own URL. This is deliberate: there is no offering selector yet, so a redirect
+  would have to pick a sibling.
+- The alias tables are created outside this repository's migrations. If they are
+  missing, the property page still renders from `listing_no` (the alias lookup catches
+  the missing-table error), so this change is safe to deploy ahead of the data.
+- Internal links (similar listings, estate/homepage cards) still point at
+  `listing_no` and take the single 301 hop; the sitemap does not list property URLs,
+  so there is no sitemap change to make.
+
+After a deploy, verify both rollouts against the live site (reads only — every query
 is a `SELECT`):
 
 ```
@@ -28,5 +45,10 @@ node .output/server/index.mjs        # separate terminal
 npm run test:share-link:live         # SHARE_VERIFY_BASE to point elsewhere
 ```
 
+The live check asserts branded rendering on every contact surface, unknown-agent
+fallback, UUID/`&deal=` handling, the canonical/JSON-LD guard, the 301 →
+public-number hop (with `agent` preserved), and that a multi-offering group does not
+redirect.
+
 See `docs/implementation/2026-11-29-salesman-property-share-links.md` for the URL
-contract, SEO guardrails and the deferred public-listing-number work.
+contract, SEO guardrails and the remaining aggregate-group work.
