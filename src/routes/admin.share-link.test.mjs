@@ -307,6 +307,35 @@ test("share context hook loads for signed-in staff without throwing", () => {
   assert.doesNotMatch(hook, /throw /);
 });
 
+test("the admin leads list labels share-attributed leads and survives a pre-migration deploy", () => {
+  const server = read(serverFile);
+  const block = sliceBetween(
+    server,
+    "export async function listAdminLeads",
+    "export async function fetchAdminLead(",
+  );
+
+  assert.match(block, /l\.share_agent_id/);
+  assert.match(block, /sharer\.name AS share_agent_name/);
+  assert.match(block, /LEFT JOIN staff_users sharer ON sharer\.id = l\.share_agent_id/);
+  // Deploy-order fallback: the list still renders before the migration, with the
+  // attribution projected as NULL rather than the page failing.
+  assert.match(block, /NULL::uuid AS share_agent_id/);
+  assert.match(block, /NULL::text AS share_agent_name/);
+  assert.match(block, /isMissingShareAttributionColumnError\(error\)/);
+  assert.match(block, /leadsQuery\(false\)/);
+
+  const types = read(typesFile);
+  assert.match(types, /share_agent_id: string \| null/);
+  assert.match(types, /share_agent_name: string \| null/);
+
+  const leadsRoute = read("src/routes/admin.leads.tsx");
+  assert.match(leadsRoute, /lead\.share_agent_id/);
+  assert.match(leadsRoute, /分享：\{lead\.share_agent_name \?\? "代理"\}/);
+  // The badge must be labelled as attribution, not confused with the lead owner.
+  assert.match(leadsRoute, /LeadRow[\s\S]*?負責代理|title=\{`由/);
+});
+
 test("zh-HK share copy comes from the shared constants", () => {
   const share = read("src/lib/property-share.js");
   for (const text of [

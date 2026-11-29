@@ -1989,8 +1989,10 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
   const params: unknown[] = [];
   const where =
     scope !== null ? `WHERE l.assigned_agent_id = ${addParam(params, scope)}::uuid` : "";
-  const rows = await queryRows<AdminLeadRow>(
-    `
+
+  // Share attribution is a later migration: when it is missing the list still has to
+  // render, so the columns are projected as NULL and the joiner is omitted.
+  const leadsQuery = (withShareAttribution: boolean) => `
     SELECT
       l.id,
       l.stage,
@@ -2001,6 +2003,11 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
       l.note,
       l.created_at,
       l.assigned_agent_id,
+      ${
+        withShareAttribution
+          ? "l.share_agent_id,\n      sharer.name AS share_agent_name,"
+          : "NULL::uuid AS share_agent_id,\n      NULL::text AS share_agent_name,"
+      }
       c.name,
       c.phone,
       c.email,
@@ -2010,13 +2017,18 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
     FROM crm_leads l
     LEFT JOIN crm_contacts c ON c.id = l.contact_id
     LEFT JOIN properties p ON p.id = l.property_id
+    ${withShareAttribution ? "LEFT JOIN staff_users sharer ON sharer.id = l.share_agent_id" : ""}
     ${where}
     ORDER BY l.updated_at DESC, l.created_at DESC
     LIMIT 100
-    `,
-    params,
-  );
-  return rows;
+  `;
+
+  try {
+    return await queryRows<AdminLeadRow>(leadsQuery(true), params);
+  } catch (error) {
+    if (!isMissingShareAttributionColumnError(error)) throw error;
+    return queryRows<AdminLeadRow>(leadsQuery(false), params);
+  }
 }
 
 export async function fetchAdminLead(id: string, actor?: StaffAccess) {

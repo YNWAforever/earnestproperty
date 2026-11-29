@@ -130,6 +130,13 @@ export type AdminLeadRow = {
   email: string | null;
   opt_in_whatsapp: boolean | null;
   assigned_agent_id: string | null;
+  /**
+   * The salesman whose branded share link produced the enquiry, and their display
+   * name. Null for organic enquiries. Distinct from `assigned_agent_id`, which is
+   * the current owner of the lead (they can differ after a handover).
+   */
+  share_agent_id: string | null;
+  share_agent_name: string | null;
   listing_no: string | null;
   property_title: string | null;
 };

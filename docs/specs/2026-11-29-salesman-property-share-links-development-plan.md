@@ -101,7 +101,10 @@ Deployment: run `npm run neon:migrate` before deploying the code that writes the
 column (the deployment note says so). Organic enquiries leave it NULL. If a deploy
 lands first, `createWebsiteInquiry` detects the missing column, logs that the
 migration is pending, and records the enquiry without the attribution — the public
-contact form never fails because of deploy order.
+contact form never fails because of deploy order. The admin leads list surfaces the
+attribution as a `分享：<name>` badge next to 來源 (and degrades to no badge before
+the migration), so staff can tell branded enquiries from organic ones without a
+separate report screen.
 
 ## 6. Verification gate
 

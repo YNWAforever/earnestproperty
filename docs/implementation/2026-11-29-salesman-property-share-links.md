@@ -146,6 +146,13 @@ it). If a deploy does land first, the write path detects the missing column (`42
 on `share_agent_id`), logs that the migration is pending, and records the enquiry
 without the attribution instead of failing the public contact form.
 
+**Where staff see it.** The admin leads list (`/admin/leads`) renders a small
+`分享：<name>` badge on the 來源 cell for share-attributed leads, sourced from
+`listAdminLeads` (`l.share_agent_id` + the sharer's name). It is deliberately
+separate from 負責代理: the share attribution is historical and never moves on a
+handover. The list query degrades to `NULL` attribution before the migration is
+applied, so the screen never breaks on deploy order.
+
 ## 8. File map
 
 New:
