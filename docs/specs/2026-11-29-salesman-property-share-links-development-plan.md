@@ -22,15 +22,15 @@ duplicate-content URLs.
 
 ## 2. Delivered work packages
 
-| WP    | Scope                                                                                                                                          | Status                              | Commits / key files                                                                                                                                                                                                                     |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| WP-1  | Shared pure helpers, public route (`validateSearch`, fail-soft agent lookup), contact precedence, analytics, admin UI, lead attribution        | Done                                | `f5507d28`; `src/lib/property-share.{js,d.ts}`, `src/routes/property.$listingNo.tsx`, `src/components/property/PropertyDecisionActions.tsx`, `src/components/admin/*`, `src/lib/analytics/events.ts`, `src/lib/neon/website-inquiry.js` |
-| WP-2  | Retained live verifier (`npm run test:share-link:live`), implementation + deployment docs, PR prep                                             | Done                                | `f5507d28`; `scripts/verify/property-share-live.mjs`                                                                                                                                                                                    |
-| WP-3  | Canonical public listing numbers: 301 only for groups with exactly one active offering, alias resolution in the loader, missing-table fallback | Done                                | `97208649`; `src/lib/neon/public-data.{ts,server.ts}`, shared `src/lib/neon/public-listing-identity.ts`                                                                                                                                 |
-| WP-3b | Admin share/preview links use the canonical public number (batch lookup, same rule, fallback to listing number)                                | Done                                | `46e024b5`; `src/lib/neon/admin-data.{ts,server.ts}`, `src/components/admin/AdminPropertyTable.tsx`                                                                                                                                     |
-| WP-4  | Multi-offering public numbers (612 active listings in groups with siblings)                                                                    |                                     | **Decided: 4c** — keep listing URLs; group numbers are not public URLs                                                                                                                                                                  | see §3 |
-| WP-5  | Analytics vendor tag                                                                                                                           | **Blocked** — measurement ID needed | see §4                                                                                                                                                                                                                                  |
-| WP-6  | Branded-vs-organic lead reporting                                                                                                              | **Blocked** — decision needed       | see §5                                                                                                                                                                                                                                  |
+| WP    | Scope                                                                                                                                          | Status | Commits / key files                                                                                                                                                                                                                     |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| WP-1  | Shared pure helpers, public route (`validateSearch`, fail-soft agent lookup), contact precedence, analytics, admin UI, lead attribution        | Done   | `f5507d28`; `src/lib/property-share.{js,d.ts}`, `src/routes/property.$listingNo.tsx`, `src/components/property/PropertyDecisionActions.tsx`, `src/components/admin/*`, `src/lib/analytics/events.ts`, `src/lib/neon/website-inquiry.js` |
+| WP-2  | Retained live verifier (`npm run test:share-link:live`), implementation + deployment docs, PR prep                                             | Done   | `f5507d28`; `scripts/verify/property-share-live.mjs`                                                                                                                                                                                    |
+| WP-3  | Canonical public listing numbers: 301 only for groups with exactly one active offering, alias resolution in the loader, missing-table fallback | Done   | `97208649`; `src/lib/neon/public-data.{ts,server.ts}`, shared `src/lib/neon/public-listing-identity.ts`                                                                                                                                 |
+| WP-3b | Admin share/preview links use the canonical public number (batch lookup, same rule, fallback to listing number)                                | Done   | `46e024b5`; `src/lib/neon/admin-data.{ts,server.ts}`, `src/components/admin/AdminPropertyTable.tsx`                                                                                                                                     |
+| WP-4  | Multi-offering public numbers (612 active listings in groups with siblings)                                                                    |        | **Decided: 4c** — keep listing URLs; group numbers are not public URLs                                                                                                                                                                  | see §3 |
+| WP-5  | Env-gated analytics tag (GA4 direct or GTM), rendered in the SSR shell and inert without an id                                                 | Done   | `src/lib/analytics/vendor.ts`, `src/components/site/AnalyticsTags.tsx`, `src/routes/__root.tsx`; see §4                                                                                                                                 |
+| WP-6  | Branded-vs-organic lead attribution: dedicated `share_agent_id` column on inquiries + crm_leads (migration)                                    | Done   | `neon/migrations/20261129190000_inquiry_share_attribution.sql`; see §5                                                                                                                                                                  |
 
 ## 3. WP-4 — multi-offering public numbers (decided: 4c)
 
@@ -60,21 +60,45 @@ Implementation seam for 4a/4b already exists: `fetchPropertyByPublicListingNo`
 returns the members when the loader asks, and the router already carries `?deal=`
 through redirects and share links.
 
-## 4. WP-5 — analytics vendor (measurement ID needed)
+## 4. WP-5 — env-gated analytics tag (delivered)
 
-`src/lib/analytics/events.ts` already emits `listing_view`,
-`listing_whatsapp_click` and `listing_share` with `sharedAgentSlug`/`sharedAgentId`
-to `window.dataLayer` / `window.gtag` when present. Nothing is installed yet. Once a
-GA4 measurement ID (or GTM container) is supplied, add the env-gated tag in the root
-route and keep the event contract unchanged; no component changes are required.
+`src/lib/analytics/events.ts` emits `listing_view`, `listing_whatsapp_click` and
+`listing_share` with `sharedAgentSlug`/`sharedAgentId` to `window.dataLayer` /
+`window.gtag` when present. `src/lib/analytics/vendor.ts` now builds the tag and
+`src/components/site/AnalyticsTags.tsx` renders it in the SSR shell: `<head>` gets the
+loader plus the inline bootstrap that defines `dataLayer`/`gtag`, and `<body>` gets
+GTM's `<noscript>` fallback.
 
-## 5. WP-6 — lead source reporting (decision needed)
+- Activate by setting `VITE_GA4_MEASUREMENT_ID` (GA4 measured directly) or
+  `VITE_GTM_CONTAINER_ID` (GTM). Both blank — the default — ships no tag at all and
+  leaves the page markup unchanged.
+- If both are set, GA4 wins: loading GTM as well would double-count every view.
+- IDs are pattern-validated; a malformed value is ignored rather than injected.
+- The event contract needs no change either way, so the measurement ID is a
+  deployment value rather than a code decision.
 
-Website enquiries already carry `assigned_agent_id` for a branded link, but there is
-no “which link produced this” field. Options: append a structured marker to the
-inquiry `note` (no migration), or add a dedicated column with a migration. Decide
-before implementing; the server-side write path is
-`src/lib/neon/website-inquiry.js`.
+## 5. WP-6 — branded-vs-organic lead attribution (delivered)
+
+Decision: a **dedicated nullable column**, not a free-text note marker. `inquiries`
+and `crm_leads` gain `share_agent_id UUID REFERENCES staff_users(id) ON DELETE SET
+NULL` (`neon/migrations/20261129190000_inquiry_share_attribution.sql`, added to the
+migration manifest) with partial indexes where it is not null. `persistWebsiteInquiry`
+writes the id from the validated `shared_agent` CTE into both rows, so no caller
+parameter was added and the atomic single-query write is unchanged.
+
+Reporting no longer has to infer anything from `assigned_agent_id`:
+
+```sql
+SELECT a.name_zh,
+       count(*) FILTER (WHERE i.share_agent_id IS NOT NULL) AS branded,
+       count(*) FILTER (WHERE i.share_agent_id IS NULL)     AS organic
+FROM inquiries i
+JOIN staff_users a ON a.id = COALESCE(i.share_agent_id, i.assigned_agent_id)
+GROUP BY a.name_zh;
+```
+
+Deployment: run `npm run neon:migrate` before deploying the code that writes the
+column (the deployment note says so). Organic enquiries leave it NULL.
 
 ## 6. Verification gate
 

@@ -95,7 +95,7 @@ which the public page redirects once. The lookup is a read-only batch call, capp
 ## 6. Analytics events
 
 `src/lib/analytics/events.ts` is the only funnel. It pushes to `window.dataLayer`
-and calls `window.gtag` when present (neither is installed today) and dispatches a
+and calls `window.gtag` when present and dispatches a
 `earnest:listing-analytics` CustomEvent.
 
 | Event                    | Where                                          | Attribution fields                 |
@@ -106,6 +106,13 @@ and calls `window.gtag` when present (neither is installed today) and dispatches
 
 Empty attribution keys are omitted rather than sent as `null`, so organic traffic is
 not counted as branded. Analytics can never throw into the UI.
+
+**Vendor wiring.** `src/lib/analytics/vendor.ts` builds the tag and
+`src/components/site/AnalyticsTags.tsx` renders it in the SSR shell (loader + inline
+bootstrap in `<head>`, GTM's `<noscript>` fallback in `<body>`). Set
+`VITE_GA4_MEASUREMENT_ID` or `VITE_GTM_CONTAINER_ID` to activate it; with neither set
+(the default) no tag and no markup change ships. GA4 wins if both are set, malformed
+ids are ignored, and the event contract above is identical either way.
 
 ## 7. Lead attribution
 
@@ -118,19 +125,41 @@ publicly listed staff row; `routing.assigned_agent_id` becomes
 move a lead to a private/departed account, and cannot break the atomic single-query
 insert (contacts + lead + inquiry).
 
+**Branded-vs-organic reporting.** Both `inquiries` and `crm_leads` carry a nullable
+`share_agent_id` (migration `20261129190000_inquiry_share_attribution.sql`, in the
+migration manifest), written from the same validated `shared_agent` CTE — no extra
+caller parameter, so the atomic write is unchanged. A lead with
+`share_agent_id IS NOT NULL` came from a branded link; organic enquiries leave it
+NULL even when the listing itself gains an assigned agent later:
+
+```sql
+SELECT a.name_zh,
+       count(*) FILTER (WHERE i.share_agent_id IS NOT NULL) AS branded,
+       count(*) FILTER (WHERE i.share_agent_id IS NULL)     AS organic
+FROM inquiries i
+JOIN staff_users a ON a.id = COALESCE(i.share_agent_id, i.assigned_agent_id)
+GROUP BY a.name_zh;
+```
+
+Run `npm run neon:migrate` before deploying this code (the deployment note repeats
+it).
+
 ## 8. File map
 
 New:
 
 - `src/lib/property-share.{js,d.ts}` — pure helpers (validation, URLs, canonical
   redirect target, precedence, admin disabled reasons); `src/lib/property-share.test.mjs`.
-- `src/lib/analytics/events.ts` (+ `events.test.ts`).
+- `src/lib/analytics/events.ts` (+ `events.test.ts`), `src/lib/analytics/vendor.ts`
+  (+ `vendor.test.ts`), `src/components/site/AnalyticsTags.tsx`.
 - `src/lib/neon/public-listing-identity.ts` — the shared alias rule (join, alias
   column expression, active-group count CTE, missing-table predicate) used by both
   the public and the admin data layers.
 - `src/components/admin/AgentShareLinkButton.tsx` (+ test), `AdminPropertyTable.tsx`,
   `use-agent-share-context.ts`.
 - `src/routes/property-share.contract.test.mjs`, `src/routes/admin.share-link.test.mjs`.
+- `neon/migrations/20261129190000_inquiry_share_attribution.sql` — `share_agent_id`
+  on `inquiries` + `crm_leads` (additive, idempotent, in the migration manifest).
 - `scripts/verify/property-share-live.mjs` (opt-in `npm run test:share-link:live`).
 
 Changed:
@@ -154,6 +183,9 @@ Changed:
   admin role matrix and canonical-public-number link shape, canonical/SEO guard,
   analytics payloads, enquiry routing SQL, plus DB-free public-listing-number
   resolution and missing-table fallback tests with an injected query).
+- `npm run test:seo` also covers the analytics vendor wiring (`vendor.test.ts`: no
+  tag without ids, malformed ids ignored, GA4 precedence over GTM, and the SSR shell
+  placement). The migration manifest test fails if the new migration is not listed.
 - Area suites: `npm run test:property-experience`, `npm run test:seo`,
   `npm run test:command-center`, `npm run test:content-copilot`.
 - Live: build, start `.output/server/index.mjs`, then
@@ -207,7 +239,9 @@ asserted files are untouched by it (checked with
 2. **Dual-offering selector not implemented.** `deal` is preserved but the page
    renders one `properties` row; every admin link therefore uses the single-offering
    URL shape and `&deal=` is only produced when a caller explicitly supplies a deal.
-3. **No analytics vendor installed.** Events are emitted and unit-tested; a GA4/GTM
-   tag can be added later without touching the event contract.
-4. **No branded-vs-organic lead report.** The lead carries `assigned_agent_id` only;
-   adding a source marker needs a product decision (note prefix vs new column).
+3. **Analytics tag is env-gated, not installed.** Set `VITE_GA4_MEASUREMENT_ID` or
+   `VITE_GTM_CONTAINER_ID` to activate it; with neither set, no vendor loads and the
+   event contract is unchanged.
+4. **Branded-vs-organic reporting has data but no screen yet.** `inquiries` /
+   `crm_leads.share_agent_id` now records the share link (see §7); an admin report is
+   a straightforward query, not new write-path work.

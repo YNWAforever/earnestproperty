@@ -31,7 +31,8 @@ export type WebsiteInquiryPersistenceInput = {
   /**
    * Resolved `?agent=` share-link agent. Only an active + publicly listed staff
    * row is accepted (validated inside the SQL), so this can never route a lead to
-   * a private account.
+   * a private account. It is written to BOTH rows' `share_agent_id` column, which
+   * is what reporting uses to tell branded enquiries from organic ones.
    */
   sharedAgentId?: string | null;
 };

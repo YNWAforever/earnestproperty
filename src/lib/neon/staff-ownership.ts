@@ -39,7 +39,7 @@ export const STAFF_OWNERSHIP_COLUMNS = [
 /**
  * Authorship and audit. These never move. Listed so tests can assert exclusion.
  *
- * Thirteen DISTINCT column names, spanning nineteen occurrences across the
+ * Fourteen DISTINCT column names, spanning twenty-one occurrences across the
  * schema -- several tables share a name such as `created_by`. Kept honest
  * against neon/migrations/*.sql by the schema-derived test in
  * staff-ownership.test.mjs (not by manual re-grepping -- that's how the
@@ -57,6 +57,9 @@ export const STAFF_HISTORICAL_COLUMNS = [
   "requested_by",
   "reviewed_by",
   "sent_by",
+  // Which salesman's share link produced a public enquiry. Historical: moving it
+  // during a staff handover would rewrite which person's link earned the lead.
+  "share_agent_id",
   "staff_user_id",
   // Identity-action targets are historical subjects of an operation, not
   // current ownership. Reassigning this would rewrite who received an invite

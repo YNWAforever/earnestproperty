@@ -262,6 +262,28 @@ test("live-agent contact UPDATE path is existing-wins too, not just the upsert",
   assert.doesNotMatch(clause, /email\s*=\s*COALESCE\(\$3,\s*email\)/);
 });
 
+test("the share-attribution migration adds the columns idempotently", () => {
+  const migration = readFileSync(
+    new URL(
+      "../../../neon/migrations/20261129190000_inquiry_share_attribution.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+
+  for (const table of ["inquiries", "crm_leads"]) {
+    const addColumn = migration.match(
+      new RegExp(`ALTER TABLE ${table}\\s+ADD COLUMN IF NOT EXISTS share_agent_id`, "i"),
+    );
+    assert.ok(addColumn, `${table} must gain a nullable share_agent_id`);
+  }
+
+  // apply-migrations.mjs runs statements one at a time with no transaction, so a
+  // re-run (or a partial apply) must be safe.
+  assert.doesNotMatch(migration, /ADD COLUMN (?!IF NOT EXISTS)/i);
+  assert.doesNotMatch(migration, /DROP\s+(COLUMN|TABLE)/i);
+});
+
 test("website inquiry SQL resolves active listings and active staff before inserting", () => {
   const source = readFileSync(new URL("./admin-data.server.ts", import.meta.url), "utf8");
   const inquiryStart = source.indexOf("export async function createWebsiteInquiry");
@@ -310,6 +332,21 @@ test("a share-link salesman receives the lead only when they are an active publi
     sql,
     /COALESCE\(\(SELECT id FROM shared_agent\), resolved_listing\.assigned_agent_id\)/,
   );
+
+  // Both rows record WHICH share link produced the lead, from the validated CTE
+  // rather than a second caller parameter, so branded-vs-organic reporting does not
+  // have to parse the free-text note.
+  for (const table of ["crm_leads", "inquiries"]) {
+    const insert = sql.match(new RegExp(`INSERT INTO ${table}\\s*\\(([^)]*)\\)`, "i"));
+    assert.ok(insert, `${table} insert must exist`);
+    assert.match(insert[1], /\bshare_agent_id\b/, `${table} must record share_agent_id`);
+  }
+  // Both row inserts take the id from the validated CTE (the routing CTEs also
+  // reference it, so slice the two INSERT statements rather than counting globally).
+  const crmLeadInsert = sql.slice(sql.indexOf("INSERT INTO crm_leads"));
+  const inquiryInsert = sql.slice(sql.indexOf("INSERT INTO inquiries"));
+  assert.match(crmLeadInsert, /\(SELECT id FROM shared_agent\)/);
+  assert.match(inquiryInsert, /\(SELECT id FROM shared_agent\)/);
 
   // An inactive/departed/unpublished agent id still travels as a parameter but can
   // never match the shared_agent CTE, so the listing's own routing stands.

@@ -11,6 +11,7 @@ import { NeonAuthUIProvider } from "@neondatabase/auth-ui";
 import appCss from "../styles.css?url";
 import { authClient } from "@/auth";
 import { LiveAgentWidget } from "@/components/live-agent/LiveAgentWidget";
+import { AnalyticsBodyTags, AnalyticsHeadTags } from "@/components/site/AnalyticsTags";
 import { SiteHeader } from "@/components/site/SiteHeader";
 import { SiteFooter } from "@/components/site/SiteFooter";
 import { StickyWhatsAppBar } from "@/components/site/StickyWhatsAppBar";
@@ -81,8 +82,11 @@ function RootShell({ children }: { children: React.ReactNode }) {
     <html lang="zh-HK" className="light" style={{ colorScheme: "light" }}>
       <head>
         <HeadContent />
+        {/* Env-gated: renders nothing unless GA4/GTM is configured. */}
+        <AnalyticsHeadTags />
       </head>
       <body>
+        <AnalyticsBodyTags />
         {children}
         <Scripts />
       </body>

@@ -124,17 +124,20 @@ export async function persistWebsiteInquiry(query, input) {
     ),
     ${contactCte},
     new_lead AS (
-      INSERT INTO crm_leads (contact_id, property_id, assigned_agent_id, stage, intent, source, note)
+      INSERT INTO crm_leads (
+        contact_id, property_id, assigned_agent_id, stage, intent, source, note, share_agent_id
+      )
       SELECT contact.id, routing.property_id, routing.assigned_agent_id,
-        'new', routing.intent, 'website', $5
+        'new', routing.intent, 'website', $5, (SELECT id FROM shared_agent)
       FROM contact
       CROSS JOIN routing
     )
     INSERT INTO inquiries (
-      source, property_id, intent, name, phone, email, message, assigned_agent_id, crm_contact_id
+      source, property_id, intent, name, phone, email, message, assigned_agent_id,
+      crm_contact_id, share_agent_id
     )
     SELECT 'website', routing.property_id, routing.intent, $1, $2, $4, $5,
-      routing.assigned_agent_id, contact.id
+      routing.assigned_agent_id, contact.id, (SELECT id FROM shared_agent)
     FROM contact
     CROSS JOIN routing
     RETURNING id

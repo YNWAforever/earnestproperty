@@ -4,10 +4,19 @@ Run `npm run neon:migrate` in the target environment before enabling the full pu
 
 This rollout keeps unpublished agents hidden while the migration is pending. The live migration is an explicit deployment step and is not run as part of this code change.
 
+Two later additions also depend on that step:
+
+- `20261129190000_inquiry_share_attribution.sql` adds the nullable `share_agent_id`
+  column to `inquiries` and `crm_leads`. Apply it **before** deploying the code that
+  writes the column (the website enquiry write path), otherwise contact-form
+  submissions fail. It is additive and idempotent, so a re-run is safe.
+- The analytics tag (below) is env-gated and needs no migration.
+
 ## Personal share links (`?agent=`)
 
 No migration is required for salesman-branded property links
-(`/property/<listing_no>?agent=<public_slug>`). They reuse `staff_users`:
+(`/property/<listing_no>?agent=<public_slug>`), apart from the share-attribution
+column above. They reuse `staff_users`:
 
 - A profile is shareable only when `active = true`, `show_on_website = true` and
   `public_slug` is set — the same set published on `/agents`.
@@ -52,6 +61,14 @@ The live check asserts branded rendering on every contact surface, unknown-agent
 fallback, UUID/`&deal=` handling, the canonical/JSON-LD guard, the 301 →
 public-number hop (with `agent` preserved), that a multi-offering group does not
 redirect, and that the admin alias batch lookup returns exactly the same numbers.
+
+## Analytics tag (optional)
+
+`VITE_GA4_MEASUREMENT_ID` (GA4 measured directly) or `VITE_GTM_CONTAINER_ID` (GTM)
+activates the listing analytics. Leave both blank to ship no tag at all — the
+default. If both are set GA4 wins, because loading GTM as well would double-count
+every view. IDs are validated; a malformed value is ignored. See
+`src/lib/analytics/vendor.ts` and the `.env.example` section.
 
 See `docs/implementation/2026-11-29-salesman-property-share-links.md` for the URL
 contract, SEO guardrails and the remaining aggregate-group work.
