@@ -137,6 +137,9 @@ test("website inquiry persistence awaits and propagates an injected query failur
       async (sql, params) => {
         calls += 1;
         assert.match(sql, /^\s*WITH resolved_listing/i);
+        // $9 is the share-link salesman attribution (null when the visitor did not
+        // arrive through a branded `?agent=` link). Appended rather than interleaved
+        // so the existing $1..$8 contract above stays stable.
         assert.deepEqual(params, [
           "陳先生",
           "9123 4567",
@@ -146,6 +149,7 @@ test("website inquiry persistence awaits and propagates an injected query failur
           false,
           null,
           "B059390",
+          null,
         ]);
         throw databaseFailure;
       },
@@ -268,4 +272,51 @@ test("website inquiry SQL resolves active listings and active staff before inser
   assert.notEqual(inquiryEnd, -1);
   assert.match(inquirySource, /persistWebsiteInquiry/);
   assert.equal((inquirySource.match(/queryRows/g) ?? []).length, 1);
+});
+
+test("a share-link salesman receives the lead only when they are an active public agent", async () => {
+  const { persistWebsiteInquiry } = await import(moduleUrl);
+
+  const calls = [];
+  const query = async (sql, params) => {
+    calls.push({ sql, params });
+    return [{ id: "inquiry-1" }];
+  };
+  const sharedAgentId = "da388a39-c87e-47b2-bd64-97a3e5f41420";
+
+  await persistWebsiteInquiry(query, {
+    name: "陳先生",
+    phone: "9123 4567",
+    normalizedPhone: "85291234567",
+    email: null,
+    message: "想睇樓",
+    listingNo: "B059390",
+    propertyId: null,
+    consentWhatsapp: false,
+    sharedAgentId,
+  });
+
+  const { sql, params } = calls[0];
+  assert.equal(params[8], sharedAgentId, "the resolved share-link agent is the $9 param");
+
+  // The attribution is caller-influenced, so the SQL -- not the client -- decides
+  // whether it may receive the lead.
+  assert.match(sql, /shared_agent AS \(/);
+  assert.match(sql, /WHERE \$9::uuid IS NOT NULL/);
+  assert.match(sql, /s\.id = \$9::uuid/);
+  assert.match(sql, /s\.active = true/);
+  assert.match(sql, /to_jsonb\(s\)->>'show_on_website'/);
+  assert.match(
+    sql,
+    /COALESCE\(\(SELECT id FROM shared_agent\), resolved_listing\.assigned_agent_id\)/,
+  );
+
+  // An inactive/departed/unpublished agent id still travels as a parameter but can
+  // never match the shared_agent CTE, so the listing's own routing stands.
+  const filtered = sql.slice(sql.indexOf("shared_agent AS ("));
+  assert.match(filtered, /AND s\.active = true/);
+  assert.match(
+    filtered,
+    /AND COALESCE\(\(to_jsonb\(s\)->>'show_on_website'\)::boolean, false\) = true/,
+  );
 });

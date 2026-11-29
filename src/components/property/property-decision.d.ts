@@ -22,6 +22,8 @@ export function buildPropertyInquiryPayload(input: {
   };
   propertyId: string;
   consentWhatsapp: boolean;
+  /** Resolved `?agent=` share-link agent id; omitted when the visitor arrived normally. */
+  sharedAgentId?: string | null;
 }): {
   name: string;
   phone: string;
@@ -29,4 +31,5 @@ export function buildPropertyInquiryPayload(input: {
   message: string;
   property_id: string;
   consentWhatsapp: boolean;
+  shared_agent_id?: string;
 };

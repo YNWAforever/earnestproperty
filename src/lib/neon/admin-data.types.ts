@@ -5,9 +5,25 @@ import type {
   CrmSegmentEligibility,
   CrmSegmentFilters,
 } from "@/lib/ai/ai-types";
+import type { ShareAgentProfile } from "@/lib/property-share.js";
 import type { LeadPriority, WhatsappLinkStatus } from "./command-center";
 
 export type StaffRole = "admin" | "manager" | "agent";
+
+/**
+ * The identities the admin panel may brand a public property link with.
+ *
+ * `me` is always resolved server-side from the acting staff member's own row, so
+ * an agent cannot generate a link that attributes a listing to somebody else.
+ * `selectableAgents` is populated for admin/manager only (the roles that may act
+ * on another agent's behalf elsewhere in the admin panel); it stays empty for a
+ * plain agent.
+ */
+export type AgentShareLinkContext = {
+  roles: StaffRole[];
+  me: ShareAgentProfile | null;
+  selectableAgents: ShareAgentProfile[];
+};
 
 export type AdminPropertyInput = {
   id?: string;

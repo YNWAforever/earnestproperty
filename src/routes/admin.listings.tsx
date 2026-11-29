@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ExternalLink, Pencil, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { toast } from "sonner";
 
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminConfirmDialog } from "@/components/admin/AdminConfirmDialog";
+import { AdminPropertyTable } from "@/components/admin/AdminPropertyTable";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { AdminToolbar } from "@/components/admin/AdminToolbar";
-import { Badge } from "@/components/ui/badge";
+import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -19,14 +20,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
 import {
   fetchAdminAgents,
@@ -103,6 +96,9 @@ export const Route = createFileRoute("/admin/listings")({
 
 function AdminListings() {
   const { user } = useNeonAuth();
+  // One lookup per page load for "which profile does this staff member share as",
+  // instead of a request per row.
+  const { context: shareContext } = useAgentShareContext();
   const [rows, setRows] = useState<AdminListingRow[] | null>(null);
   const [estates, setEstates] = useState<Estate[]>([]);
   const [agents, setAgents] = useState<AdminAgentRow[]>([]);
@@ -334,31 +330,15 @@ function AdminListings() {
         <Card>
           <CardContent className="p-0">
             <div className="overflow-x-auto">
-              <Table className="min-w-[920px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-[28%]">放盤</TableHead>
-                    <TableHead>類型</TableHead>
-                    <TableHead>屋苑</TableHead>
-                    <TableHead>代理</TableHead>
-                    <TableHead className="text-right">價格</TableHead>
-                    <TableHead>狀態</TableHead>
-                    <TableHead className="text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((listing) => (
-                    <ListingRow
-                      key={listing.id}
-                      listing={listing}
-                      mutatingId={mutatingId}
-                      onStatusChange={(listing, status, successLabel) =>
-                        setPendingStatusChange({ listing, status, successLabel })
-                      }
-                    />
-                  ))}
-                </TableBody>
-              </Table>
+              <AdminPropertyTable
+                rows={rows}
+                statusLabels={statusLabels}
+                mutatingId={mutatingId}
+                shareContext={shareContext}
+                onStatusChange={(listing, status, successLabel) =>
+                  setPendingStatusChange({ listing, status, successLabel })
+                }
+              />
             </div>
           </CardContent>
         </Card>
@@ -435,98 +415,6 @@ function AdminListings() {
       </AdminConfirmDialog>
     </AdminShell>
   );
-}
-
-function ListingRow({
-  listing,
-  mutatingId,
-  onStatusChange,
-}: {
-  listing: AdminListingRow;
-  mutatingId: string | null;
-  onStatusChange: (listing: AdminListingRow, status: ListingStatus, successLabel: string) => void;
-}) {
-  const terminalStatus: ListingStatus = listing.deal_type === "rent" ? "rented" : "sold";
-  const terminalLabel = listing.deal_type === "rent" ? "已租" : "已售";
-  const offlineMutation = `${listing.id}:offline`;
-  const terminalMutation = `${listing.id}:${terminalStatus}`;
-  const rowMutating = mutatingId?.startsWith(`${listing.id}:`) ?? false;
-
-  return (
-    <TableRow>
-      <TableCell>
-        <Link
-          to="/admin/listings/$id"
-          params={{ id: listing.id }}
-          className="line-clamp-2 font-medium hover:underline"
-        >
-          {listing.title_zh}
-        </Link>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-          <span>#{listing.listing_no}</span>
-          {listing.featured ? <Badge variant="outline">精選</Badge> : null}
-        </div>
-      </TableCell>
-      <TableCell>
-        <Badge variant={listing.deal_type === "rent" ? "secondary" : "default"}>
-          {listing.deal_type === "rent" ? "租" : "售"}
-        </Badge>
-      </TableCell>
-      <TableCell className="max-w-[11rem] truncate">{listing.estate_name_zh ?? "—"}</TableCell>
-      <TableCell className="max-w-[10rem] truncate">{listing.agent_name ?? "—"}</TableCell>
-      <TableCell className="whitespace-nowrap text-right">{formatPrice(listing)}</TableCell>
-      <TableCell>
-        <Badge variant={listing.status === "active" ? "default" : "outline"}>
-          {statusLabels[listing.status] ?? listing.status}
-        </Badge>
-      </TableCell>
-      <TableCell>
-        <div className="flex flex-wrap justify-end gap-1.5">
-          <Button asChild variant="outline" size="sm" className="h-11 px-2 lg:h-8">
-            <Link to="/admin/listings/$id" params={{ id: listing.id }}>
-              <Pencil className="mr-1 h-3.5 w-3.5" />
-              編輯
-            </Link>
-          </Button>
-          <Button asChild variant="outline" size="sm" className="h-11 px-2 lg:h-8">
-            <Link to="/property/$listingNo" params={{ listingNo: listing.listing_no }}>
-              <ExternalLink className="mr-1 h-3.5 w-3.5" />
-              公開預覽
-            </Link>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-11 px-2 lg:h-8"
-            disabled={listing.status === "offline" || rowMutating || mutatingId === offlineMutation}
-            onClick={() => onStatusChange(listing, "offline", "已下架")}
-          >
-            下架
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-11 px-2 lg:h-8"
-            disabled={
-              listing.status === terminalStatus || rowMutating || mutatingId === terminalMutation
-            }
-            onClick={() => onStatusChange(listing, terminalStatus, `已標記為${terminalLabel}`)}
-          >
-            {terminalLabel}
-          </Button>
-        </div>
-      </TableCell>
-    </TableRow>
-  );
-}
-
-function formatPrice(listing: AdminListingRow) {
-  if (listing.deal_type === "rent") {
-    return listing.rent ? `$${Number(listing.rent).toLocaleString()}` : "—";
-  }
-  return listing.price ? `$${(Number(listing.price) / 1_000_000).toFixed(2)}M` : "—";
 }
 
 function assertNoMutationError(result: unknown) {

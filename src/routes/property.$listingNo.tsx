@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { createFileRoute, Link, notFound, useRouter } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { createFileRoute, Link, notFound, redirect, useRouter } from "@tanstack/react-router";
+import { zodValidator, fallback } from "@tanstack/zod-adapter";
 import { z } from "zod";
 import { toast } from "sonner";
 import {
@@ -40,10 +41,12 @@ import {
   type SimilarListing,
   type EstateTransaction,
 } from "@/lib/queries";
+import { fetchNeonPublicAgentProfileForShare } from "@/lib/neon/public-data";
 import { createWebsiteInquiry } from "@/lib/neon/admin-data";
 import {
   PropertyDecisionActions,
   PropertyMobileContactSummary,
+  type PublicAgent,
 } from "@/components/property/PropertyDecisionActions";
 import { PropertyMediaContactLayout } from "@/components/property/property-media-contact-layout.js";
 import {
@@ -52,20 +55,87 @@ import {
 } from "@/components/property/property-decision.js";
 import { SITE_CONTACT, resolvePropertyBranchContact } from "@/config/site";
 import { jsonLdScript } from "@/lib/schema";
+import { trackListingEvent } from "@/lib/analytics/events";
+import {
+  buildPropertySharePath,
+  canonicalListingHref,
+  normalizeAgentShareParam,
+  normalizeDealShareParam,
+  publicListingNo,
+  resolveSharedPropertyAgent,
+  toPublicShareAgent,
+} from "@/lib/property-share.js";
 
 type PropertyDetail = NonNullable<Awaited<ReturnType<typeof fetchPropertyByListingNo>>>;
 type PropertyHeadData = {
   property?: Pick<
     PropertyDetail,
     "listing_no" | "title_zh" | "deal_type" | "rent" | "price" | "description" | "images"
-  >;
+  > & { public_listing_no?: string | null };
 };
 
+/**
+ * Search params on the public property URL.
+ *
+ * - `deal` picks one offering of a listing that is advertised for both sale and
+ *   rent. The property page still renders a single `properties` row today, so it
+ *   is preserved through redirects and re-shares rather than used to switch rows.
+ * - `agent` is the salesman-branded share parameter (see property-share.js).
+ *
+ * `fallback(..., undefined)` is the repo's established fail-soft pattern (see
+ * listings.tsx): a stale or hand-edited value is discarded instead of throwing, so
+ * a link printed on a flyer months ago still renders the listing.
+ */
+const propertySearchSchema = z.object({
+  deal: fallback(z.enum(["sale", "rent"]).optional(), undefined),
+  agent: fallback(z.string().trim().min(1).max(64).optional(), undefined),
+});
+
+export type PropertySearch = z.infer<typeof propertySearchSchema>;
+
+/**
+ * Resolve `?agent=` to a published agent profile, or null.
+ *
+ * Every failure mode -- malformed value, unknown slug, unpublished/departed
+ * agent, database hiccup on the optional lookup -- resolves to null so the page
+ * falls back to the listing's normal contact card. A personalised link must never
+ * be able to 404 or 500 a live listing.
+ */
+async function loadSharedAgent(value: unknown): Promise<PublicAgent | null> {
+  const key = normalizeAgentShareParam(value);
+  if (!key) return null;
+  try {
+    const profile = await fetchNeonPublicAgentProfileForShare({ data: { key } });
+    return toPublicShareAgent(profile);
+  } catch {
+    return null;
+  }
+}
+
 export const Route = createFileRoute("/property/$listingNo")({
-  loader: async ({ params }) => {
+  validateSearch: zodValidator(propertySearchSchema),
+  // Search params that affect the loader's output MUST be declared as deps, or a
+  // client-side navigation from a plain listing URL to a branded `?agent=` one
+  // would reuse the cached loader data and keep showing the branch card.
+  loaderDeps: ({ search }) => ({ agent: search.agent, deal: search.deal }),
+  loader: async ({ params, deps }) => {
     const property = await fetchPropertyByListingNo(params.listingNo);
     if (!property) throw notFound();
-    const [similar, txns] = await Promise.all([
+
+    // Canonical listing number (301). `public_listing_no` is not populated by the
+    // current data layer, so this resolves to `listing_no` and no redirect fires;
+    // when the public listing identity lands, an old/stale number redirects once
+    // instead of 404-ing, and the visitor's `agent` attribution survives the hop.
+    const canonicalHref = canonicalListingHref({
+      listingNo: params.listingNo,
+      publicListingNo: publicListingNo(property),
+      agent: normalizeAgentShareParam(deps.agent),
+      deal: normalizeDealShareParam(deps.deal),
+    });
+    if (canonicalHref) throw redirect({ href: canonicalHref, statusCode: 301 });
+
+    const [sharedAgent, similar, txns] = await Promise.all([
+      loadSharedAgent(deps.agent),
       property.estate_id
         ? fetchSimilarListings(property.estate_id, property.deal_type, property.id, 4)
         : Promise.resolve([] as SimilarListing[]),
@@ -73,12 +143,14 @@ export const Route = createFileRoute("/property/$listingNo")({
         ? fetchEstateTransactions(property.estate_id, 8)
         : Promise.resolve([] as EstateTransaction[]),
     ]);
-    return { property, similar, txns };
+    return { property, similar, txns, sharedAgent };
   },
   head: ({ loaderData }) => {
     const p = (loaderData as PropertyHeadData | undefined)?.property;
     if (!p) return { meta: [{ title: "放盤｜晉誠地產" }] };
-    const canonical = canonicalLink(`/property/${p.listing_no}`);
+    // Strictly the listing URL: a personalised ?agent= link must never become a
+    // second canonical/duplicate-content page.
+    const canonical = canonicalLink(`/property/${publicListingNo(p)}`);
     const priceStr =
       p.deal_type === "rent"
         ? p.rent
@@ -155,11 +227,13 @@ function toEmbed(u: string) {
 }
 
 function PropertyPage() {
-  const { property, similar, txns } = Route.useLoaderData() as {
+  const { property, similar, txns, sharedAgent } = Route.useLoaderData() as {
     property: PropertyDetail;
     similar: SimilarListing[];
     txns: EstateTransaction[];
+    sharedAgent: PublicAgent | null;
   };
+  const search = Route.useSearch();
   const images: string[] = property.images?.length
     ? property.images
     : ["https://placehold.co/1200x800/e5e7eb/64748b?text=No+Image"];
@@ -191,13 +265,33 @@ function PropertyPage() {
   // mortgage widget for rentals.
   const dealPrice = isRent ? property.rent : property.price;
 
-  const agent = property.profiles;
+  // A salesman-branded link (`?agent=`) wins over the listing's default agent,
+  // which in turn wins over null (the branch card). `sharedAgent` is already
+  // validated/fail-soft in the loader, so an unknown or unpublished agent simply
+  // resolves to the same card this page rendered before the feature existed.
+  const activeAgent = resolveSharedPropertyAgent({
+    sharedAgent,
+    defaultAgent: property.profiles,
+  });
+  const agent = activeAgent;
   const estate = property.estates;
   const decision = getPropertyDecision({ dealType: property.deal_type, price: property.price });
   const branchContact = resolvePropertyBranchContact({
     estateSlug: estate?.slug,
     districtSlug: estate?.district_slug ?? property.district_slug,
   });
+
+  const sharedAgentSlug = sharedAgent?.public_slug ?? null;
+  const sharedAgentId = sharedAgent?.id ?? null;
+
+  useEffect(() => {
+    trackListingEvent("listing_view", {
+      listing_no: property.listing_no,
+      deal_type: property.deal_type,
+      sharedAgentSlug,
+      sharedAgentId,
+    });
+  }, [property.listing_no, property.deal_type, sharedAgentSlug, sharedAgentId]);
 
   // Narrowed values rather than booleans: TypeScript cannot carry a
   // `!!property.video_url` guard through a separate const into the JSX below,
@@ -211,16 +305,36 @@ function PropertyPage() {
   const hasMap = !!(estate?.lat && estate?.lng) || !!property.address;
 
   async function handleShare() {
-    const url = typeof window !== "undefined" ? window.location.href : "";
-    if (navigator.share) {
+    // Built from the listing identity + the current share attribution rather than
+    // the raw address bar URL: a visitor who opened a branded link and taps 分享
+    // must pass the same salesman on, and an in-page navigation that drops the
+    // query string must not silently anonymise the link.
+    const path = buildPropertySharePath({
+      listingNo: publicListingNo(property),
+      agentSlug: sharedAgentSlug,
+      deal: normalizeDealShareParam(search.deal),
+    });
+    const url =
+      typeof window !== "undefined" ? new URL(path, window.location.origin).toString() : "";
+    trackListingEvent("listing_share", {
+      listing_no: property.listing_no,
+      deal_type: property.deal_type,
+      sharedAgentSlug,
+      sharedAgentId,
+    });
+    if (typeof navigator !== "undefined" && navigator.share && url) {
       try {
         await navigator.share({ title: property.title_zh, url });
+        return;
       } catch {
-        /* user cancelled */
+        /* user cancelled the share sheet */
       }
-    } else {
+    }
+    try {
       await navigator.clipboard.writeText(url);
       toast.success("已複製連結");
+    } catch {
+      toast.error("複製失敗，請手動複製網址。");
     }
   }
 
@@ -249,6 +363,9 @@ function PropertyPage() {
         },
         propertyId: property.id,
         consentWhatsapp,
+        // Attribute the lead to the salesman whose link was used (the server
+        // ignores this unless it names an active, publicly listed agent).
+        sharedAgentId,
       }),
     }).catch((err) => ({ error: err instanceof Error ? err.message : String(err) }));
     setSubmitting(false);
@@ -274,7 +391,7 @@ function PropertyPage() {
         "@type": "RealEstateListing",
         name: property.title_zh,
         description: property.description ?? undefined,
-        url: `${SITE_URL}/property/${property.listing_no}`,
+        url: `${SITE_URL}/property/${publicListingNo(property)}`,
         image: images,
         datePosted: property.created_at,
         offers: {
@@ -318,7 +435,7 @@ function PropertyPage() {
             "@type": "ListItem",
             position: estate ? 4 : 3,
             name: property.title_zh,
-            item: `${SITE_URL}/property/${property.listing_no}`,
+            item: `${SITE_URL}/property/${publicListingNo(property)}`,
           },
         ],
       },
@@ -562,6 +679,7 @@ function PropertyPage() {
         mobileContact={
           <PropertyMobileContactSummary
             agent={agent}
+            sharedAgent={sharedAgent}
             branchContact={branchContact}
             fallbackWhatsapp={SITE_CONTACT.whatsappPhone}
             listingNo={property.listing_no}
@@ -686,6 +804,7 @@ function PropertyPage() {
           <>
             <PropertyDecisionActions
               agent={agent}
+              sharedAgent={sharedAgent}
               branchContact={branchContact}
               fallbackWhatsapp={SITE_CONTACT.whatsappPhone}
               listingNo={property.listing_no}

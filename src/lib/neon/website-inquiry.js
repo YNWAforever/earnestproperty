@@ -40,8 +40,17 @@ export function isValidWebsiteListingNo(value) {
  * admin-data.server.ts) plus a control in the admin -- not a change here.
  */
 export async function persistWebsiteInquiry(query, input) {
-  const { name, phone, normalizedPhone, email, message, listingNo, propertyId, consentWhatsapp } =
-    input;
+  const {
+    name,
+    phone,
+    normalizedPhone,
+    email,
+    message,
+    listingNo,
+    propertyId,
+    consentWhatsapp,
+    sharedAgentId,
+  } = input;
   const contactCte = normalizedPhone
     ? `
       contact AS (
@@ -87,10 +96,30 @@ export async function persistWebsiteInquiry(query, input) {
       ORDER BY CASE WHEN p.id = $7::uuid THEN 0 ELSE 1 END
       LIMIT 1
     ),
+    shared_agent AS (
+      -- Salesman attribution for a branded share link (/property/<no>?agent=<slug>).
+      -- The client sends the resolved staff id, so this is caller-influenced: the
+      -- filters below are the security boundary. Only an ACTIVE, publicly listed
+      -- agent can receive a lead -- exactly the set of people already published on
+      -- /agents -- so a forged id cannot route a customer's enquiry to a private or
+      -- departed staff row. A stale id simply resolves to no row and the listing's
+      -- own assignment (or no assignment) stands.
+      SELECT s.id
+      FROM staff_users s
+      WHERE $9::uuid IS NOT NULL
+        AND s.id = $9::uuid
+        AND s.active = true
+        AND COALESCE((to_jsonb(s)->>'show_on_website')::boolean, false) = true
+    ),
     routing AS (
-      SELECT property_id, assigned_agent_id, intent FROM resolved_listing
+      SELECT
+        resolved_listing.property_id,
+        COALESCE((SELECT id FROM shared_agent), resolved_listing.assigned_agent_id)
+          AS assigned_agent_id,
+        resolved_listing.intent
+      FROM resolved_listing
       UNION ALL
-      SELECT NULL::uuid, NULL::uuid, 'buyer'::text
+      SELECT NULL::uuid, (SELECT id FROM shared_agent), 'buyer'::text
       WHERE NOT EXISTS (SELECT 1 FROM resolved_listing)
     ),
     ${contactCte},
@@ -119,6 +148,7 @@ export async function persistWebsiteInquiry(query, input) {
       consentWhatsapp === true,
       propertyId || null,
       listingNo || null,
+      sharedAgentId || null,
     ],
   );
 

@@ -17,8 +17,8 @@ export function getPropertyDecision({ dealType, price }) {
   };
 }
 
-export function buildPropertyInquiryPayload({ form, propertyId, consentWhatsapp }) {
-  return {
+export function buildPropertyInquiryPayload({ form, propertyId, consentWhatsapp, sharedAgentId }) {
+  const payload = {
     name: form.name,
     phone: form.phone,
     email: form.email,
@@ -26,4 +26,11 @@ export function buildPropertyInquiryPayload({ form, propertyId, consentWhatsapp 
     property_id: propertyId,
     consentWhatsapp,
   };
+  // Salesman attribution: set only from the route's resolved share-link agent,
+  // never from the form. The server re-validates that this id belongs to an
+  // active, publicly listed agent before routing the lead to it.
+  if (typeof sharedAgentId === "string" && sharedAgentId.trim()) {
+    payload.shared_agent_id = sharedAgentId.trim();
+  }
+  return payload;
 }

@@ -22,6 +22,7 @@ import type {
   AdminLeadUpdateInput,
   AdminListingFiltersInput,
   AdminPropertyInput,
+  AgentShareLinkContext,
   StaffRole,
 } from "./admin-data.types";
 
@@ -561,9 +562,15 @@ const websiteInquirySchema = z
     message: z.string().trim().max(2000).optional().or(z.literal("")),
     listingNo: z.string().regex(WEBSITE_LISTING_NO_PATTERN).optional(),
     property_id: z.string().trim().uuid().optional(),
+    // Salesman attribution for a branded share link. Unlike the free-form agent
+    // fields below (which stay stripped), this is the one agent-shaped value the
+    // public form may send -- and the SQL only honours it when it names an ACTIVE,
+    // publicly listed agent, so it cannot assign a lead to a private staff row.
+    shared_agent_id: z.string().trim().uuid().optional(),
     consentWhatsapp: z.boolean().default(false),
   })
-  // Public, untrusted path: never accept a caller-supplied agent assignment.
+  // Public, untrusted path: only the validated share-link attribution above is
+  // accepted; any other caller-supplied agent assignment is stripped.
   .strip();
 
 export type WebsiteInquiryInput = z.infer<typeof websiteInquirySchema>;
@@ -631,6 +638,23 @@ const fetchAdminAgentsServer = createServerFn({ method: "GET" }).handler(async (
 
 export async function fetchAdminAgents() {
   return callStaffServerFn(async () => fetchAdminAgentsServer(await withStaffAuthHeaders()));
+}
+
+const fetchAgentShareLinkContextServer = createServerFn({ method: "GET" }).handler(async () => {
+  const staff = await requireStaff(["admin", "manager", "agent"]);
+  const data = await import("./admin-data.server");
+  return data.fetchAgentShareLinkContext(staff);
+});
+
+/**
+ * Share-link identities for the signed-in staff member. Read-only and scoped to
+ * the caller: the server resolves `me` from the verified JWT's staff row, so the
+ * client never names the agent it wants to be branded as.
+ */
+export async function fetchAgentShareLinkContext(): Promise<AgentShareLinkContext> {
+  return callStaffServerFn(async () =>
+    fetchAgentShareLinkContextServer(await withStaffAuthHeaders()),
+  );
 }
 
 const fetchAdminWoztellStatusServer = createServerFn({ method: "GET" }).handler(async () => {

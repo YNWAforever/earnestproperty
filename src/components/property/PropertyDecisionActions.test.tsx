@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { SITE_BRANCHES } from "@/config/site";
 
-import { PropertyDecisionActions } from "./PropertyDecisionActions";
+import { PropertyDecisionActions, PropertyMobileContactSummary } from "./PropertyDecisionActions";
 
 function renderActions(price: number | null) {
   return load(
@@ -86,5 +86,111 @@ describe("PropertyDecisionActions", () => {
     const mobileLink = $('[data-property-mobile-actions] a[href="/contact"]');
     expect(mobileLink).toHaveLength(1);
     expect(mobileLink.attr("target")).toBeUndefined();
+  });
+});
+
+// A branded link (/property/<no>?agent=<slug>) must show the sharing salesman's
+// own profile and numbers on every surface: the desktop card, the mobile contact
+// summary and the fixed mobile action bar. `agent` is the resolved agent and
+// `sharedAgent` marks it as link-attributed (for analytics + branch suppression).
+const SHARED_AGENT = {
+  id: "da388a39-c87e-47b2-bd64-97a3e5f41420",
+  public_slug: "andy-hah",
+  name_zh: "夏振明",
+  name_en: null,
+  phone: "92786562",
+  whatsapp: "92786562",
+  licence_no: "E-459123",
+  avatar_url: null,
+  branch: "麗都分行",
+};
+
+function renderSharedActions(
+  overrides: Partial<Parameters<typeof PropertyDecisionActions>[0]> = {},
+) {
+  return load(
+    renderToStaticMarkup(
+      createElement(PropertyDecisionActions, {
+        agent: SHARED_AGENT,
+        sharedAgent: SHARED_AGENT,
+        branchContact: SITE_BRANCHES[0],
+        fallbackWhatsapp: "85290001111",
+        listingNo: "B059390",
+        title: "測試售盤",
+        dealType: "sale",
+        price: 8_880_000,
+        onInquiry: () => undefined,
+        ...overrides,
+      }),
+    ),
+  );
+}
+
+describe("salesman-branded property link contact card", () => {
+  test("desktop card and mobile action bar dial and message the sharing salesman", () => {
+    const $ = renderSharedActions();
+
+    const desktop = $('[data-listing-no="B059390"]');
+    expect(desktop.text()).toContain("夏振明");
+    expect(desktop.text()).toContain("E-459123");
+    expect(desktop.text()).toContain("麗都分行");
+    expect(desktop.find('a[href="tel:+85292786562"]')).toHaveLength(1);
+    expect(desktop.find('a[href^="https://wa.me/85292786562"]')).toHaveLength(1);
+    expect(desktop.attr("data-shared-agent-slug")).toBe("andy-hah");
+
+    const mobileBar = $("[data-property-mobile-actions]");
+    expect(mobileBar.find('a[href="tel:+85292786562"]')).toHaveLength(1);
+    expect(mobileBar.find('a[href^="https://wa.me/85292786562"]')).toHaveLength(1);
+    expect(mobileBar.attr("data-shared-agent-slug")).toBe("andy-hah");
+  });
+
+  test("the mobile contact summary shows the salesman's name, licence and numbers", () => {
+    const $ = load(
+      renderToStaticMarkup(
+        createElement(PropertyMobileContactSummary, {
+          agent: SHARED_AGENT,
+          sharedAgent: SHARED_AGENT,
+          branchContact: SITE_BRANCHES[0],
+          fallbackWhatsapp: "85290001111",
+          listingNo: "B059390",
+          title: "測試售盤",
+          dealType: "sale",
+          price: 8_880_000,
+          onInquiry: () => undefined,
+        }),
+      ),
+    );
+
+    const card = $('[data-listing-no="B059390"]');
+    expect(card.text()).toContain("夏振明");
+    expect(card.text()).toContain("牌照 E-459123");
+    expect(card.find('a[href="tel:+85292786562"]')).toHaveLength(1);
+    expect(card.find('a[href^="https://wa.me/85292786562"]')).toHaveLength(1);
+    expect(card.attr("data-shared-agent-slug")).toBe("andy-hah");
+  });
+
+  test("a salesman without WhatsApp falls back to the company number, never a branch landline", () => {
+    const branchWithWhatsapp = { ...SITE_BRANCHES[0], whatsapp: "85298887777" };
+    const $ = renderSharedActions({
+      agent: { ...SHARED_AGENT, whatsapp: null },
+      sharedAgent: { ...SHARED_AGENT, whatsapp: null },
+      branchContact: branchWithWhatsapp,
+    });
+
+    const desktopWhatsapp = $('[data-listing-no="B059390"] a[href^="https://wa.me/"]');
+    expect(desktopWhatsapp.attr("href")).toContain("85290001111");
+    expect(desktopWhatsapp.attr("href")).not.toContain("98887777");
+    expect($('[data-property-mobile-actions] a[href^="https://wa.me/85290001111"]')).toHaveLength(
+      1,
+    );
+  });
+
+  test("a listing with no agent and no share link keeps the branch card un-attributed", () => {
+    const $ = renderSharedActions({ agent: null, sharedAgent: null });
+
+    const desktop = $('[data-listing-no="B059390"]');
+    expect(desktop.text()).toContain("負責分行");
+    expect(desktop.attr("data-shared-agent-slug")).toBeUndefined();
+    expect($("[data-property-mobile-actions]").attr("data-shared-agent-slug")).toBeUndefined();
   });
 });

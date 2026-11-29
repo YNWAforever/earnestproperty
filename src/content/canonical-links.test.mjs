@@ -55,8 +55,12 @@ test("every public route emits a canonical link", () => {
     read("src/routes/blog_.$slug.tsx"),
     /canonicalLink\(`\/blog\/\$\{loaderData\.slug\}`\)/,
   );
+  // The property page canonicalises on the public listing identity and never on the
+  // personalised `?agent=` share param (see src/lib/property-share.js: a share link
+  // must not create a duplicate-content page). `publicListingNo` resolves to
+  // `listing_no` until a separate public listing number exists.
   assert.match(
     read("src/routes/property.$listingNo.tsx"),
-    /canonicalLink\(`\/property\/\$\{p\.listing_no\}`\)/,
+    /canonicalLink\(`\/property\/\$\{publicListingNo\(p\)\}`\)/,
   );
 });

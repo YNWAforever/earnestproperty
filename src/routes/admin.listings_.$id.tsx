@@ -4,6 +4,8 @@ import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 
 import { AdminShell } from "@/components/admin/AdminShell";
+import { AgentShareLinkButton } from "@/components/admin/AgentShareLinkButton";
+import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
 import { PropertyForm } from "@/components/dashboard/PropertyForm";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -23,6 +25,7 @@ export const Route = createFileRoute("/admin/listings_/$id")({
 function EditAdminListingPage() {
   const { id } = Route.useParams();
   const { user, loading } = useNeonAuth();
+  const { context: shareContext } = useAgentShareContext();
   const navigate = useNavigate();
   const [property, setProperty] = useState<EditableProperty | null>(null);
   const [fetching, setFetching] = useState(true);
@@ -100,7 +103,21 @@ function EditAdminListingPage() {
           </div>
         ) : null}
         {!loading && !fetching && property ? (
-          <PropertyForm property={property} onSaved={() => navigate({ to: "/admin/listings" })} />
+          <div className="space-y-4">
+            {/* Above the form: the link is the asset a salesman hands to a
+                client, so it is the first thing on the page, and the exact URL
+                stays visible in a readonly field for manual copy/printing.
+                No `deal`: this page edits one specific offering row, and the
+                public page already knows its own deal type -- `deal` is only for
+                a listing advertised for both sale and rent at once. */}
+            <AgentShareLinkButton
+              showUrl
+              listingNo={property.listing_no ?? ""}
+              status={String(property.status ?? "")}
+              context={shareContext}
+            />
+            <PropertyForm property={property} onSaved={() => navigate({ to: "/admin/listings" })} />
+          </div>
         ) : null}
       </div>
     </AdminShell>

@@ -28,6 +28,12 @@ export type WebsiteInquiryPersistenceInput = {
   listingNo: string | null;
   propertyId: string | null;
   consentWhatsapp: boolean;
+  /**
+   * Resolved `?agent=` share-link agent. Only an active + publicly listed staff
+   * row is accepted (validated inside the SQL), so this can never route a lead to
+   * a private account.
+   */
+  sharedAgentId?: string | null;
 };
 
 export type WebsiteInquiryQuery = (

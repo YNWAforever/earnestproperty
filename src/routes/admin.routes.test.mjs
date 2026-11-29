@@ -371,12 +371,15 @@ test("admin routes expose functional workflows, not only read-only tables", () =
     "fetchAdminListingsFiltered",
     "updateAdminPropertyStatus",
     "fetchAdminAgents",
-    "公開預覽",
-    "下架",
-    "已售",
-    "已租",
   ]) {
     assert.match(read("src/routes/admin.listings.tsx"), new RegExp(text));
+  }
+
+  // The table + row actions were extracted into AdminPropertyTable so each row
+  // can also offer the personal share link. The route still owns the data layer
+  // assertions above; the labels now live with the markup that renders them.
+  for (const text of ["公開預覽", "下架", "已售", "已租"]) {
+    assert.match(read("src/components/admin/AdminPropertyTable.tsx"), new RegExp(text));
   }
 
   for (const text of [

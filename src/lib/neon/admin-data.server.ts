@@ -19,7 +19,9 @@ import {
   type AgentProfileMutationDecision,
   type AgentProfileSecurityTarget,
 } from "./staff-security-policy";
+import type { ShareAgentProfile } from "@/lib/property-share.js";
 import type {
+  AgentShareLinkContext,
   AdminAgentProfileInput,
   AdminAgentProfileMutationInput,
   AdminAgentProfileRow,
@@ -1124,6 +1126,90 @@ export async function fetchAdminAgents() {
     active: row.active === true,
     roles: Array.isArray(row.roles) ? row.roles.map(String) : [],
   }));
+}
+
+/**
+ * The staff profiles an admin share link may be branded with.
+ *
+ * `me` is resolved from `actor.staffId` -- the staff row behind the request's
+ * verified JWT -- and never from client input, so an agent cannot mint a link
+ * that credits another agent. Both queries require the profile to be active and
+ * publicly listed: a hidden or unpublished salesman has no public page to link
+ * to, so `property-share.js` reports the specific reason instead.
+ *
+ * `selectableAgents` is built for admin/manager only, because those are the roles
+ * that may act on another agent's behalf elsewhere in the admin panel.
+ *
+ * The column list is deliberately the public identity only: no email, no
+ * `auth_user_id`. A share link is a marketing asset handed to strangers, so it
+ * must not be derived from private staff data.
+ */
+function mapAgentShareProfile(row: Record<string, unknown>): ShareAgentProfile {
+  return {
+    id: stringOrEmpty(row.id),
+    public_slug: stringOrNull(row.public_slug),
+    name_zh: stringOrNull(row.name_zh),
+    name_en: stringOrNull(row.name_en),
+    phone: stringOrNull(row.phone),
+    whatsapp: stringOrNull(row.whatsapp),
+    licence_no: stringOrNull(row.licence_no),
+    avatar_url: stringOrNull(row.avatar_url),
+    branch: stringOrNull(row.branch),
+  };
+}
+
+export async function fetchAgentShareLinkContext(
+  actor: StaffAccess,
+): Promise<AgentShareLinkContext> {
+  const meRows = await queryRows(
+    `
+    SELECT
+      s.id,
+      s.public_slug,
+      s.name_zh,
+      s.name_en,
+      s.phone,
+      s.whatsapp,
+      s.licence_no,
+      s.avatar_url,
+      s.branch
+    FROM staff_users s
+    WHERE s.id = $1
+      AND s.active = true
+      AND s.show_on_website = true
+    LIMIT 1
+    `,
+    [actor.staffId],
+  );
+
+  const canPickAnyAgent = actor.roles.includes("admin") || actor.roles.includes("manager");
+  let selectableAgents: ShareAgentProfile[] = [];
+  if (canPickAnyAgent) {
+    const rows = await queryRows(`
+      SELECT
+        s.id,
+        s.public_slug,
+        s.name_zh,
+        s.name_en,
+        s.phone,
+        s.whatsapp,
+        s.licence_no,
+        s.avatar_url,
+        s.branch
+      FROM staff_users s
+      WHERE s.active = true
+        AND s.show_on_website = true
+        AND s.public_slug IS NOT NULL
+      ORDER BY s.display_order ASC, COALESCE(s.name_zh, s.name_en) ASC NULLS LAST, s.id ASC
+    `);
+    selectableAgents = rows.map(mapAgentShareProfile);
+  }
+
+  return {
+    roles: actor.roles,
+    me: meRows[0] ? mapAgentShareProfile(meRows[0]) : null,
+    selectableAgents,
+  };
 }
 
 export async function fetchAdminAgentProfiles(): Promise<AdminAgentProfileRow[]> {
@@ -3053,15 +3139,19 @@ export async function createWebsiteInquiry(input: {
   message?: string | null;
   listingNo?: string | null;
   property_id?: string | null;
+  shared_agent_id?: string | null;
   consentWhatsapp?: boolean;
 }) {
-  // Public, untrusted path: agent assignment is never accepted from the client.
+  // Public, untrusted path: the only agent-shaped input accepted is the share-link
+  // attribution, and persistWebsiteInquiry re-validates it against active +
+  // publicly listed agents before any lead is routed to it.
   const normalizedPhone = normalizeAdminPhone(input.phone);
   const email = input.email ? input.email : null;
   const message = input.message ? input.message : null;
   const optInWhatsapp = input.consentWhatsapp === true;
   const requestedPropertyId = input.property_id ?? null;
   const requestedListingNo = input.listingNo?.trim() || null;
+  const sharedAgentId = input.shared_agent_id?.trim() || null;
   return persistWebsiteInquiry(queryRows, {
     name: input.name,
     phone: input.phone,
@@ -3071,6 +3161,7 @@ export async function createWebsiteInquiry(input: {
     listingNo: requestedListingNo,
     propertyId: requestedPropertyId,
     consentWhatsapp: optInWhatsapp,
+    sharedAgentId,
   });
 }
 

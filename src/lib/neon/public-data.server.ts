@@ -647,6 +647,37 @@ export async function fetchPublicAgentProfileBySlug(input: {
   }, null);
 }
 
+/**
+ * Resolve the agent named in a personal share link (`/property/<no>?agent=<key>`).
+ *
+ * `key` is a `public_slug` (preferred: clean enough to print on a flyer) or the
+ * staff UUID (fallback for links minted before the slug existed). The publish
+ * filters are the same ones the /agents directory applies -- active AND
+ * show_on_website -- so a stale link to a departed or unpublished colleague
+ * resolves to null and the page falls back to its normal contact card rather
+ * than exposing an internal staff row.
+ */
+export async function fetchPublicAgentProfileForShare(input: {
+  key: string;
+}): Promise<NeonPublicAgentProfile | null> {
+  const key = input.key.trim().toLowerCase();
+  if (!key) return null;
+  return withAgentProfileRolloutFallback(async () => {
+    const rows = await sql().query(
+      `
+      SELECT ${publicAgentProfileColumns}
+      FROM staff_users s
+      WHERE (to_jsonb(s)->>'public_slug' = $1 OR s.id::text = $1)
+        AND s.active = true
+        AND COALESCE((to_jsonb(s)->>'show_on_website')::boolean, false) = true
+      LIMIT 1
+      `,
+      [key],
+    );
+    return rows[0] ? mapPublicAgentProfile(rows[0]) : null;
+  }, null);
+}
+
 export async function fetchListingCountsByEstate(): Promise<Record<string, number>> {
   const rows = await sql().query(
     `
