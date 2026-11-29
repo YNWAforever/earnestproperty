@@ -77,7 +77,21 @@ test("every route with children in the generated tree renders an Outlet", () => 
     const filePath = importFileByRouteImportName.get(parentImportName);
     assert.ok(filePath, `route tree should import a source file for ${parentRouteName}`);
 
-    const sourcePath = `src/routes/${filePath.replace("./routes/", "")}.tsx`;
+    const basePath = `src/routes/${filePath.replace("./routes/", "")}`;
+    if (!existsSync(join(root, `${basePath}.tsx`))) {
+      // Handler-only API routes (api.youtube-sync.ts) have no component tree, so an
+      // <Outlet /> has nowhere to render; their children are separate server-handler
+      // routes. Assert the delegation shape rather than a JSX element.
+      const handlerSource = read(`${basePath}.ts`);
+      assert.match(
+        handlerSource,
+        /server:\s*\{[\s\S]*?handlers:/,
+        `${basePath}.ts has nested children and must delegate them through server handlers`,
+      );
+      continue;
+    }
+
+    const sourcePath = `${basePath}.tsx`;
     const source = read(sourcePath);
     assert.match(
       source,

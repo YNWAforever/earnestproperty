@@ -116,8 +116,12 @@ separate report screen.
   admin alias lookup, lead-routing SQL).
 - Area suites: `test:property-experience` (bun half), `test:seo`,
   `test:command-center`, `test:content-copilot`.
-- Seven suites fail on this branch for pre-existing reasons listed in the
-  implementation note; none of their asserted files are in this branch's diff.
+- Three suites still fail on the homepage 精選筍盤 / featured-video copy assertions
+  (`test:property-experience`, `test:contact`, `test:estate-conversion`); that copy
+  rule belongs to the content owner. The four other suites that were failing for
+  test-side reasons (`test:corridor`, `test:blog`, `test:team`,
+  `test:control-plane`) were repaired test-only and are green — see the
+  implementation note.
 
 ## 7. Risks & mitigations
 

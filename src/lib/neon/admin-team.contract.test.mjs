@@ -15,6 +15,9 @@ const actor = {
 };
 
 const staffId = "22222222-2222-4222-8222-222222222222";
+// Invitation expiry is compared against the clock, so a hardcoded date turns this
+// suite red as soon as it passes. Keep the fixture a day in the future.
+const futureInvitationExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
 function fixture() {
   const queries = [];
@@ -35,7 +38,7 @@ function fixture() {
             latest_action: "invite",
             latest_action_state: "succeeded",
             latest_retry_after: null,
-            latest_provider_expires_at: "2026-08-17T00:00:00.000Z",
+            latest_provider_expires_at: futureInvitationExpiry,
             active_count: 7,
             invited_count: 2,
             suspended_count: 1,
@@ -75,7 +78,7 @@ function fixture() {
           latest_action_state: "retryable_failure",
           latest_safe_error_code: "PROVIDER_UNAVAILABLE",
           latest_retry_after: "2026-08-16T02:00:00.000Z",
-          latest_provider_expires_at: "2026-08-17T00:00:00.000Z",
+          latest_provider_expires_at: futureInvitationExpiry,
           activity: [
             {
               id: "33333333-3333-4333-8333-333333333333",
@@ -125,7 +128,7 @@ test("listAdminTeam projects safe filtered members, counts, and a keyset cursor"
     accessState: "active",
     invitationState: "sent",
     invitationRetryAfter: null,
-    invitationExpiresAt: "2026-08-17T00:00:00.000Z",
+    invitationExpiresAt: futureInvitationExpiry,
     createdAt: "2026-08-16T00:00:00.123Z",
     updatedAt: "2026-08-16T01:00:00.456Z",
     needsAttention: false,

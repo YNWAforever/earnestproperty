@@ -210,19 +210,22 @@ Green: `test:share-link`, `test:share-link:live`, the bun half of
 `test:property-experience`, `test:seo`, `test:command-center`,
 `test:content-copilot`, `test:woztell`, `test:cms`, `test:listing-search`,
 `test:operations`, `test:youtube-sync`, `test:migration`, `test:mls`, `test:cron`,
-`test:neon-auth`, and `node --test src/test-wiring.test.mjs`.
+`test:neon-auth`, `test:corridor`, `test:blog`, `test:team`, `test:control-plane`,
+and `node --test src/test-wiring.test.mjs`.
 
-Seven suites fail on this branch for reasons that predate this work and whose
-asserted files are untouched by it (checked with
-`git diff --name-only <branch-base>..HEAD`):
+Three suites still fail on product-copy assertions that predate this branch:
+`test:property-experience`, `test:contact` and `test:estate-conversion` assert the
+homepage 精選筍盤 / featured-video eyebrows, which `src/routes/index.tsx` no longer
+renders on this branch. Rewriting those expectations would erase a client-required
+copy rule, so they are left for the content owner.
 
-| Suites                                                               | Pre-existing failure                                  | Root cause                                                                                       |
-| -------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `test:property-experience`, `test:contact`, `test:estate-conversion` | homepage 精選筍盤 / featured-video eyebrow assertions | `src/routes/index.tsx` no longer carries those headings on this branch                           |
-| `test:corridor`                                                      | “nothing in src links into a retired corridor URL”    | the test builds a literal `C:\C:\…` scandir path                                                 |
-| `test:blog`                                                          | “every route with children … renders an Outlet”       | expects `src/routes/api.youtube-sync.tsx`; the route is `.ts`                                    |
-| `test:team`                                                          | “listAdminTeam … keyset cursor”                       | fixture invitation expiry `2026-08-17` is now in the past, so the state is `expired`, not `sent` |
-| `test:control-plane`                                                 | “every path scheduled in vercel.ts has a GET handler” | asserts `CRON_SECRET` in `api.youtube-sync.ts`, which now delegates to the server handler module |
+Four suites that used to fail for test-side reasons were repaired (test-only, no
+product behaviour changed, all green now): `test:corridor` uses `fileURLToPath`
+instead of a `C:\C:\…` scandir path; `test:blog` asserts server-handler delegation
+for handler-only `.ts` routes instead of a JSX `<Outlet/>`; `test:team` computes the
+invitation expiry relative to the clock instead of a fixed past date;
+`test:control-plane` follows the route's `@/lib` delegation when asserting
+`CRON_SECRET`.
 
 `tsc` carries one pre-existing error outside this feature (`admin.team.tsx:400`).
 

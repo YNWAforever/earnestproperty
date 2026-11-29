@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 const healthRoutePath = "src/routes/api.admin.control-plane.health.ts";
@@ -178,10 +178,21 @@ test("every path scheduled in vercel.ts has a GET handler", () => {
     const file = routeFileFor(path);
     const source = readFileSync(file, "utf8");
     assert.match(source, /\bGET:/, `${file} must expose a GET handler for the ${path} cron`);
+
+    // A route may delegate the bearer check to a server-handler module (the YouTube
+    // sync routes do). The security property is the same, so follow local `@/lib`
+    // imports and require CRON_SECRET in the route or in the module it delegates to.
+    const delegatedSources = [...source.matchAll(/from "(@\/lib\/[^"]+)"/g)]
+      .map((match) => `src/${match[1].slice(2)}.ts`)
+      .filter((delegatedFile) => existsSync(delegatedFile))
+      .map((delegatedFile) => readFileSync(delegatedFile, "utf8"));
+    const authorizationSource = [source, ...delegatedSources].join("\n");
+
     assert.match(
-      source,
+      authorizationSource,
       /CRON_SECRET/,
-      `${file} must still require the CRON_SECRET bearer token on every verb`,
+      `${file} (or the handler module it delegates to) must still require the ` +
+        `CRON_SECRET bearer token on every verb`,
     );
   }
 });
