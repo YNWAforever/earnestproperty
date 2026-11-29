@@ -206,26 +206,24 @@ Changed:
 
 ### Verification snapshot (2026-11-29)
 
-Green: `test:share-link`, `test:share-link:live`, the bun half of
-`test:property-experience`, `test:seo`, `test:command-center`,
-`test:content-copilot`, `test:woztell`, `test:cms`, `test:listing-search`,
-`test:operations`, `test:youtube-sync`, `test:migration`, `test:mls`, `test:cron`,
-`test:neon-auth`, `test:corridor`, `test:blog`, `test:team`, `test:control-plane`,
-and `node --test src/test-wiring.test.mjs`.
+Every DB-free `test:*` script passes (20/20), plus `node --test
+src/test-wiring.test.mjs` and `tsc --noEmit`. The two opt-in `:db` scripts
+(`test:control-plane:db`, `test:youtube-sync:db`) need a live database and were not
+run; `test:share-link:live` is the separate opt-in verifier described above.
 
-Three suites still fail on product-copy assertions that predate this branch:
-`test:property-experience`, `test:contact` and `test:estate-conversion` assert the
-homepage 精選筍盤 / featured-video eyebrows, which `src/routes/index.tsx` no longer
-renders on this branch. Rewriting those expectations would erase a client-required
-copy rule, so they are left for the content owner.
+Test-side repairs made while finishing the branch (no product behaviour changed):
 
-Four suites that used to fail for test-side reasons were repaired (test-only, no
-product behaviour changed, all green now): `test:corridor` uses `fileURLToPath`
-instead of a `C:\C:\…` scandir path; `test:blog` asserts server-handler delegation
-for handler-only `.ts` routes instead of a JSX `<Outlet/>`; `test:team` computes the
-invitation expiry relative to the clock instead of a fixed past date;
-`test:control-plane` follows the route's `@/lib` delegation when asserting
-`CRON_SECRET`.
+- `test:corridor` uses `fileURLToPath` instead of a `C:\C:\…` scandir path.
+- `test:blog` asserts server-handler delegation for handler-only `.ts` routes
+  instead of a JSX `<Outlet/>`.
+- `test:team` computes the invitation expiry relative to the clock instead of a
+  fixed past date.
+- `test:control-plane` follows the route's `@/lib` delegation when asserting
+  `CRON_SECRET`.
+- `test:property-experience`/`test:contact`/`test:estate-conversion` pinned the
+  homepage headings to the old `eyebrow=` prop; the Chinese-only heading
+  localization moved them to `title=` (the client rule about which heading is
+  largest/top-most is unchanged and still pinned).
 
 `tsc --noEmit` is clean. (The `admin.team.tsx:400` error that predated this branch
 was a real typing gap: the team confirmation dialog covers `invite`, which the

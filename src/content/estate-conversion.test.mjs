@@ -272,11 +272,12 @@ test("homepage shows featured property videos after featured listings", () => {
   assert.match(home, /to="\/videos"/);
 
   // The video band must come after 精選筍盤, which is the whole point of where
-  // the client asked for it. Compared on the rendered section eyebrows rather
-  // than bare text, so a comment mentioning either name cannot skew the order.
-  const featuredAt = home.indexOf('eyebrow="精選筍盤"');
-  const videosAt = home.indexOf('eyebrow="精選樓盤影片"');
-  assert.ok(featuredAt > -1, "featured listings section should carry its eyebrow");
-  assert.ok(videosAt > -1, "video section should carry its eyebrow");
+  // the client asked for it. The Chinese-only heading localization moved these
+  // strings from `eyebrow` to `title`; compare the rendered section headings (not
+  // bare text) so a comment mentioning either name cannot skew the order.
+  const featuredAt = home.indexOf('title="精選筍盤"');
+  const videosAt = home.indexOf('title="精選樓盤影片"');
+  assert.ok(featuredAt > -1, "featured listings section should carry its heading");
+  assert.ok(videosAt > -1, "video section should carry its heading");
   assert.ok(featuredAt < videosAt, "精選樓盤影片 must render after 精選筍盤");
 });

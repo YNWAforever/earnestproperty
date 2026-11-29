@@ -232,9 +232,13 @@ test("homepage and navigation include Ting Kau content entry points", () => {
 test("homepage puts 精選筍盤 above 深井核心屋苑", () => {
   const source = readFileSync("src/routes/index.tsx", "utf8");
 
-  const featured = source.indexOf('eyebrow="精選筍盤"');
-  const estates = source.indexOf('eyebrow="深井核心屋苑"');
-  const whyUs = source.indexOf('eyebrow="為何選晉誠"');
+  // The Chinese-only heading localization moved these strings from `eyebrow` to
+  // `title` (the requested headings are now the large headings themselves). The
+  // client's ordering rule is unchanged, so keep pinning the rendered section
+  // headings rather than bare text that a comment could satisfy.
+  const featured = source.indexOf('title="精選筍盤"');
+  const estates = source.indexOf('title="深井核心屋苑"');
+  const whyUs = source.indexOf('title="為何選晉誠"');
 
   assert.notEqual(featured, -1, "homepage should still have a 精選筍盤 section");
   assert.notEqual(estates, -1, "homepage should still have a 深井核心屋苑 section");

@@ -116,12 +116,9 @@ separate report screen.
   admin alias lookup, lead-routing SQL).
 - Area suites: `test:property-experience` (bun half), `test:seo`,
   `test:command-center`, `test:content-copilot`.
-- Three suites still fail on the homepage 精選筍盤 / featured-video copy assertions
-  (`test:property-experience`, `test:contact`, `test:estate-conversion`); that copy
-  rule belongs to the content owner. The four other suites that were failing for
-  test-side reasons (`test:corridor`, `test:blog`, `test:team`,
-  `test:control-plane`) were repaired test-only and are green — see the
-  implementation note.
+- All 20 DB-free `test:*` scripts are green, `test-wiring` passes, and
+  `tsc --noEmit` is clean. The two `:db` scripts need a live database and stay
+  opt-in; `test:share-link:live` is the separate 37-check verifier.
 
 ## 7. Risks & mitigations
 
