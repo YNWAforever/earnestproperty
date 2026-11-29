@@ -80,6 +80,15 @@ inline 已複製 + toast), WhatsApp share, native `navigator.share` when availab
 a readonly URL field on the listing detail page. Only `status = 'active'` listings
 are shareable in the UI.
 
+**Link shape.** The table and detail page ask the server for the canonical public
+listing number of the rows on screen (`fetchAdminPublicListingAliases`) and brand that
+number: `/property/<public_listing_no>?agent=<slug>`. This is the same single-active-
+offering rule the public page uses, so a copied link is exactly the URL the page
+canonicalises to and does not spend a 301 hop. Ambiguous groups, unaliased rows and
+environments without the alias tables simply fall back to `/property/<listing_no>`,
+which the public page redirects once. The lookup is a read-only batch call, capped at
+200 numbers, and a failure never surfaces as an error — the links stay usable.
+
 ## 6. Analytics events
 
 `src/lib/analytics/events.ts` is the only funnel. It pushes to `window.dataLayer`
@@ -113,6 +122,9 @@ New:
 - `src/lib/property-share.{js,d.ts}` — pure helpers (validation, URLs, canonical
   redirect target, precedence, admin disabled reasons); `src/lib/property-share.test.mjs`.
 - `src/lib/analytics/events.ts` (+ `events.test.ts`).
+- `src/lib/neon/public-listing-identity.ts` — the shared alias rule (join, alias
+  column expression, active-group count CTE, missing-table predicate) used by both
+  the public and the admin data layers.
 - `src/components/admin/AgentShareLinkButton.tsx` (+ test), `AdminPropertyTable.tsx`,
   `use-agent-share-context.ts`.
 - `src/routes/property-share.contract.test.mjs`, `src/routes/admin.share-link.test.mjs`.
@@ -120,11 +132,14 @@ New:
 
 Changed:
 
-- `src/routes/property.$listingNo.tsx` — search schema, loader, 301 hook, share handler.
+- `src/routes/property.$listingNo.tsx` — search schema, loader (listing number +
+  public alias), 301 hook, share handler.
 - `src/components/property/PropertyDecisionActions.tsx` — shared-agent precedence,
   data attributes for the three surfaces, analytics.
-- `src/lib/neon/public-data.{ts,server.ts}` — public share-agent lookup.
-- `src/lib/neon/admin-data.{ts,server.ts,types.ts}` — share context server function.
+- `src/lib/neon/public-data.{ts,server.ts}` — public share-agent lookup and public
+  listing-number resolver.
+- `src/lib/neon/admin-data.{ts,server.ts,types.ts}` — share context server function
+  and public listing-number alias lookup.
 - `src/routes/admin.listings.tsx`, `src/routes/admin.listings_.$id.tsx`.
 - `src/lib/neon/website-inquiry.{js,d.ts}`, `src/components/property/property-decision.{js,d.ts}`.
 - Test wiring: `package.json` (`test:share-link`, `test:share-link:live`,
@@ -133,13 +148,15 @@ Changed:
 ## 9. Verification
 
 - Unit/contract: `npm run test:share-link` (pure helpers, route/component contracts,
-  admin role matrix, canonical/SEO guard, analytics payloads, enquiry routing SQL).
+  admin role matrix and canonical-public-number link shape, canonical/SEO guard,
+  analytics payloads, enquiry routing SQL).
 - Area suites: `npm run test:property-experience`, `npm run test:seo`,
   `npm run test:command-center`, `npm run test:content-copilot`.
 - Live: build, start `.output/server/index.mjs`, then
   `npm run test:share-link:live` — branded rendering on all three surfaces, UUID
-  fallback, `&deal=` tolerance, canonical/JSON-LD guard, unknown-agent fallback, and
-  a SELECT-only replica of the lead-routing CTE against real data.
+  fallback, `&deal=` tolerance, canonical/JSON-LD guard, unknown-agent fallback, the
+  301 → public-number hop (agent preserved), a branded request against the public
+  number, and a SELECT-only replica of the lead-routing CTE against real data.
 - Authenticated admin smoke testing requires a staff login and stays manual; the
   component/contract tests cover the role matrix and exact generated URL.
 

@@ -67,6 +67,13 @@ export type AdminListingRow = {
   agent_name: string | null;
 };
 
+/**
+ * `listing_no` -> canonical public listing number, for admin share/preview links.
+ * Only entries whose public number identifies a single active offering are present;
+ * callers fall back to the listing's own number for everything else.
+ */
+export type AdminPublicListingAliases = Record<string, string>;
+
 export type AdminEstateCmsRow = AdminEstateInput & {
   id: string;
   updated_at: string | null;

@@ -81,16 +81,18 @@ test("public listing numbers resolve safely and only redirect when unambiguous",
   assert.match(route, /publicListingNo: publicListingNo\(property\)/);
 
   const server = read("src/lib/neon/public-data.server.ts");
-  assert.match(server, /LEFT JOIN property_public_members pub ON pub\.property_id = p\.id/);
-  assert.match(server, /FROM property_public_members sibling_member/);
-  assert.match(server, /sibling_property\.status = 'active'/);
-  assert.match(server, /\) = 1/);
+  const identity = read("src/lib/neon/public-listing-identity.ts");
+  assert.match(identity, /export const publicListingIdentityJoin/);
+  assert.match(identity, /LEFT JOIN property_public_members pub ON pub\.property_id = p\.id/);
+  assert.match(identity, /FROM property_public_members sibling_member/);
+  assert.match(identity, /sibling_property\.status = 'active'/);
+  assert.match(identity, /\) = 1/);
   assert.match(server, /export async function fetchPropertyByPublicListingNo\(/);
   assert.match(server, /if \(rows\.length !== 1\) return null/);
   // The alias tables are created outside this repo's migrations; a missing table
   // must degrade to "no public identity", never a 500 on the property page.
-  assert.match(server, /function isMissingPublicIdentityTableError\(/);
-  assert.match(server, /"42P01"/);
+  assert.match(identity, /export function isMissingPublicListingIdentityError\(/);
+  assert.match(identity, /"42P01"/);
   assert.match(server, /propertyByListingNoQuery\(false\)/);
 
   assert.match(

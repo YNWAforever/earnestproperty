@@ -320,6 +320,26 @@ if (aliasFixture) {
     resolved?.searchParams.get("agent") === agentSlug,
     resolved?.search ?? "",
   );
+
+  // The admin copy action now hands out the public number directly; that URL must
+  // accept the branded agent param and stay self-canonical without agent=.
+  const aliasBrandedResponse = await fetch(
+    `${base}${aliasPath}?agent=${encodeURIComponent(agentSlug)}`,
+    { redirect: "manual" },
+  );
+  const aliasBrandedHtml = await aliasBrandedResponse.text();
+  check(
+    "public listing number accepts the branded agent param",
+    aliasBrandedResponse.status === 200 &&
+      count(aliasBrandedHtml, `data-shared-agent-slug="${agentSlug}"`) >= 3,
+    String(aliasBrandedResponse.status),
+  );
+  check(
+    "branded public listing number stays agent-free canonical",
+    canonicals(aliasBrandedHtml).length === 1 &&
+      canonicals(aliasBrandedHtml)[0].endsWith(aliasPath),
+    canonicals(aliasBrandedHtml).join(" | "),
+  );
 } else {
   console.log("SKIP no unambiguous public listing number fixture");
 }

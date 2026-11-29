@@ -12,6 +12,10 @@ import {
   transactionRows,
 } from "./db.server";
 import { isMissingCmsVideosTableError } from "./cms-videos-schema";
+import {
+  activePublicGroupCountsCte,
+  isMissingPublicListingIdentityError,
+} from "./public-listing-identity";
 import type { StaffAccess } from "./auth.server";
 import {
   decideAgentProfileMutation,
@@ -40,6 +44,7 @@ import type {
   AdminLeadRow,
   AdminLeadUpdateInput,
   AdminListingFiltersInput,
+  AdminPublicListingAliases,
   AdminAudiencePreview,
   AdminAiKnowledgeRebuildResult,
   AdminAiKnowledgeStatus,
@@ -1126,6 +1131,63 @@ export async function fetchAdminAgents() {
     active: row.active === true,
     roles: Array.isArray(row.roles) ? row.roles.map(String) : [],
   }));
+}
+
+// One batch lookup per rendered listing screen; more rows than this are paged out
+// anyway, and the cap keeps a hostile client from forcing a giant `= ANY(...)`.
+const ADMIN_PUBLIC_ALIAS_LOOKUP_LIMIT = 200;
+
+/**
+ * Canonical public listing numbers (`property_public_members`) for admin
+ * share/preview links, keyed by `listing_no`.
+ *
+ * The public page 301s a listing URL to its public number only when that number
+ * identifies a single active offering, so links generated in the admin panel should
+ * point at that number directly: a link a salesman prints or pastes should not take
+ * a redirect hop, and the copied URL should match the page's canonical URL.
+ *
+ * Anything ambiguous, unaliased, or unavailable (the alias tables are created
+ * outside this repo's migrations) simply stays out of the map; callers fall back to
+ * the listing's own number, which is exactly what the page would redirect anyway.
+ */
+export async function fetchAdminPublicListingAliases(input: {
+  listingNos: string[];
+}): Promise<AdminPublicListingAliases> {
+  const listingNos = Array.from(
+    new Set(
+      (Array.isArray(input.listingNos) ? input.listingNos : [])
+        .map((value) => value.trim())
+        .filter(Boolean),
+    ),
+  ).slice(0, ADMIN_PUBLIC_ALIAS_LOOKUP_LIMIT);
+  if (listingNos.length === 0) return {};
+
+  try {
+    const rows = await queryRows(
+      `
+      WITH ${activePublicGroupCountsCte}
+      SELECT p.listing_no, member.public_listing_no
+      FROM properties p
+      JOIN property_public_members member ON member.property_id = p.id
+      JOIN active_public_group_counts counts
+        ON counts.public_listing_no = member.public_listing_no
+      WHERE p.status = 'active'
+        AND counts.active_members = 1
+        AND p.listing_no = ANY($1::text[])
+      `,
+      [listingNos],
+    );
+    const aliases: AdminPublicListingAliases = {};
+    for (const row of rows) {
+      const listingNo = stringOrEmpty(row.listing_no);
+      const publicListingNo = stringOrEmpty(row.public_listing_no);
+      if (listingNo && publicListingNo) aliases[listingNo] = publicListingNo;
+    }
+    return aliases;
+  } catch (error) {
+    if (!isMissingPublicListingIdentityError(error)) throw error;
+    return {};
+  }
 }
 
 /**

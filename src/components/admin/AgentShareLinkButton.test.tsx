@@ -58,6 +58,26 @@ describe("AgentShareLinkButton", () => {
     expect($('[aria-label="選擇代理"]')).toHaveLength(0);
   });
 
+  test("the copy link prefers the canonical public listing number", () => {
+    const $ = renderShareButton(
+      { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
+      { publicListingNo: "A043099" },
+    );
+    expect($("[data-agent-share-link]").attr("data-share-url")).toBe(
+      `${SITE}/property/A043099?agent=andy-hah`,
+    );
+
+    // A blank/missing alias falls back to the listing's own number, which the
+    // public page then redirects for the visitor.
+    const fallback = renderShareButton(
+      { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
+      { publicListingNo: "  " },
+    );
+    expect(fallback("[data-agent-share-link]").attr("data-share-url")).toBe(
+      `${SITE}/property/B059390?agent=andy-hah`,
+    );
+  });
+
   test("admin/manager gets the agent picker and defaults to their own profile", () => {
     const own = agentProfile({ id: OWNER_ID, public_slug: "kenneth", name_zh: "簡尼夫" });
     const colleague = agentProfile({

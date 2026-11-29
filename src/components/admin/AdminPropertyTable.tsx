@@ -25,6 +25,12 @@ export type AdminPropertyTableProps = {
   statusLabels: Record<string, string>;
   mutatingId: string | null;
   shareContext: AgentShareLinkContext | null;
+  /**
+   * `listing_no` -> canonical public listing number. Only offerings whose public
+   * number identifies a single active member appear here; everything else falls
+   * back to the listing's own number (which the public page would redirect anyway).
+   */
+  listingAliases?: Record<string, string>;
   onStatusChange: (
     listing: AdminListingRow,
     status: AdminPropertyInput["status"],
@@ -33,16 +39,17 @@ export type AdminPropertyTableProps = {
 };
 
 /**
- * The listings table, extracted from the route so the row markup (and the new
- * per-row personal share link) has one home. The route keeps filters, paging and
- * the destructive-action confirmation; this component only renders and reports
- * the action a row was asked to take.
+ * The listings table, extracted from the route so the row markup (and the per-row
+ * personal share link) has one home. The route keeps filters, paging and the
+ * destructive-action confirmation; this component only renders and reports the
+ * action a row was asked to take.
  */
 export function AdminPropertyTable({
   rows,
   statusLabels,
   mutatingId,
   shareContext,
+  listingAliases = {},
   onStatusChange,
 }: AdminPropertyTableProps) {
   return (
@@ -63,6 +70,7 @@ export function AdminPropertyTable({
           <ListingRow
             key={listing.id}
             listing={listing}
+            publicListingNo={listingAliases[listing.listing_no] ?? null}
             statusLabels={statusLabels}
             mutatingId={mutatingId}
             shareContext={shareContext}
@@ -76,12 +84,14 @@ export function AdminPropertyTable({
 
 function ListingRow({
   listing,
+  publicListingNo,
   statusLabels,
   mutatingId,
   shareContext,
   onStatusChange,
 }: {
   listing: AdminListingRow;
+  publicListingNo: string | null;
   statusLabels: Record<string, string>;
   mutatingId: string | null;
   shareContext: AgentShareLinkContext | null;
@@ -92,6 +102,7 @@ function ListingRow({
   const offlineMutation = `${listing.id}:offline`;
   const terminalMutation = `${listing.id}:${terminalStatus}`;
   const rowMutating = mutatingId?.startsWith(`${listing.id}:`) ?? false;
+  const publicPath = publicListingNo ?? listing.listing_no;
 
   return (
     <TableRow>
@@ -130,17 +141,19 @@ function ListingRow({
             </Link>
           </Button>
           <Button asChild variant="outline" size="sm" className="h-11 px-2 lg:h-8">
-            <Link to="/property/$listingNo" params={{ listingNo: listing.listing_no }}>
+            <Link to="/property/$listingNo" params={{ listingNo: publicPath }}>
               <ExternalLink className="mr-1 h-3.5 w-3.5" />
               公開預覽
             </Link>
           </Button>
           {/* A single-offering listing needs no `deal` -- the public page already
               knows whether it is sale or rent. `deal` is reserved for a real
-              dual-offering listing. */}
+              dual-offering listing. The public listing number is used when the
+              server could resolve one, so the copied URL matches the canonical URL. */}
           <AgentShareLinkButton
             size="sm"
             listingNo={listing.listing_no}
+            publicListingNo={publicListingNo}
             status={listing.status}
             context={shareContext}
             className="h-11 px-2 lg:h-8"

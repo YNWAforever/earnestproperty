@@ -10,7 +10,7 @@ import { PropertyForm } from "@/components/dashboard/PropertyForm";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
-import { fetchAdminProperty } from "@/lib/neon/admin-data";
+import { fetchAdminProperty, fetchAdminPublicListingAliases } from "@/lib/neon/admin-data";
 import type { AdminPropertyInput } from "@/lib/neon/admin-data.types";
 
 type EditableProperty = Partial<AdminPropertyInput> & { id: string };
@@ -28,11 +28,13 @@ function EditAdminListingPage() {
   const { context: shareContext } = useAgentShareContext();
   const navigate = useNavigate();
   const [property, setProperty] = useState<EditableProperty | null>(null);
+  const [publicListingNo, setPublicListingNo] = useState<string | null>(null);
   const [fetching, setFetching] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     setProperty(null);
+    setPublicListingNo(null);
 
     if (loading)
       return () => {
@@ -50,6 +52,18 @@ function EditAdminListingPage() {
       .then((data) => {
         if (cancelled) return;
         setProperty(data as EditableProperty | null);
+        const listingNo = (data as EditableProperty | null)?.listing_no;
+        if (!listingNo) return;
+        // Canonical public listing number for the share/preview links. Missing
+        // aliases (ambiguous group, tables not deployed) just fall back to the
+        // listing number, which the public page redirects.
+        void fetchAdminPublicListingAliases({ data: { listingNos: [listingNo] } })
+          .then((aliases) => {
+            if (!cancelled) setPublicListingNo(aliases[listingNo] ?? null);
+          })
+          .catch(() => {
+            if (!cancelled) setPublicListingNo(null);
+          });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -113,6 +127,7 @@ function EditAdminListingPage() {
             <AgentShareLinkButton
               showUrl
               listingNo={property.listing_no ?? ""}
+              publicListingNo={publicListingNo}
               status={String(property.status ?? "")}
               context={shareContext}
             />

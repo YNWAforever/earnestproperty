@@ -39,7 +39,7 @@ test("admin share-link endpoint is staff-gated and resolves the caller server-si
   const block = sliceBetween(
     client,
     "const fetchAgentShareLinkContextServer",
-    "const fetchAdminWoztellStatusServer",
+    "const fetchAdminPublicListingAliasesServer",
   );
 
   assert.match(block, /createServerFn\(\{ method: "GET" \}\)/);
@@ -65,6 +65,63 @@ test("admin share-link endpoint is staff-gated and resolves the caller server-si
   assert.match(types, /export type AgentShareLinkContext = \{/);
   assert.match(types, /me: ShareAgentProfile \| null/);
   assert.match(types, /selectableAgents: ShareAgentProfile\[\]/);
+});
+
+test("admin share and preview links use the canonical public listing number", () => {
+  const client = read(clientFile);
+  const clientBlock = sliceBetween(
+    client,
+    "const fetchAdminPublicListingAliasesServer",
+    "const fetchAdminWoztellStatusServer",
+  );
+  assert.match(clientBlock, /requireStaff\(\["admin", "manager", "agent"\]\)/);
+  assert.match(clientBlock, /fetchAdminPublicListingAliases\(data\)/);
+  assert.match(clientBlock, /z\.array\(z\.string\(\)\.trim\(\)\.min\(1\)\.max\(64\)\)\.max\(200\)/);
+  assert.match(client, /export async function fetchAdminPublicListingAliases\(/);
+
+  const server = read(serverFile);
+  const serverBlock = sliceBetween(
+    server,
+    "export async function fetchAdminPublicListingAliases",
+    "export async function fetchAgentShareLinkContext",
+  );
+  // Same rule as the public page: the alias is only safe when exactly one active
+  // offering carries the public number.
+  assert.match(serverBlock, /property_public_members/);
+  assert.match(serverBlock, /counts\.active_members = 1/);
+  assert.match(serverBlock, /p\.status = 'active'/);
+  assert.match(serverBlock, /p\.listing_no = ANY\(\$1::text\[\]\)/);
+  // Rollout: the alias tables live outside this repo's migrations, so a missing
+  // table yields "no aliases" instead of breaking the listings screen.
+  assert.match(serverBlock, /isMissingPublicListingIdentityError/);
+  assert.match(serverBlock, /return \{\};/);
+
+  assert.match(read(typesFile), /export type AdminPublicListingAliases = Record<string, string>/);
+
+  const button = read(buttonFile);
+  assert.match(button, /publicListingNo\?: string \| null/);
+  assert.match(
+    button,
+    /const shareListingNo = \(publicListingNo \?\? ""\)\.trim\(\) \|\| listingNo/,
+  );
+  assert.match(button, /listingNo: shareListingNo/);
+
+  const table = read(tableFile);
+  assert.match(table, /listingAliases\?: Record<string, string>/);
+  assert.match(table, /publicListingNo=\{listingAliases\[listing\.listing_no\] \?\? null\}/);
+  assert.match(table, /publicListingNo=\{publicListingNo\}/);
+  assert.match(table, /params=\{\{ listingNo: publicPath \}\}/);
+
+  const route = read("src/routes/admin.listings.tsx");
+  assert.match(route, /fetchAdminPublicListingAliases\(\{/);
+  assert.match(route, /listingAliases=\{listingAliases\}/);
+
+  const detail = read("src/routes/admin.listings_.$id.tsx");
+  assert.match(
+    detail,
+    /fetchAdminPublicListingAliases\(\{ data: \{ listingNos: \[listingNo\] \} \}\)/,
+  );
+  assert.match(detail, /publicListingNo=\{publicListingNo\}/);
 });
 
 test("share context SQL only ever exposes active + published public profiles", () => {
@@ -146,12 +203,12 @@ test("the share button builds the branded URL from the shared helper", () => {
   assert.match(button, /deal\?: "sale" \| "rent" \| null/);
   assert.match(
     button,
-    /buildPropertyShareUrl\(\{ siteUrl: SITE_URL, listingNo, agentSlug, deal \}\)/,
+    /buildPropertyShareUrl\(\{ siteUrl: SITE_URL, listingNo: shareListingNo, agentSlug, deal \}\)/,
   );
 
   // Native share and WhatsApp are conditional triggers, not always-on buttons.
   assert.match(button, /typeof navigator\.share === "function"/);
-  assert.match(button, /navigator\.share\(\{ title: listingNo, url: shareUrl \}\)/);
+  assert.match(button, /navigator\.share\(\{ title: shareListingNo, url: shareUrl \}\)/);
   assert.match(button, /https:\/\/wa\.me\/\?text=\$\{encodeURIComponent\(/);
 
   // Accessibility: labelled picker, labelled URL field, and the disabled reason

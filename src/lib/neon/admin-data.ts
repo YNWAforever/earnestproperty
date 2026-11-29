@@ -22,6 +22,7 @@ import type {
   AdminLeadUpdateInput,
   AdminListingFiltersInput,
   AdminPropertyInput,
+  AdminPublicListingAliases,
   AgentShareLinkContext,
   StaffRole,
 } from "./admin-data.types";
@@ -654,6 +655,34 @@ const fetchAgentShareLinkContextServer = createServerFn({ method: "GET" }).handl
 export async function fetchAgentShareLinkContext(): Promise<AgentShareLinkContext> {
   return callStaffServerFn(async () =>
     fetchAgentShareLinkContextServer(await withStaffAuthHeaders()),
+  );
+}
+
+const fetchAdminPublicListingAliasesServer = createServerFn({ method: "GET" })
+  .inputValidator((data: { listingNos: string[] }) =>
+    z
+      .object({
+        listingNos: z.array(z.string().trim().min(1).max(64)).max(200),
+      })
+      .strict()
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    await requireStaff(["admin", "manager", "agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.fetchAdminPublicListingAliases(data);
+  });
+
+/**
+ * Canonical public listing numbers for the listings currently on screen, so admin
+ * share/preview links point at the same URL the public page canonicalises to. The
+ * server drops ambiguous/unaliased rows; callers fall back to `listing_no`.
+ */
+export async function fetchAdminPublicListingAliases(options: {
+  data: { listingNos: string[] };
+}): Promise<AdminPublicListingAliases> {
+  return callStaffServerFn(async () =>
+    fetchAdminPublicListingAliasesServer(await withStaffAuthHeaders(options)),
   );
 }
 

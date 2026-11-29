@@ -22,6 +22,12 @@ import {
 
 export type AgentShareLinkButtonProps = {
   listingNo: string;
+  /**
+   * Canonical public listing number for this offering, when the branded URL should
+   * use it instead of `listingNo` (the public page 301s to it). Ambiguous groups
+   * have no such number, so the caller passes nothing and `listingNo` is used.
+   */
+  publicListingNo?: string | null;
   status: string;
   /** Only for a genuinely dual-offering listing; single offerings omit it. */
   deal?: "sale" | "rent" | null;
@@ -103,6 +109,7 @@ async function writeToClipboard(text: string) {
  */
 export function AgentShareLinkButton({
   listingNo,
+  publicListingNo = null,
   status,
   deal = null,
   context,
@@ -145,13 +152,17 @@ export function AgentShareLinkButton({
 
   const unavailableReason = agentShareUnavailableReason({ status, profile: effectiveAgent });
   const agentSlug = effectiveAgent ? normalizeAgentShareParam(effectiveAgent.public_slug) : null;
-  const disabled = unavailableReason !== null || !listingNo.trim();
+  // Prefer the canonical public listing number so the copied link never takes a
+  // redirect hop and matches the page's own canonical URL. The alias is only ever
+  // supplied by the server for offerings with a single active member.
+  const shareListingNo = (publicListingNo ?? "").trim() || listingNo;
+  const disabled = unavailableReason !== null || !shareListingNo.trim();
   const shareUrl =
     disabled || !agentSlug
       ? null
-      : buildPropertyShareUrl({ siteUrl: SITE_URL, listingNo, agentSlug, deal });
+      : buildPropertyShareUrl({ siteUrl: SITE_URL, listingNo: shareListingNo, agentSlug, deal });
   const waHref = shareUrl
-    ? `https://wa.me/?text=${encodeURIComponent(`${listingNo} 放盤：${shareUrl}`)}`
+    ? `https://wa.me/?text=${encodeURIComponent(`${shareListingNo} 放盤：${shareUrl}`)}`
     : null;
 
   async function handleCopy() {
@@ -175,7 +186,7 @@ export function AgentShareLinkButton({
       return;
     }
     try {
-      await navigator.share({ title: listingNo, url: shareUrl });
+      await navigator.share({ title: shareListingNo, url: shareUrl });
     } catch {
       // The share sheet was dismissed; there is nothing to report.
     }

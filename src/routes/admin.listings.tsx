@@ -25,6 +25,7 @@ import {
   fetchAdminAgents,
   fetchAdminEstateOptions,
   fetchAdminListingsFiltered,
+  fetchAdminPublicListingAliases,
   updateAdminPropertyStatus,
 } from "@/lib/neon/admin-data";
 import type {
@@ -100,6 +101,10 @@ function AdminListings() {
   // instead of a request per row.
   const { context: shareContext } = useAgentShareContext();
   const [rows, setRows] = useState<AdminListingRow[] | null>(null);
+  // `listing_no` -> canonical public listing number, for share/preview links.
+  // Missing rows (ambiguous groups, or the alias tables not yet deployed) fall
+  // back to the listing number, which the public page redirects anyway.
+  const [listingAliases, setListingAliases] = useState<Record<string, string>>({});
   const [estates, setEstates] = useState<Estate[]>([]);
   const [agents, setAgents] = useState<AdminAgentRow[]>([]);
   const search = Route.useSearch();
@@ -135,8 +140,21 @@ function AdminListings() {
     try {
       const data = await fetchAdminListingsFiltered({ data: filters as AdminListingFiltersInput });
       if (requestId !== requestIdRef.current) return;
-      setRows(data as AdminListingRow[]);
+      const nextRows = data as AdminListingRow[];
+      setRows(nextRows);
       setError(null);
+
+      // Links are usable without this lookup (they simply 301 once), so a failure
+      // must never surface as an error on the listings screen.
+      void fetchAdminPublicListingAliases({
+        data: { listingNos: nextRows.map((row) => row.listing_no) },
+      })
+        .then((aliases) => {
+          if (requestId === requestIdRef.current) setListingAliases(aliases);
+        })
+        .catch(() => {
+          if (requestId === requestIdRef.current) setListingAliases({});
+        });
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
       setError(errorText(err));
@@ -335,6 +353,7 @@ function AdminListings() {
                 statusLabels={statusLabels}
                 mutatingId={mutatingId}
                 shareContext={shareContext}
+                listingAliases={listingAliases}
                 onStatusChange={(listing, status, successLabel) =>
                   setPendingStatusChange({ listing, status, successLabel })
                 }

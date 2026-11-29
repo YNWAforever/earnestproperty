@@ -14,6 +14,9 @@ No migration is required for salesman-branded property links
 - A link whose agent is unknown, unpublished or has no slug renders the listing's
   normal branch card. A salesman whose account is public but has no `public_slug`
   cannot generate a link (the admin button explains why).
+- Share and 公開預覽 links use the canonical public listing number when the DB
+  supplies one (the same single-active-offering rule as below), so a copied link does
+  not take a redirect hop; everything else falls back to `/property/<listing_no>`.
 - Unpublished/departed agents stay hidden: no new column or policy is required, and
   links for them simply stop resolving.
 - Enquiries from a shared link are routed to the agent only when that staff row is
