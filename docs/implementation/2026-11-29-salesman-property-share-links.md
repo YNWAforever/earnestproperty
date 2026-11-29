@@ -227,7 +227,10 @@ invitation expiry relative to the clock instead of a fixed past date;
 `test:control-plane` follows the route's `@/lib` delegation when asserting
 `CRON_SECRET`.
 
-`tsc` carries one pre-existing error outside this feature (`admin.team.tsx:400`).
+`tsc --noEmit` is clean. (The `admin.team.tsx:400` error that predated this branch
+was a real typing gap: the team confirmation dialog covers `invite`, which the
+detail-panel action union deliberately excludes; `safeError` now types its action to
+the dialog union.)
 
 - Authenticated admin smoke testing requires a staff login and stays manual; the
   component/contract tests cover the role matrix and exact generated URL.

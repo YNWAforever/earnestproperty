@@ -108,7 +108,7 @@ separate report screen.
 
 ## 6. Verification gate
 
-- `.\node_modules\.bin\tsc --noEmit` — only the pre-existing `admin.team.tsx(400)`.
+- `.\node_modules\.bin\tsc --noEmit` — clean.
 - `npm run test:share-link` — node contracts + 23 bun tests.
 - `npm run test:share-link:live` — 37 checks against a production build + live Neon
   (branded rendering, failure fallbacks, canonical/JSON-LD guard, 301 hop with agent

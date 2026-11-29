@@ -86,7 +86,11 @@ export const Route = createFileRoute("/admin/team")({
   component: AdminTeam,
 });
 
-function safeError(error: unknown, action?: TeamMemberAction) {
+// The confirmation dialog also covers "invite", which is not a detail-panel
+// mutation action (that union deliberately excludes it), so type the parameter to
+// the dialog's own action union. Only "reset" needs specific 400 copy; everything
+// else falls through to the generic message.
+function safeError(error: unknown, action?: PendingTeamDialog["action"]) {
   if (error instanceof Response) {
     if (error.status === 401) return "登入狀態已過期，請重新登入。";
     if (error.status === 403) return "你沒有管理團隊成員的權限。";
