@@ -23,16 +23,16 @@ duplicate-content URLs.
 ## 2. Delivered work packages
 
 | WP    | Scope                                                                                                                                          | Status                              | Commits / key files                                                                                                                                                                                                                     |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
 | WP-1  | Shared pure helpers, public route (`validateSearch`, fail-soft agent lookup), contact precedence, analytics, admin UI, lead attribution        | Done                                | `f5507d28`; `src/lib/property-share.{js,d.ts}`, `src/routes/property.$listingNo.tsx`, `src/components/property/PropertyDecisionActions.tsx`, `src/components/admin/*`, `src/lib/analytics/events.ts`, `src/lib/neon/website-inquiry.js` |
 | WP-2  | Retained live verifier (`npm run test:share-link:live`), implementation + deployment docs, PR prep                                             | Done                                | `f5507d28`; `scripts/verify/property-share-live.mjs`                                                                                                                                                                                    |
 | WP-3  | Canonical public listing numbers: 301 only for groups with exactly one active offering, alias resolution in the loader, missing-table fallback | Done                                | `97208649`; `src/lib/neon/public-data.{ts,server.ts}`, shared `src/lib/neon/public-listing-identity.ts`                                                                                                                                 |
 | WP-3b | Admin share/preview links use the canonical public number (batch lookup, same rule, fallback to listing number)                                | Done                                | `46e024b5`; `src/lib/neon/admin-data.{ts,server.ts}`, `src/components/admin/AdminPropertyTable.tsx`                                                                                                                                     |
-| WP-4  | Multi-offering public numbers (612 active listings in groups with siblings)                                                                    | **Blocked** — decision needed       | see §3                                                                                                                                                                                                                                  |
+| WP-4  | Multi-offering public numbers (612 active listings in groups with siblings)                                                                    |                                     | **Decided: 4c** — keep listing URLs; group numbers are not public URLs                                                                                                                                                                  | see §3 |
 | WP-5  | Analytics vendor tag                                                                                                                           | **Blocked** — measurement ID needed | see §4                                                                                                                                                                                                                                  |
 | WP-6  | Branded-vs-organic lead reporting                                                                                                              | **Blocked** — decision needed       | see §5                                                                                                                                                                                                                                  |
 
-## 3. WP-4 — multi-offering public numbers (decision needed)
+## 3. WP-4 — multi-offering public numbers (decided: 4c)
 
 884 active offerings map to 465 public numbers; 272 numbers resolve to a single
 active offering and are canonicalised. The other 612 listings belong to multi-offering
@@ -42,13 +42,19 @@ groups (up to 18 siblings). Today:
 - `/property/<public_listing_no>` for those groups returns 404 (it never worked
   before this feature, so this is not a regression).
 
-Options (pick one):
+**Decision (2026-11-29): option 4c.** Keep the listing URLs as the public surface and
+leave multi-offering group numbers as internal identifiers that do not resolve. The
+live verifier now asserts this ("multi-offering group numbers are not public URLs"), so
+adding an aggregate page later is a deliberate change with a failing test to update
+rather than a silent behaviour change.
+
+For reference, the alternatives were:
 
 | Option                       | Behaviour                                                                                                      | Trade-off                                                                |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| **4a** Aggregate page        | `/property/<public_no>` lists every active offering with links to each listing page; group page self-canonical | Best UX/SEO for groups, but new public page design and thin-content risk |
-| **4b** Deal-scoped offerings | Redirect to `?deal=sale`/`?deal=rent` offering pages with a switcher                                           | Does not disambiguate groups where several units share one deal type     |
-| **4c** Leave as-is (current) | Group numbers stay 404; listing URLs are the public surface                                                    | No work; public numbers remain internal                                  |
+| ~~4a~~ Aggregate page        | `/property/<public_no>` lists every active offering with links to each listing page; group page self-canonical | Best UX/SEO for groups, but new public page design and thin-content risk |
+| ~~4b~~ Deal-scoped offerings | Redirect to `?deal=sale`/`?deal=rent` offering pages with a switcher                                           | Does not disambiguate groups where several units share one deal type     |
+| **4c** Leave as-is (chosen)  | Group numbers stay 404; listing URLs are the public surface                                                    | No work; public numbers remain internal                                  |
 
 Implementation seam for 4a/4b already exists: `fetchPropertyByPublicListingNo`
 returns the members when the loader asks, and the router already carries `?deal=`
@@ -74,9 +80,10 @@ before implementing; the server-side write path is
 
 - `.\node_modules\.bin\tsc --noEmit` — only the pre-existing `admin.team.tsx(400)`.
 - `npm run test:share-link` — node contracts + 23 bun tests.
-- `npm run test:share-link:live` — 36 checks against a production build + live Neon
+- `npm run test:share-link:live` — 37 checks against a production build + live Neon
   (branded rendering, failure fallbacks, canonical/JSON-LD guard, 301 hop with agent
-  preserved, ambiguous group no-redirect, admin alias lookup, lead-routing SQL).
+  preserved, ambiguous group no-redirect, multi-offering group numbers staying 404,
+  admin alias lookup, lead-routing SQL).
 - Area suites: `test:property-experience` (bun half), `test:seo`,
   `test:command-center`, `test:content-copilot`.
 - Seven suites fail on this branch for pre-existing reasons listed in the

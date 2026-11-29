@@ -193,10 +193,12 @@ asserted files are untouched by it (checked with
    numbers. 272 of 884 active offerings are the sole active member of their public
    number: those `301` to `/property/<public_listing_no>` and use it as canonical.
    The remaining 612 are members of multi-offering groups (up to 18), so they keep
-   their listing URL — a redirect there would have to guess an offering. Follow-up
-   (needs a product decision) is either an aggregate group page or a `deal`-aware
-   selector; the `canonicalListingHref`/loader seam and the resolver already support
-   both URLs. Rollout note: the alias tables are created outside this repo's
+   their listing URL — a redirect there would have to guess an offering. **Decision
+   (2026-11-29): leave those group numbers as internal identifiers that do not
+   resolve (plan option 4c).** An aggregate group page or a `deal`-aware selector can
+   be added later on the existing `canonicalListingHref`/loader/resolver seam; the
+   live verifier pins today's 404 so that becomes a deliberate change. Rollout note:
+   the alias tables are created outside this repo's
    migrations. If they are absent, `fetchPropertyByListingNo` catches `42P01` and
    serves the listing exactly as before (no alias, no redirect).
 2. **Dual-offering selector not implemented.** `deal` is preserved but the page

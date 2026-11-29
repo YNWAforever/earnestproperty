@@ -365,6 +365,19 @@ if (ambiguousFixture) {
     ambiguousProbe.status === 200,
     String(ambiguousProbe.status),
   );
+
+  // Decision 4c (docs/specs/2026-11-29-salesman-property-share-links-development-plan.md):
+  // a multi-offering group number is an internal identifier, not a public URL. This
+  // assertion makes any future aggregate-page work a deliberate change.
+  const ambiguousGroupProbe = await fetch(
+    `${base}/property/${ambiguousFixture.public_listing_no}`,
+    { redirect: "manual" },
+  );
+  check(
+    "multi-offering group numbers are not public URLs (decision 4c)",
+    ambiguousGroupProbe.status === 404,
+    String(ambiguousGroupProbe.status),
+  );
 } else {
   console.log("SKIP no ambiguous public listing number fixture");
 }
