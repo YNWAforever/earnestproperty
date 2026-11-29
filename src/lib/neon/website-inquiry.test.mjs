@@ -284,6 +284,69 @@ test("the share-attribution migration adds the columns idempotently", () => {
   assert.doesNotMatch(migration, /DROP\s+(COLUMN|TABLE)/i);
 });
 
+test("the enquiry survives a deploy that lands before the migration", async () => {
+  const { persistWebsiteInquiry, isMissingShareAttributionColumnError } = await import(moduleUrl);
+
+  const missingColumn = Object.assign(
+    new Error('column "share_agent_id" of relation "inquiries" does not exist'),
+    { code: "42703" },
+  );
+  assert.equal(isMissingShareAttributionColumnError(missingColumn), true);
+  assert.equal(
+    isMissingShareAttributionColumnError(
+      Object.assign(new Error('column "unrelated" does not exist'), { code: "42703" }),
+    ),
+    false,
+  );
+  assert.equal(
+    isMissingShareAttributionColumnError(Object.assign(new Error("boom"), { code: "42501" })),
+    false,
+  );
+  assert.equal(isMissingShareAttributionColumnError(null), false);
+
+  const calls = [];
+  const query = async (sql, params) => {
+    calls.push({ sql, params });
+    return [{ id: "inquiry-1" }];
+  };
+
+  // The fallback variant keeps the enquiry atomic and the shared-agent validation
+  // intact; only the attribution projection is dropped.
+  const result = await persistWebsiteInquiry(
+    query,
+    {
+      name: "陳先生",
+      phone: "9123 4567",
+      normalizedPhone: "85291234567",
+      email: null,
+      message: null,
+      listingNo: "B059390",
+      propertyId: null,
+      consentWhatsapp: false,
+      sharedAgentId: "da388a39-c87e-47b2-bd64-97a3e5f41420",
+    },
+    { includeShareAgentColumn: false },
+  );
+
+  assert.deepEqual(result, { id: "inquiry-1" });
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(calls[0].sql, /\bshare_agent_id\b/, "column must be omitted entirely");
+  assert.match(calls[0].sql, /shared_agent AS \(/);
+  assert.equal(calls[0].params[8], "da388a39-c87e-47b2-bd64-97a3e5f41420");
+
+  // And the server function wires the retry to that predicate.
+  const server = readFileSync(new URL("./admin-data.server.ts", import.meta.url), "utf8");
+  const inquirySource = server.slice(
+    server.indexOf("export async function createWebsiteInquiry"),
+    server.indexOf("const INQUIRY_STATUSES"),
+  );
+  assert.match(inquirySource, /isMissingShareAttributionColumnError\(error\)/);
+  assert.match(inquirySource, /includeShareAgentColumn: false/);
+  assert.match(inquirySource, /npm run neon:migrate/);
+  // The validated shared id must not be dropped silently: only the column is skipped.
+  assert.match(inquirySource, /sharedAgentId,/);
+});
+
 test("website inquiry SQL resolves active listings and active staff before inserting", () => {
   const source = readFileSync(new URL("./admin-data.server.ts", import.meta.url), "utf8");
   const inquiryStart = source.indexOf("export async function createWebsiteInquiry");
@@ -293,7 +356,14 @@ test("website inquiry SQL resolves active listings and active staff before inser
   assert.notEqual(inquiryStart, -1);
   assert.notEqual(inquiryEnd, -1);
   assert.match(inquirySource, /persistWebsiteInquiry/);
-  assert.equal((inquirySource.match(/queryRows/g) ?? []).length, 1);
+  // The write still happens through the single atomic persistWebsiteInquiry CTE. The
+  // second reference is the deploy-order fallback, and it may only run after the
+  // missing-column predicate -- never as an unconditional second write.
+  assert.equal((inquirySource.match(/queryRows/g) ?? []).length, 2);
+  assert.match(
+    inquirySource,
+    /catch \(error\) \{[\s\S]*?if \(!isMissingShareAttributionColumnError\(error\)\) throw error;[\s\S]*?persistWebsiteInquiry\(queryRows/,
+  );
 });
 
 test("a share-link salesman receives the lead only when they are an active public agent", async () => {

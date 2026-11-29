@@ -8,8 +8,10 @@ Two later additions also depend on that step:
 
 - `20261129190000_inquiry_share_attribution.sql` adds the nullable `share_agent_id`
   column to `inquiries` and `crm_leads`. Apply it **before** deploying the code that
-  writes the column (the website enquiry write path), otherwise contact-form
-  submissions fail. It is additive and idempotent, so a re-run is safe.
+  writes the column. If a deploy lands first, the enquiry write path detects the
+  missing column and records the enquiry without the attribution (logging that the
+  migration is pending) rather than failing the public contact form. The migration is
+  additive and idempotent, so a re-run is safe.
 - The analytics tag (below) is env-gated and needs no migration.
 
 ## Personal share links (`?agent=`)

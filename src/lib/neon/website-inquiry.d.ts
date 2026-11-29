@@ -45,4 +45,14 @@ export type WebsiteInquiryQuery = (
 export function persistWebsiteInquiry(
   query: WebsiteInquiryQuery,
   input: WebsiteInquiryPersistenceInput,
+  options?: {
+    /**
+     * Set false only by the deploy-order fallback (migration not applied yet):
+     * records the enquiry without the share attribution projected.
+     */
+    includeShareAgentColumn?: boolean;
+  },
 ): Promise<{ id: string }>;
+
+/** True when the share-attribution migration has not been applied (42703). */
+export function isMissingShareAttributionColumnError(error: unknown): boolean;

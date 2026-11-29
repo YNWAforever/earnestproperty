@@ -142,7 +142,9 @@ GROUP BY a.name_zh;
 ```
 
 Run `npm run neon:migrate` before deploying this code (the deployment note repeats
-it).
+it). If a deploy does land first, the write path detects the missing column (`42703`
+on `share_agent_id`), logs that the migration is pending, and records the enquiry
+without the attribution instead of failing the public contact form.
 
 ## 8. File map
 

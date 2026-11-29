@@ -39,7 +39,25 @@ export function isValidWebsiteListingNo(value) {
  * staff-side, audited mutation (mirror clearContactWhatsappOptOut in
  * admin-data.server.ts) plus a control in the admin -- not a change here.
  */
-export async function persistWebsiteInquiry(query, input) {
+const INQUIRY_SHARE_COLUMN = "share_agent_id";
+
+/**
+ * True when Postgres reports that the share-attribution migration has not been
+ * applied yet (42703 / undefined_column on `share_agent_id`).
+ *
+ * The public contact form is a business-critical path: a deploy that lands before
+ * the migration must still record the enquiry, just without the attribution. The
+ * caller (admin-data.server.ts) retries with `includeShareAgentColumn: false`.
+ */
+export function isMissingShareAttributionColumnError(error) {
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  if (String(error.code) !== "42703") return false;
+  const message =
+    error instanceof Error ? error.message : "message" in error ? String(error.message ?? "") : "";
+  return message.toLowerCase().includes(INQUIRY_SHARE_COLUMN);
+}
+
+export async function persistWebsiteInquiry(query, input, options = {}) {
   const {
     name,
     phone,
@@ -51,6 +69,11 @@ export async function persistWebsiteInquiry(query, input) {
     consentWhatsapp,
     sharedAgentId,
   } = input;
+  // Deploy-order fallback: when the migration has not run yet the attribution
+  // column is omitted, never the enquiry itself.
+  const includeShareColumn = options.includeShareAgentColumn !== false;
+  const shareColumn = includeShareColumn ? ", share_agent_id" : "";
+  const shareValue = includeShareColumn ? ", (SELECT id FROM shared_agent)" : "";
   const contactCte = normalizedPhone
     ? `
       contact AS (
@@ -125,19 +148,19 @@ export async function persistWebsiteInquiry(query, input) {
     ${contactCte},
     new_lead AS (
       INSERT INTO crm_leads (
-        contact_id, property_id, assigned_agent_id, stage, intent, source, note, share_agent_id
+        contact_id, property_id, assigned_agent_id, stage, intent, source, note${shareColumn}
       )
       SELECT contact.id, routing.property_id, routing.assigned_agent_id,
-        'new', routing.intent, 'website', $5, (SELECT id FROM shared_agent)
+        'new', routing.intent, 'website', $5${shareValue}
       FROM contact
       CROSS JOIN routing
     )
     INSERT INTO inquiries (
       source, property_id, intent, name, phone, email, message, assigned_agent_id,
-      crm_contact_id, share_agent_id
+      crm_contact_id${shareColumn}
     )
     SELECT 'website', routing.property_id, routing.intent, $1, $2, $4, $5,
-      routing.assigned_agent_id, contact.id, (SELECT id FROM shared_agent)
+      routing.assigned_agent_id, contact.id${shareValue}
     FROM contact
     CROSS JOIN routing
     RETURNING id

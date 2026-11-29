@@ -81,7 +81,7 @@ import {
   computeLeadPriority,
   resolveWhatsappStatus,
 } from "./command-center";
-import { persistWebsiteInquiry } from "./website-inquiry.js";
+import { isMissingShareAttributionColumnError, persistWebsiteInquiry } from "./website-inquiry.js";
 import { woztellEnabled } from "../woztell/woztell.server";
 
 /**
@@ -3214,7 +3214,7 @@ export async function createWebsiteInquiry(input: {
   const requestedPropertyId = input.property_id ?? null;
   const requestedListingNo = input.listingNo?.trim() || null;
   const sharedAgentId = input.shared_agent_id?.trim() || null;
-  return persistWebsiteInquiry(queryRows, {
+  const persistenceInput = {
     name: input.name,
     phone: input.phone,
     normalizedPhone,
@@ -3224,7 +3224,22 @@ export async function createWebsiteInquiry(input: {
     propertyId: requestedPropertyId,
     consentWhatsapp: optInWhatsapp,
     sharedAgentId,
-  });
+  };
+
+  try {
+    return await persistWebsiteInquiry(queryRows, persistenceInput);
+  } catch (error) {
+    // Deploy-order fallback: if the share-attribution migration has not been applied
+    // yet, the enquiry must still reach the CRM. Record it without the attribution
+    // and say loudly that the migration is pending, rather than 500-ing the public
+    // contact form.
+    if (!isMissingShareAttributionColumnError(error)) throw error;
+    console.warn(
+      "[website-inquiry] share_agent_id column is missing; recording the enquiry without " +
+        "share attribution. Run `npm run neon:migrate`.",
+    );
+    return persistWebsiteInquiry(queryRows, persistenceInput, { includeShareAgentColumn: false });
+  }
 }
 
 const INQUIRY_STATUSES = ["new", "contacted", "qualified", "closed", "spam"] as const;

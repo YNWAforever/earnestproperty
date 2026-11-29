@@ -98,7 +98,10 @@ GROUP BY a.name_zh;
 ```
 
 Deployment: run `npm run neon:migrate` before deploying the code that writes the
-column (the deployment note says so). Organic enquiries leave it NULL.
+column (the deployment note says so). Organic enquiries leave it NULL. If a deploy
+lands first, `createWebsiteInquiry` detects the missing column, logs that the
+migration is pending, and records the enquiry without the attribution — the public
+contact form never fails because of deploy order.
 
 ## 6. Verification gate
 
