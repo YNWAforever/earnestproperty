@@ -58,6 +58,19 @@ if (!databaseUrl && !databaseUrlUnpooled) {
 }
 const sql = neon(databaseUrlUnpooled || databaseUrl);
 
+// Fail with an actionable message when the verification target is not running,
+// instead of an unhandled fetch rejection from the first page request.
+try {
+  await fetch(base, { method: "GET" });
+} catch {
+  console.error(
+    `FAIL cannot reach ${base}. Start the production build first:\n` +
+      "  npm run build && node .output/server/index.mjs\n" +
+      "  (or set SHARE_VERIFY_BASE to a running deployment)",
+  );
+  process.exit(1);
+}
+
 const failures = [];
 function check(name, condition, detail) {
   const ok = Boolean(condition);

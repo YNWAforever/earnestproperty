@@ -149,7 +149,8 @@ Changed:
 
 - Unit/contract: `npm run test:share-link` (pure helpers, route/component contracts,
   admin role matrix and canonical-public-number link shape, canonical/SEO guard,
-  analytics payloads, enquiry routing SQL).
+  analytics payloads, enquiry routing SQL, plus DB-free public-listing-number
+  resolution and missing-table fallback tests with an injected query).
 - Area suites: `npm run test:property-experience`, `npm run test:seo`,
   `npm run test:command-center`, `npm run test:content-copilot`.
 - Live: build, start `.output/server/index.mjs`, then
