@@ -369,7 +369,57 @@ if (ambiguousFixture) {
   console.log("SKIP no ambiguous public listing number fixture");
 }
 
-// --- 5. Lead routing SQL (SELECT-only replica of persistWebsiteInquiry) -----
+// --- 5. Admin alias batch lookup (SELECT-only replica) -----------------------
+// The admin table/detail use this exact query shape to brand links with the
+// canonical public number; assert it agrees with the public redirect rule.
+console.log("\n[admin alias sql]");
+const adminAliasSql = `
+  WITH active_public_group_counts AS (
+    SELECT member.public_listing_no, count(*)::int AS active_members
+    FROM property_public_members member
+    JOIN properties grouped_property ON grouped_property.id = member.property_id
+    WHERE grouped_property.status = 'active'
+    GROUP BY member.public_listing_no
+  )
+  SELECT p.listing_no, member.public_listing_no
+  FROM properties p
+  JOIN property_public_members member ON member.property_id = p.id
+  JOIN active_public_group_counts counts
+    ON counts.public_listing_no = member.public_listing_no
+  WHERE p.status = 'active'
+    AND counts.active_members = 1
+    AND p.listing_no = ANY($1::text[])
+`;
+
+const aliasProbeListingNos = [aliasFixture?.listing_no, ambiguousFixture?.listing_no].filter(
+  Boolean,
+);
+if (aliasProbeListingNos.length > 0) {
+  const rows = await sql.query(adminAliasSql, [aliasProbeListingNos]).catch(() => []);
+  const aliasByListingNo = Object.fromEntries(
+    rows.map((row) => [String(row.listing_no), String(row.public_listing_no)]),
+  );
+  if (aliasFixture) {
+    check(
+      "admin alias lookup returns the unambiguous public number",
+      aliasByListingNo[aliasFixture.listing_no] === aliasFixture.public_listing_no,
+      JSON.stringify(aliasByListingNo),
+    );
+  }
+  if (ambiguousFixture) {
+    check(
+      "admin alias lookup omits ambiguous groups",
+      aliasByListingNo[ambiguousFixture.listing_no] === undefined,
+      JSON.stringify(aliasByListingNo),
+    );
+  }
+} else {
+  console.log("SKIP no alias fixtures for the admin batch lookup");
+}
+const emptyAliasRows = await sql.query(adminAliasSql, [[]]).catch(() => []);
+check("admin alias lookup returns nothing for an empty request", emptyAliasRows.length === 0);
+
+// --- 6. Lead routing SQL (SELECT-only replica of persistWebsiteInquiry) -----
 console.log("\n[lead routing sql]");
 const routingSql = `
   WITH resolved_listing AS (

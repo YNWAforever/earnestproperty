@@ -50,8 +50,8 @@ npm run test:share-link:live         # SHARE_VERIFY_BASE to point elsewhere
 
 The live check asserts branded rendering on every contact surface, unknown-agent
 fallback, UUID/`&deal=` handling, the canonical/JSON-LD guard, the 301 →
-public-number hop (with `agent` preserved), and that a multi-offering group does not
-redirect.
+public-number hop (with `agent` preserved), that a multi-offering group does not
+redirect, and that the admin alias batch lookup returns exactly the same numbers.
 
 See `docs/implementation/2026-11-29-salesman-property-share-links.md` for the URL
 contract, SEO guardrails and the remaining aggregate-group work.

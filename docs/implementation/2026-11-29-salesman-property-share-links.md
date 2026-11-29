@@ -157,7 +157,31 @@ Changed:
   `npm run test:share-link:live` — branded rendering on all three surfaces, UUID
   fallback, `&deal=` tolerance, canonical/JSON-LD guard, unknown-agent fallback, the
   301 → public-number hop (agent preserved), a branded request against the public
-  number, and a SELECT-only replica of the lead-routing CTE against real data.
+  number, the admin alias batch lookup agreeing with that rule, and a SELECT-only
+  replica of the lead-routing CTE against real data.
+
+### Verification snapshot (2026-11-29)
+
+Green: `test:share-link`, `test:share-link:live`, the bun half of
+`test:property-experience`, `test:seo`, `test:command-center`,
+`test:content-copilot`, `test:woztell`, `test:cms`, `test:listing-search`,
+`test:operations`, `test:youtube-sync`, `test:migration`, `test:mls`, `test:cron`,
+`test:neon-auth`, and `node --test src/test-wiring.test.mjs`.
+
+Seven suites fail on this branch for reasons that predate this work and whose
+asserted files are untouched by it (checked with
+`git diff --name-only <branch-base>..HEAD`):
+
+| Suites                                                               | Pre-existing failure                                  | Root cause                                                                                       |
+| -------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `test:property-experience`, `test:contact`, `test:estate-conversion` | homepage 精選筍盤 / featured-video eyebrow assertions | `src/routes/index.tsx` no longer carries those headings on this branch                           |
+| `test:corridor`                                                      | “nothing in src links into a retired corridor URL”    | the test builds a literal `C:\C:\…` scandir path                                                 |
+| `test:blog`                                                          | “every route with children … renders an Outlet”       | expects `src/routes/api.youtube-sync.tsx`; the route is `.ts`                                    |
+| `test:team`                                                          | “listAdminTeam … keyset cursor”                       | fixture invitation expiry `2026-08-17` is now in the past, so the state is `expired`, not `sent` |
+| `test:control-plane`                                                 | “every path scheduled in vercel.ts has a GET handler” | asserts `CRON_SECRET` in `api.youtube-sync.ts`, which now delegates to the server handler module |
+
+`tsc` carries one pre-existing error outside this feature (`admin.team.tsx:400`).
+
 - Authenticated admin smoke testing requires a staff login and stays manual; the
   component/contract tests cover the role matrix and exact generated URL.
 
