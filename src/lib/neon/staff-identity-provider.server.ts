@@ -89,14 +89,11 @@ export function createStaffIdentityProvider(input: {
     const method = input.method ?? "POST";
     let response: Response;
     try {
-      response = await fetchImpl(
-        url.toString(),
-        {
-          method,
-          headers: forwardedHeaders(input.request),
-          ...(method === "POST" ? { body: JSON.stringify(input.body ?? {}) } : {}),
-        },
-      );
+      response = await fetchImpl(url.toString(), {
+        method,
+        headers: forwardedHeaders(input.request),
+        ...(method === "POST" ? { body: JSON.stringify(input.body ?? {}) } : {}),
+      });
     } catch {
       throw new StaffIdentityProviderError("PROVIDER_UNAVAILABLE", 503);
     }

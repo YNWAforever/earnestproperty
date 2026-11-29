@@ -1,10 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import {
-  LISTING_ANALYTICS_EVENT,
-  buildListingAnalyticsPayload,
-  trackListingEvent,
-} from "./events";
+import { LISTING_ANALYTICS_EVENT, buildListingAnalyticsPayload, trackListingEvent } from "./events";
 
 type AnalyticsWindowStub = {
   dataLayer: unknown[];
@@ -131,8 +127,9 @@ describe("listing analytics", () => {
   });
 
   test("the payload builder drops empty values", () => {
-    expect(
-      buildListingAnalyticsPayload({ event: "listing_view", listing_no: "B059390" }),
-    ).toEqual({ event: "listing_view", listing_no: "B059390" });
+    expect(buildListingAnalyticsPayload({ event: "listing_view", listing_no: "B059390" })).toEqual({
+      event: "listing_view",
+      listing_no: "B059390",
+    });
   });
 });

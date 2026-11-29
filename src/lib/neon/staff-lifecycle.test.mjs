@@ -465,11 +465,7 @@ test("password reset returns a serializable self-target denial before any store 
     active: true,
   });
 
-  const result = await service.sendStaffPasswordReset(
-    { staffId: admin.staffId },
-    admin,
-    request,
-  );
+  const result = await service.sendStaffPasswordReset({ staffId: admin.staffId }, admin, request);
 
   assert.deepEqual(result, {
     accepted: false,

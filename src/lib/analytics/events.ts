@@ -14,10 +14,7 @@
 
 export const LISTING_ANALYTICS_EVENT = "earnest:listing-analytics";
 
-export type ListingAnalyticsEventName =
-  | "listing_view"
-  | "listing_whatsapp_click"
-  | "listing_share";
+export type ListingAnalyticsEventName = "listing_view" | "listing_whatsapp_click" | "listing_share";
 
 export type ListingAnalyticsPayload = {
   listing_no: string;
@@ -47,7 +44,8 @@ export function buildListingAnalyticsPayload(
 ): ListingAnalyticsDetail {
   const payload: ListingAnalyticsDetail = { event: detail.event, listing_no: detail.listing_no };
 
-  if (detail.deal_type === "sale" || detail.deal_type === "rent") payload.deal_type = detail.deal_type;
+  if (detail.deal_type === "sale" || detail.deal_type === "rent")
+    payload.deal_type = detail.deal_type;
   if (detail.sharedAgentSlug) payload.sharedAgentSlug = detail.sharedAgentSlug;
   if (detail.sharedAgentId) payload.sharedAgentId = detail.sharedAgentId;
   if (detail.surface === "desktop" || detail.surface === "mobile") payload.surface = detail.surface;

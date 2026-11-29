@@ -738,8 +738,7 @@ export async function createDefaultStaffLifecycleDependencies(
     provider: createStaffIdentityProvider({}),
     updateStaffRoles: async (input, actor) =>
       (await loadAdminData()).updateStaffRoles(input, actor),
-    setStaffActive: async (input, actor) =>
-      (await loadAdminData()).setStaffActive(input, actor),
+    setStaffActive: async (input, actor) => (await loadAdminData()).setStaffActive(input, actor),
     writeAudit: async (input) => {
       const audit = await loadAudit();
       await audit.writeAudit({
