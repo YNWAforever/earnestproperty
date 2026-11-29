@@ -58,7 +58,7 @@ import { SITE_CONTACT, resolvePropertyBranchContact } from "@/config/site";
 import { jsonLdScript } from "@/lib/schema";
 import { trackListingEvent } from "@/lib/analytics/events";
 import {
-  buildPropertySharePath,
+  buildPropertyShareUrl,
   canonicalListingHref,
   normalizeAgentShareParam,
   normalizeDealShareParam,
@@ -311,24 +311,24 @@ function PropertyPage() {
   const hasMap = !!(estate?.lat && estate?.lng) || !!property.address;
 
   async function handleShare() {
-    // Built from the listing identity + the current share attribution rather than
-    // the raw address bar URL: a visitor who opened a branded link and taps 分享
-    // must pass the same salesman on, and an in-page navigation that drops the
-    // query string must not silently anonymise the link.
-    const path = buildPropertySharePath({
+    // Built from the canonical host + the listing identity + the current share
+    // attribution, deliberately not from the address bar:
+    // - an in-app navigation rewrites the search string and drops `?agent=`, and
+    // - the browsing origin can be a preview deployment that differs from the
+    //   page's own canonical host.
+    const url = buildPropertyShareUrl({
+      siteUrl: SITE_URL,
       listingNo: publicListingNo(property),
       agentSlug: sharedAgentSlug,
       deal: normalizeDealShareParam(search.deal),
     });
-    const url =
-      typeof window !== "undefined" ? new URL(path, window.location.origin).toString() : "";
     trackListingEvent("listing_share", {
       listing_no: property.listing_no,
       deal_type: property.deal_type,
       sharedAgentSlug,
       sharedAgentId,
     });
-    if (typeof navigator !== "undefined" && navigator.share && url) {
+    if (typeof navigator !== "undefined" && navigator.share) {
       try {
         await navigator.share({ title: property.title_zh, url });
         return;

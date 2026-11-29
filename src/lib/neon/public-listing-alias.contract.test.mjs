@@ -153,3 +153,15 @@ test("a listing lookup carries the alias through to the row", async () => {
   const plain = await withoutAlias.fetchPropertyByListingNo({ listingNo: LISTING_ROW.listing_no });
   assert.equal(plain?.public_listing_no, null);
 });
+
+test("a blank public number short-circuits before reaching the database", async () => {
+  let calls = 0;
+  const server = await importServerWithQuery(async () => {
+    calls += 1;
+    return [LISTING_ROW];
+  });
+
+  assert.equal(await server.fetchPropertyByPublicListingNo({ publicListingNo: "" }), null);
+  assert.equal(await server.fetchPropertyByPublicListingNo({ publicListingNo: "   " }), null);
+  assert.equal(calls, 0, "no query should be issued for an empty path value");
+});

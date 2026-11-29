@@ -27,6 +27,9 @@ _them_, and enquiries from a shared link could not be credited to them.
   and a branded URL re-runs the loader instead of reusing branch-level data.
 - `deal` is preserved through redirects and re-shares. It does not select an
   offering yet — see §10.
+- Re-sharing (the page's 分享 button) rebuilds the URL from `SITE_URL` and the
+  resolved listing identity instead of the address bar, so an in-app navigation that
+  drops the query string (or a preview-deployment host) can never anonymise the link.
 - **Public listing number.** When the offering has an unambiguous public listing
   number (`property_public_members` reports exactly one active member for it), the
   listing URL `301`s to `/property/<public_listing_no>` with `agent`/`deal` kept,

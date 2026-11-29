@@ -99,6 +99,10 @@ test("public listing numbers resolve safely and only redirect when unambiguous",
     read("src/lib/neon/public-data.ts"),
     /export const fetchNeonPropertyByPublicListingNo/,
   );
+  // The path value is anonymous input: trim it and bound it before the query, and
+  // short-circuit a blank value without touching the database.
+  assert.match(read("src/lib/neon/public-data.ts"), /\.slice\(0, 64\)/);
+  assert.match(server, /if \(!publicListingNo\) return null/);
   assert.match(
     read("src/lib/queries.ts"),
     /export async function fetchPropertyByPublicListingNo\(/,
@@ -144,13 +148,13 @@ test("re-sharing keeps ?agent= so the salesman attribution survives the share", 
   const shareSource = route.slice(start, end);
 
   assert.notEqual(start, -1, "handleShare must exist");
-  assert.match(shareSource, /buildPropertySharePath\(\{/);
+  // The shared URL is built from the canonical host + listing identity, so it keeps
+  // `?agent=` and never hands out a preview-deployment origin from the address bar.
+  assert.match(shareSource, /buildPropertyShareUrl\(\{\s*siteUrl: SITE_URL,/);
   assert.match(shareSource, /agentSlug: sharedAgentSlug/);
   assert.match(shareSource, /deal: normalizeDealShareParam\(search\.deal\)/);
   assert.match(shareSource, /trackListingEvent\("listing_share"/);
-  // The old implementation shared `window.location.href`, which loses attribution
-  // as soon as the query string is rewritten or the visitor navigates in-app.
-  assert.doesNotMatch(shareSource, /window\.location\.href/);
+  assert.doesNotMatch(shareSource, /window\.location/);
 });
 
 test("analytics payloads name the sharing salesman", () => {

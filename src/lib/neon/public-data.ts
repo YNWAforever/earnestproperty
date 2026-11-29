@@ -74,7 +74,14 @@ export const fetchNeonPropertyByListingNo = createServerFn({ method: "GET" })
   });
 
 export const fetchNeonPropertyByPublicListingNo = createServerFn({ method: "GET" })
-  .inputValidator((data: { publicListingNo: string }) => data)
+  // The value comes from the URL path, so it is anonymous input: bound it before it
+  // reaches the query. Public listing numbers are short (the listing-number pattern
+  // allows 40 characters); anything longer is paste noise.
+  .inputValidator((data: { publicListingNo: string }) => ({
+    publicListingNo: String(data?.publicListingNo ?? "")
+      .trim()
+      .slice(0, 64),
+  }))
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
     return neonData.fetchPropertyByPublicListingNo(data);

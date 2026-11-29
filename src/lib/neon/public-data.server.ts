@@ -593,6 +593,8 @@ export async function fetchPropertyByListingNo(input: {
 export async function fetchPropertyByPublicListingNo(input: {
   publicListingNo: string;
 }): Promise<NeonPropertyRow | null> {
+  const publicListingNo = String(input.publicListingNo ?? "").trim();
+  if (!publicListingNo) return null;
   try {
     const rows = await sql().query(
       `
@@ -605,7 +607,7 @@ export async function fetchPropertyByPublicListingNo(input: {
         AND pub.public_listing_no = $1
       LIMIT 2
       `,
-      [input.publicListingNo],
+      [publicListingNo],
     );
     if (rows.length !== 1) return null;
     return mapListingRow(rows[0]);
