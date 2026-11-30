@@ -71,6 +71,7 @@ export const fetchAdminCms = async () => ({
 });
 
 export {
+  fetchAdminEstateFaqs,
   checkAdminFaqConflicts,
   fetchAdminAiKnowledgeStatus,
   rebuildAdminAiKnowledge,
@@ -206,10 +207,16 @@ import type { AdminTeamList, AdminTeamMemberDetail } from "../../../src/lib/neon
 import { listAdminTeam as dailyTeam } from "../daily-work/synthetic-api";
 export const listAdminTeam = async (): Promise<AdminTeamList> => {
   const base = await dailyTeam();
+  const laterAttention = sessionStorage.getItem("layout-read-state") === "team-attention-next-page";
   return {
     ...base,
+    ...(laterAttention && {
+      counts: { active: 51, invited: 1, suspended: 0, attention: 1 },
+      nextCursor: "next-team-page",
+    }),
     members: base.members.map((member) => ({
       ...member,
+      ...(laterAttention && { needsAttention: false }),
       email: "synthetic-team@example.invalid",
       roles: ["agent"],
       accessState: "active",

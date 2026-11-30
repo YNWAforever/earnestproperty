@@ -1134,6 +1134,21 @@ test.describe("Final fix", () => {
   });
 });
 
+test("saving a FAQ while editing the estate slug uses the live estate scope", async ({ page }) => {
+  await open(page, MEDIA_ESTATE);
+  await page.getByLabel("Slug", { exact: true }).fill("unsaved-slug");
+  await page.getByRole("button", { name: "新增 FAQ" }).click();
+  const dialog = page.getByRole("dialog", { name: "新增 FAQ" });
+  await dialog.getByLabel("問題").fill("合成問題");
+  await dialog.getByLabel("答案").fill("合成答案");
+  await dialog.getByRole("button", { name: "儲存" }).click();
+  await expect(page.getByText("合成問題", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.leaveGuardFixture.saves)).toContainEqual({
+    faq: expect.objectContaining({ scope: "estate:synthetic-estate" }),
+  });
+  await expect(page.getByLabel("Slug", { exact: true })).toHaveValue("unsaved-slug");
+});
+
 const MEDIA_ESTATE = "/admin/estates/70000000-0000-4000-8000-000000000001";
 const mediaPng = (name: string) => ({
   name,

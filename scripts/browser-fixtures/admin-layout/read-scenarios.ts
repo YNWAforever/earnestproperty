@@ -8,6 +8,7 @@ export const fetchAdminPage = read("page", base.fetchAdminPage, (value) => ({
   total: 0,
   nextCursor: null,
 }));
+export const fetchAdminEstateFaqs = read("estate-faqs", base.fetchAdminEstateFaqs);
 export const fetchAdminCms = read("cms", base.fetchAdminCms, (value) => ({
   ...value,
   estates: [],

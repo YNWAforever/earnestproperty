@@ -118,7 +118,10 @@ function AdminHome() {
   const readToday = useCallback(() => fetchAdminTodayTasks(), []);
   const readTeam = useCallback(() => listAdminTeam({ data: { limit: 50 } }), []);
   const readHealth = useCallback(async () => (await fetchOperationsHealth()).data, []);
-  const readActivity = useCallback(async () => (await fetchOperationsAudit({ limit: 5 })).data, []);
+  const readActivity = useCallback(
+    async () => (await fetchOperationsAudit({ limit: 5, category: "staff" })).data,
+    [],
+  );
   const [overview, refreshOverview] = useOverviewRead<Overview>(identity, readOverview);
   const [today, refreshToday] = useOverviewRead<AdminTodayTask[]>(identity, readToday);
   // The team directory is read by admin and manager, the activity log by whoever holds
@@ -303,9 +306,14 @@ function AdminHome() {
                   </li>
                 ))}
               </ul>
-            ) : (
+            ) : !team.data?.nextCursor ? (
               <p className="text-sm text-muted-foreground">目前沒有需要立即處理的團隊項目。</p>
-            )}
+            ) : null}
+            {team.data?.nextCursor || attention.length > 5 ? (
+              <Link className="text-sm underline" to="/admin/team" search={{ state: "attention" }}>
+                查看所有需要跟進的成員
+              </Link>
+            ) : null}
           </OperationalCard>
         ) : null}
         {canSeeActivity ? (

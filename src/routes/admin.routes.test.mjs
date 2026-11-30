@@ -158,6 +158,7 @@ test("Overview reads operational sources independently without polling", () => {
   );
   assert.match(overview, /role="alert"/);
   assert.match(overview, /重新整理/);
+  assert.match(overview, /fetchOperationsAudit\(\{ limit: 5, category: "staff" \}\)/);
   assert.match(overview, /entry\.action\.startsWith\("staff\."\)/);
   assert.match(overview, /function staffActivityLabel\(action: string\)/);
   assert.doesNotMatch(overview, /\{entry\.action\}/);

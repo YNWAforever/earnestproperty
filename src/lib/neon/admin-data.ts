@@ -394,6 +394,19 @@ export async function saveAdminProperty(
   );
 }
 
+const fetchAdminEstateFaqsServer = createServerFn({ method: "GET" })
+  .inputValidator((data: { id: string }) => adminRowIdSchema.parse(data))
+  .handler(async ({ data }) => {
+    await requireStaff(["admin", "manager"]);
+    return (await import("./admin-estate-faqs.server")).listAdminEstateFaqs(data.id);
+  });
+
+export async function fetchAdminEstateFaqs(options: { data: { id: string } }) {
+  return callStaffServerFn(async () =>
+    fetchAdminEstateFaqsServer(await withStaffAuthHeaders(options)),
+  );
+}
+
 const fetchAdminCmsServer = createServerFn({ method: "GET" }).handler(async () => {
   await requireStaff(["admin", "manager"]);
   const data = await import("./admin-data.server");

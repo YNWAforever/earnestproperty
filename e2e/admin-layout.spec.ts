@@ -30,6 +30,33 @@ test("SEC review command center drops private board on same-account downgrade", 
   await expect(page.getByRole("button", { name: "重新 AI 分析", exact: true })).toHaveCount(0);
 });
 
+test("overview points to the team filter when attention falls beyond its first page", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin", state: "team-attention-next-page" });
+  const card = page.locator('[aria-labelledby="overview-attention"]');
+  await expect(card.getByRole("link", { name: "查看所有需要跟進的成員" })).toHaveAttribute(
+    "href",
+    /\/admin\/team\?state=attention/,
+  );
+  await expect(card.getByText("目前沒有需要立即處理的團隊項目。")).toHaveCount(0);
+});
+
+test("estate FAQ read failure offers a scoped retry without claiming there are no FAQs", async ({
+  page,
+}) => {
+  await fixture.open(page, {
+    path: "/admin/estates/70000000-0000-4000-8000-000000000001",
+    state: "error:estate-faqs",
+  });
+  await expect(page.getByText("此屋苑暫無 FAQ。")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "新增 FAQ" })).toBeDisabled();
+  await page.evaluate(() => ((window as unknown as ScopeFixture).adminLayoutReads.mode = "normal"));
+  await page.getByRole("button", { name: "重新載入 FAQ" }).click();
+  await expect(page.getByText("此屋苑暫無 FAQ。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "新增 FAQ" })).toBeEnabled();
+});
+
 test("lead filters retire the prior rows and bulk selection before a slow read completes", async ({
   page,
 }) => {

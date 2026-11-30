@@ -294,7 +294,7 @@ export function createAdminTeamReadModel(
                            OR (s.branch_id IS NULL AND EXISTS(SELECT 1 FROM staff_roles sr WHERE sr.staff_user_id=s.id AND sr.role='agent'))
                          ))
                        )))
-              AND ($4::timestamptz IS NULL OR (s.created_at, s.id) < ($4::timestamptz, $5::uuid))
+
             GROUP BY s.id, latest_action.action, latest_action.state, latest_action.retry_after,
                      latest_action.provider_expires_at, neon_user.id, neon_user.email_verified
          ), team_counts AS (
@@ -311,6 +311,7 @@ export function createAdminTeamReadModel(
            FROM team_base
          ), team_page AS (
            SELECT * FROM team_base
+           WHERE ($4::timestamptz IS NULL OR (created_at, id::uuid) < ($4::timestamptz, $5::uuid))
            ORDER BY created_at DESC, id DESC
            LIMIT $6
          )
@@ -334,7 +335,9 @@ export function createAdminTeamReadModel(
       const count = (value: unknown) =>
         Math.max(0, Number.isFinite(Number(value)) ? Number(value) : 0);
       const last = page.at(-1);
-      const readiness = new Map((await readReadiness(_actor)).map((item) => [item.staffId, item]));
+      const readiness = new Map(
+        (page.length ? await readReadiness(_actor) : []).map((item) => [item.staffId, item]),
+      );
       return {
         members: page.map((row) => memberFromRow(row, readiness.get(String(row.id)) ?? null)),
         counts: {

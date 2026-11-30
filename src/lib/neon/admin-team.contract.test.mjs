@@ -28,6 +28,41 @@ const staffId = "22222222-2222-4222-8222-222222222222";
 // Computed relative to test-run time so it never does.
 const FUTURE_INVITATION_EXPIRY = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
+test("paging the team keeps the same filtered totals and skips readiness for an empty page", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  let readinessReads = 0;
+  const model = createAdminTeamReadModel({
+    queryRows: async (sql, params) => (await db.query(sql, params)).rows,
+    fetchStaffReadiness: async () => {
+      readinessReads++;
+      return [];
+    },
+  });
+  try {
+    await db.exec(`CREATE SCHEMA neon_auth;
+      CREATE TABLE neon_auth."user" (id uuid, email text, "emailVerified" boolean);
+      CREATE TABLE staff_users (id uuid PRIMARY KEY, name_zh text, name_en text, email text, auth_user_id text, branch_id uuid, active boolean, is_duty_manager boolean, created_at timestamptz, updated_at timestamptz);
+      CREATE TABLE staff_roles (staff_user_id uuid, role text);
+      CREATE TABLE staff_identity_actions (target_staff_id uuid, action text, state text, safe_error_code text, retry_after timestamptz, provider_expires_at timestamptz, created_at timestamptz, id uuid);
+      INSERT INTO staff_users(id,name_en,active,created_at,updated_at) SELECT gen_random_uuid(),'Staff '||n,n<3,now(),now() FROM generate_series(1,3) n;`);
+    const first = await model.listAdminTeam({ limit: 1, state: "active" }, actor);
+    const next = await model.listAdminTeam(
+      { limit: 1, state: "active", cursor: first.nextCursor },
+      actor,
+    );
+    assert.equal(first.counts.active, 2);
+    assert.deepEqual(next.counts, first.counts);
+    assert.notEqual(first.members[0].id, next.members[0].id);
+    assert.equal(next.nextCursor, null);
+    const empty = await model.listAdminTeam({ q: "no match" }, actor);
+    assert.deepEqual(empty.members, []);
+    assert.equal(readinessReads, 2);
+  } finally {
+    await db.close();
+  }
+});
+
 function fixture({ detailRow = {} } = {}) {
   const queries = [];
   const model = createAdminTeamReadModel({
@@ -176,7 +211,10 @@ test("listAdminTeam projects safe filtered members, counts, and a keyset cursor"
   assert.match(statement, /team_role\.role::text = \$2/);
   assert.doesNotMatch(statement, /team_role\.role = \$2/);
   assert.match(statement, /ORDER BY created_at DESC, id DESC/);
-  assert.match(statement, /\(s\.created_at, s\.id\) < \(/);
+  assert.match(
+    statement,
+    /team_page AS \(\s*SELECT \* FROM team_base\s*WHERE [^\n]+\(created_at, id::uuid\) < \(/,
+  );
   assert.match(statement, /COUNT\(\*\) FILTER \(WHERE active\) AS active_count/);
   assert.doesNotMatch(statement, /\bOFFSET\b/);
   assert.equal(params[0], "ada@example.test");

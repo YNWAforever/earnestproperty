@@ -331,10 +331,11 @@ test("dedicated publish sends only the saved reviewed revision with its base, ne
       return { ok: true };
     },
     set: () => {},
-    fetchAdminCmsEditor: async () => ({ editState: null }),
+    fetchAdminCmsEditor: async () => ({ editState: null, revisions: [{ id: "published" }] }),
     setReviewed: () => {},
     onSaved: () => {},
-    refreshRevisions: async () => {},
+    setRevisions: (revisions) => assert.deepEqual(revisions, [{ id: "published" }]),
+    refreshFaqs: async () => {},
     toast: {
       success() {},
       error(message) {

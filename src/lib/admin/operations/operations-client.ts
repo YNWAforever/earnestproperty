@@ -198,6 +198,7 @@ export function fetchOperationsAudit(
     limit?: number;
     outcome?: "success" | "failure" | "denied";
     action?: string;
+    category?: "staff";
     requestId?: string;
   } = {},
   isWorkspaceCurrent?: () => boolean,
