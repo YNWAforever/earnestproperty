@@ -645,9 +645,8 @@ test("admin routes expose functional workflows, not only read-only tables", () =
   assert.match(listingRoute, /sequence.current === request/);
   const listingTable = read("src/components/admin/AdminPropertyTable.tsx");
   assert.match(listingRoute, /<AdminPropertyTable\s/);
-  assert.match(listingTable, /className="hidden [^"]*lg:block"/);
+  // The browser suite checks the active layout and preserved selection across a resize.
   assert.match(listingTable, /<table\s/);
-  assert.match(listingTable, /className="[^"]*lg:hidden"/);
   assert.match(listingTable, /<article\s/);
   assert.match(listingRoute, /data.total/);
   assert.match(listingEditRoute, /AdminPropertyWorkspace/);

@@ -153,6 +153,57 @@ async function open(page: Page, path = "/admin/listings/A000001") {
 const saveCalls = (page: Page) =>
   page.evaluate(() => window.propertyFixture.calls.filter((call) => call.name === "save").length);
 
+test("listing rows mount once and selection survives resizing", async ({ page }) => {
+  await open(page, "/admin/listings?pageSize=30&status=all");
+  const first = page.locator('input[aria-label="選擇物業 A000001"]');
+  await expect(first).toHaveCount(1);
+  await first.check();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.getByRole("region", { name: "物業列表" })).toHaveCount(
+      width === 1440 ? 1 : 0,
+    );
+    await expect(first).toBeVisible();
+    await expect(first).toBeChecked();
+    await expect(page.locator("[data-agent-share-link]")).toHaveCount(30);
+  }
+});
+
+test("listing reads survive same-user renewal", async ({ page }) => {
+  await open(page, "/admin/listings?pageSize=30&status=all");
+  await expect(page.getByRole("link", { name: "#A000001", exact: true })).toBeVisible();
+  const reads = () =>
+    page.evaluate(() =>
+      window.propertyFixture.calls
+        .filter((c) => ["groups", "estates", "agents"].includes(c.name))
+        .map((c) => c.name),
+    );
+  const before = await reads();
+  await page.evaluate(async () => {
+    window.propertyFixture.refreshAuthUser();
+    await new Promise<void>((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done())),
+    );
+  });
+  expect(await reads()).toEqual(before);
+});
+
+test("pending listing search preserves a newer sort and respects reset", async ({ page }) => {
+  await open(page, "/admin/listings?pageSize=30&status=all");
+  const query = page.getByRole("textbox", { name: "搜尋物業" });
+  await query.fill("A000001");
+  await page.getByRole("combobox", { name: "排序欄位" }).selectOption("propertyNo");
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("A000001");
+  expect(new URL(page.url()).searchParams.get("sort")).toBe("propertyNo");
+  const reset = page.getByRole("button", { name: "重設", exact: true });
+  await reset.click();
+  await expect(query).toHaveValue("");
+  await query.fill("pending");
+  await reset.click();
+  await expect(query).toHaveValue("");
+  await expect(page.getByRole("link", { name: "#A000001", exact: true })).toBeVisible();
+});
+
 for (const width of [1440, 1280, 768, 390]) {
   test.describe(`${width}`, () => {
     test.use({ viewport: { width, height: 900 } });

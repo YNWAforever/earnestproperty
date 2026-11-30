@@ -9,6 +9,7 @@ type ScopeFixture = {
   adminLayoutReads: {
     mode: string;
     hold: string[];
+    reads: string[];
     pendingReads: { name: string; release: () => void }[];
   };
 };
@@ -27,6 +28,52 @@ test("SEC review command center drops private board on same-account downgrade", 
   await changeScope(page, "agent");
   await expect(page.getByText("合成跟進客戶", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "重新 AI 分析", exact: true })).toHaveCount(0);
+});
+
+test("transaction search sends one read for a burst of typing", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/transactions" });
+  const reads = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).adminLayoutReads.reads.filter(
+          (name) => name === "transactions",
+        ).length,
+    );
+  await expect.poll(reads).toBe(1);
+  await page.getByRole("textbox", { name: "搜尋成交" }).pressSequentially("castle");
+  await expect.poll(reads).toBe(2);
+});
+
+test("transaction rows remain usable when estate filters fail", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/transactions", state: "error:estate-options" });
+  await expect(page.getByRole("region", { name: "成交列表" })).toBeVisible();
+  await expect(page.getByText(/屋苑篩選未能載入/)).toBeVisible();
+});
+
+test("listing filter retry restores options without reloading rows", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/listings", state: "error:estate-options" });
+  await expect(page.getByRole("link", { name: "#A000001", exact: true })).toBeVisible();
+  const agents = page.getByRole("combobox", { name: "代理", exact: true });
+  await expect.poll(() => agents.locator("option").count()).toBeGreaterThan(1);
+  const retry = page.getByRole("button", { name: "重新載入篩選選項" });
+  await expect(retry).toBeVisible();
+  const groupReads = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).adminLayoutReads.reads.filter(
+          (name) => name === "fetchAdminPropertyGroups",
+        ).length,
+    );
+  const before = await groupReads();
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "normal";
+  });
+  await retry.click();
+  await expect
+    .poll(() => page.getByRole("combobox", { name: "屋苑", exact: true }).locator("option").count())
+    .toBeGreaterThan(1);
+  await expect(retry).toHaveCount(0);
+  expect(await groupReads()).toBe(before);
 });
 
 test("SEC review transaction draft belongs to its staff binding", async ({ page }) => {
