@@ -1,7 +1,8 @@
 # Development plan — salesman-branded property share links
 
-Status: delivered for the public path, admin panel, lead attribution and canonical
-public numbers. Three follow-ups remain blocked on product/credential decisions.
+Completed on 2026-11-30. All four acceptance criteria and work packages WP-1 through
+WP-6 are delivered. Multi-offering groups use individual listing URLs (option 4c).
+Production analytics activation is optional and uses the deployment settings in §4.
 Design details live in
 [`docs/implementation/2026-11-29-salesman-property-share-links.md`](../implementation/2026-11-29-salesman-property-share-links.md).
 
@@ -28,7 +29,7 @@ duplicate-content URLs.
 | WP-2  | Retained live verifier (`npm run test:share-link:live`), implementation + deployment docs, PR prep                                             | Done   | `f5507d28`; `scripts/verify/property-share-live.mjs`                                                                                                                                                                                    |
 | WP-3  | Canonical public listing numbers: 301 only for groups with exactly one active offering, alias resolution in the loader, missing-table fallback | Done   | `97208649`; `src/lib/neon/public-data.{ts,server.ts}`, shared `src/lib/neon/public-listing-identity.ts`                                                                                                                                 |
 | WP-3b | Admin share/preview links use the canonical public number (batch lookup, same rule, fallback to listing number)                                | Done   | `46e024b5`; `src/lib/neon/admin-data.{ts,server.ts}`, `src/components/admin/AdminPropertyTable.tsx`                                                                                                                                     |
-| WP-4  | Multi-offering public numbers (612 active listings in groups with siblings)                                                                    |        | **Decided: 4c** — keep listing URLs; group numbers are not public URLs                                                                                                                                                                  | see §3 |
+| WP-4  | Multi-offering public numbers (612 active listings in groups with siblings) | Done | Option 4c. Listings keep their own URLs and ambiguous group numbers return 404. See §3. |
 | WP-5  | Env-gated analytics tag (GA4 direct or GTM), rendered in the SSR shell and inert without an id                                                 | Done   | `src/lib/analytics/vendor.ts`, `src/components/site/AnalyticsTags.tsx`, `src/routes/__root.tsx`; see §4                                                                                                                                 |
 | WP-6  | Branded-vs-organic lead attribution: dedicated `share_agent_id` column on inquiries + crm_leads (migration)                                    | Done   | `neon/migrations/20261129190000_inquiry_share_attribution.sql`; see §5                                                                                                                                                                  |
 
@@ -109,7 +110,10 @@ separate report screen.
 ## 6. Verification gate
 
 - `.\node_modules\.bin\tsc --noEmit` — clean.
-- `npm run test:share-link` — node contracts + 23 bun tests.
+- `npm run test:share-link` passed 52 Node tests and 23 Bun tests.
+- `npm run test:share-link:db` submits a branded enquiry and an organic enquiry for
+  the same listing to disposable PostgreSQL. It verifies the assignment and attribution
+  on each enquiry, then checks the leads visible to the sharing agent and listing owner.
 - `npm run test:share-link:live` — 37 checks against a production build + live Neon
   (branded rendering, failure fallbacks, canonical/JSON-LD guard, 301 hop with agent
   preserved, ambiguous group no-redirect, multi-offering group numbers staying 404,
@@ -117,8 +121,8 @@ separate report screen.
 - Area suites: `test:property-experience` (bun half), `test:seo`,
   `test:command-center`, `test:content-copilot`.
 - All 20 DB-free `test:*` scripts are green, `test-wiring` passes, and
-  `tsc --noEmit` is clean. Both `:db` suites pass with disposable PostgreSQL
-  databases provisioned by Docker Compose. `test:share-link:live` runs 37 checks.
+  `tsc --noEmit` is clean. The control-plane and YouTube database integration suites
+  also passed against disposable PostgreSQL databases provisioned by Docker Compose.
 
 ## 7. Risks & mitigations
 

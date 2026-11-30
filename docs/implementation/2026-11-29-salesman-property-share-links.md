@@ -1,6 +1,6 @@
 # Salesman-branded property share links (`?agent=<slug>`)
 
-Status: implemented. No database migration required.
+Implemented. Public share links work with the existing agent profiles. Apply the share-attribution migration in §7 to persist the sharing agent on enquiries and CRM leads.
 Owner area: public property page (`src/routes/property.$listingNo.tsx`) + admin listings.
 
 ## 1. Problem
@@ -256,6 +256,6 @@ the dialog union.)
 3. **Analytics tag is env-gated, not installed.** Set `VITE_GA4_MEASUREMENT_ID` or
    `VITE_GTM_CONTAINER_ID` to activate it; with neither set, no vendor loads and the
    event contract is unchanged.
-4. **Branded-vs-organic reporting has data but no screen yet.** `inquiries` /
-   `crm_leads.share_agent_id` now records the share link (see §7); an admin report is
-   a straightforward query, not new write-path work.
+4. **Lead attribution is visible in the admin leads list.** The 分享 badge identifies
+   the sharing agent. Both enquiry and lead rows record `share_agent_id` for reporting
+   (see §7). `npm run test:share-link:db` exercises both writes and the agent-scoped list.

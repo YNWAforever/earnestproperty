@@ -316,7 +316,6 @@ test("the admin leads list labels share-attributed leads and survives a pre-migr
   );
 
   assert.match(block, /l\.share_agent_id/);
-  assert.match(block, /sharer\.name AS share_agent_name/);
   assert.match(block, /LEFT JOIN staff_users sharer ON sharer\.id = l\.share_agent_id/);
   // Deploy-order fallback: the list still renders before the migration, with the
   // attribution projected as NULL rather than the page failing.

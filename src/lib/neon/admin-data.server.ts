@@ -2005,7 +2005,7 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
       l.assigned_agent_id,
       ${
         withShareAttribution
-          ? "l.share_agent_id,\n      sharer.name AS share_agent_name,"
+          ? "l.share_agent_id,\n      COALESCE(sharer.name_zh, sharer.name_en) AS share_agent_name,"
           : "NULL::uuid AS share_agent_id,\n      NULL::text AS share_agent_name,"
       }
       c.name,
