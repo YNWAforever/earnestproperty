@@ -7,6 +7,7 @@ import {
   type PropertyManagementInput,
   type PropertyGroupFilters,
 } from "../../../src/lib/neon/admin-properties.types";
+import type { AgentShareLinkContext } from "../../../src/lib/neon/admin-data.types";
 import type { BulkPropertyManagementInput } from "../../../src/lib/neon/admin-property-bulk.types";
 // FX-19d-1 H-08: the real page's payload must pass the server function's own schema.
 import { adminPropertySchema } from "../../../src/lib/neon/admin-write-schemas";
@@ -153,6 +154,14 @@ export async function fetchStaffSession() {
   return state.denied
     ? { status: "denied", reason: "not-staff" }
     : { status: "ok", roles: [state.role], staffId: state.binding };
+}
+export async function fetchAgentShareLinkContext(): Promise<AgentShareLinkContext> {
+  const { role } = state;
+  return {
+    roles: role === "admin" || role === "manager" || role === "agent" ? [role] : [],
+    me: null,
+    selectableAgents: [],
+  };
 }
 export const fetchAdminAttentionCounts = async () => ({
   unansweredConversations: 0,

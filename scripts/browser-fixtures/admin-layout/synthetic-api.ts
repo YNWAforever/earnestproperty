@@ -18,7 +18,19 @@ export {
   deleteAdminFaq,
 } from "../leave-guards/synthetic-api";
 import { estate, article } from "../leave-guards/synthetic-api";
-import type { AdminAgentProfileRow } from "../../../src/lib/neon/admin-data.types";
+import type {
+  AdminAgentProfileRow,
+  AgentShareLinkContext,
+} from "../../../src/lib/neon/admin-data.types";
+
+export async function fetchAgentShareLinkContext(): Promise<AgentShareLinkContext> {
+  const { role } = window.dailyWorkFixture;
+  return {
+    roles: role === "admin" || role === "manager" || role === "agent" ? [role] : [],
+    me: null,
+    selectableAgents: [],
+  };
+}
 export const agent: AdminAgentProfileRow = {
   id: "20000000-0000-4000-8000-000000000001",
   auth_user_id: null,

@@ -1464,7 +1464,7 @@ function LeadRow({
           // current owner and can change after a handover.
           <Badge
             variant="outline"
-            className="mt-1 gap-1 text-[11px]"
+            className="mt-1 gap-1"
             title={`由 ${lead.share_agent_name ?? "代理"} 的分享連結產生`}
           >
             <Share2 aria-hidden="true" className="h-3 w-3" />

@@ -205,7 +205,7 @@ test("only the five allowlisted route files call publicPageCacheHeaders", async 
     const text = await readFile(new URL(`./${name}`, import.meta.url), "utf8");
     assert.match(
       text,
-      /^\s*headers: (publicPageCacheHeaders|\(ctx\) => publicPageCacheHeaders\()/m,
+      /^\s*headers: (publicPageCacheHeaders\b|\(ctx\) =>\s+publicPageCacheHeaders\()/m,
     );
   }
 });
