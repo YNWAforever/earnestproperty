@@ -4,6 +4,7 @@ services:
     environment:
       POSTGRES_DB: integration
       POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:?}
+    command: ["postgres", "-c", "earnest.test_run=${TEST_DB_RUN_ID:?}"]
     tmpfs:
       - /var/lib/postgresql/data
     healthcheck:

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Activity, KeyRound, Mail, PauseCircle, RotateCcw, ShieldCheck } from "lucide-react";
+import { Activity, KeyRound, Link2, Mail, PauseCircle, RotateCcw, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -12,11 +13,31 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { AdminTeamMemberDetail } from "@/lib/neon/admin-team.types";
+import { STAFF_ROLES } from "@/lib/control-plane/role-permissions";
 import type { StaffRole } from "@/lib/neon/auth.server";
 
 import { AdminTeamStatusBadge, teamRoleLabel } from "./AdminTeamStatusBadge";
+import { AdminTeamOnboarding } from "./AdminTeamOnboarding";
 
-export type TeamMemberAction = "resend" | "roles" | "suspend" | "reactivate" | "reset";
+export type TeamMemberAction = "resend" | "roles" | "suspend" | "reactivate" | "reset" | "link";
+
+/**
+ * Identity line for the member header. The wording deliberately avoids the
+ * literal "連結帳戶" so that string is only ever the admin action button.
+ */
+function accountStateCopy(identity: AdminTeamMemberDetail["identity"]) {
+  if (identity.authUserLinked) return "帳戶身份已連結。";
+  switch (identity.account) {
+    case "unregistered":
+      return "帳戶身份未連結：此成員尚未註冊登入帳戶，請分享註冊連結（/auth/sign-up）並提醒使用相同電郵。";
+    case "unverified":
+      return "帳戶身份未連結：此成員已註冊，但電郵尚未驗證。請先完成電郵驗證；驗證前不能連結職員身份。";
+    case "verified":
+      return "帳戶身份未連結：此成員已註冊並驗證電郵，下次登入時會自動連結，亦可立即完成連結。";
+    default:
+      return "帳戶身份未連結。";
+  }
+}
 export type TeamMemberActionOptions = { roles?: StaffRole[]; reassignToStaffId?: string | null };
 
 export function AdminTeamDetailPanel({
@@ -25,12 +46,16 @@ export function AdminTeamDetailPanel({
   currentUserEmail = null,
   successors = [],
   onAction,
+  onDutyManagerChange,
+  pending = false,
 }: {
   detail: AdminTeamMemberDetail;
   canManage: boolean;
   currentUserEmail?: string | null;
   successors?: Array<{ id: string; label: string }>;
   onAction: (action: TeamMemberAction, options?: TeamMemberActionOptions) => void;
+  onDutyManagerChange?: (next: boolean) => void;
+  pending?: boolean;
 }) {
   const { member } = detail;
   const name = member.name?.trim() || "未命名成員";
@@ -44,6 +69,11 @@ export function AdminTeamDetailPanel({
   const canReset = active && detail.identity.authUserLinked && !isSelfResetTarget;
   const canSuspend = active;
   const canReactivate = !active && detail.identity.authUserLinked;
+  const canLink =
+    canManage &&
+    active &&
+    !detail.identity.authUserLinked &&
+    detail.identity.account === "verified";
   const [roles, setRoles] = useState<StaffRole[]>(member.roles);
   const [successorId, setSuccessorId] = useState("");
 
@@ -70,10 +100,37 @@ export function AdminTeamDetailPanel({
             <AdminTeamStatusBadge kind="invitation" value={member.invitationState} />
           </div>
         </div>
-        <p className="mt-3 text-sm text-muted-foreground">
-          {detail.identity.authUserLinked ? "已連結帳戶身份" : "尚未連結帳戶身份"}
-        </p>
+        <p className="mt-3 text-sm text-muted-foreground">{accountStateCopy(detail.identity)}</p>
+        {member.invitationExpiresAt ? (
+          <p className="mt-1 text-sm text-muted-foreground">
+            邀請有效期至{" "}
+            {new Intl.DateTimeFormat("zh-HK", {
+              timeZone: "Asia/Hong_Kong",
+              dateStyle: "medium",
+              timeStyle: "short",
+            }).format(new Date(member.invitationExpiresAt))}
+            ；註冊連結需由管理員人工分享。
+          </p>
+        ) : null}
+        {active && !detail.identity.authUserLinked && member.invitationState !== "none" ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            如需撤回此成員的後台邀請，使用下方「停用帳戶」；通用註冊網址不會因此失效，但停用的職員記錄不能取得後台權限。
+          </p>
+        ) : null}
+        {canLink ? (
+          <Button
+            className="mt-3"
+            onClick={() => onAction("link")}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            <Link2 aria-hidden="true" />
+            連結帳戶
+          </Button>
+        ) : null}
       </section>
+      <AdminTeamOnboarding value={member.onboarding} />
       <section aria-labelledby="team-roles-heading" className="rounded-lg border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <h3 id="team-roles-heading" className="font-semibold">
@@ -82,7 +139,7 @@ export function AdminTeamDetailPanel({
           {!canManage ? <span className="text-sm text-muted-foreground">唯讀</span> : null}
         </div>
         <div className="mt-3 grid gap-2 sm:grid-cols-3">
-          {(["admin", "manager", "agent"] as const).map((role) => (
+          {STAFF_ROLES.map((role) => (
             <div className="flex items-center gap-2" key={role}>
               <Checkbox
                 aria-label={teamRoleLabel(role)}
@@ -94,6 +151,21 @@ export function AdminTeamDetailPanel({
               <Label htmlFor={`team-role-${role}`}>{teamRoleLabel(role)}</Label>
             </div>
           ))}
+        </div>
+        <div className="mt-4 border-t pt-4">
+          <div className="flex items-center justify-between gap-3">
+            <Label htmlFor="team-duty-manager">值班經理</Label>
+            <Switch
+              aria-describedby="team-duty-manager-help"
+              checked={member.isDutyManager}
+              disabled={!canManage || !active || pending}
+              id="team-duty-manager"
+              onCheckedChange={(next) => onDutyManagerChange?.(next)}
+            />
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground" id="team-duty-manager-help">
+            未指派的新客戶查詢會以 WhatsApp 通知值班經理。此成員需要已核實的同事手機通知設定。
+          </p>
         </div>
         {canManage ? (
           <Button
@@ -146,9 +218,10 @@ export function AdminTeamDetailPanel({
                   {item.action} · {item.outcome}
                 </span>
                 <time className="shrink-0 text-muted-foreground">
-                  {new Intl.DateTimeFormat("zh-HK", { dateStyle: "medium" }).format(
-                    new Date(item.createdAt),
-                  )}
+                  {new Intl.DateTimeFormat("zh-HK", {
+                    timeZone: "Asia/Hong_Kong",
+                    dateStyle: "medium",
+                  }).format(new Date(item.createdAt))}
                 </time>
               </li>
             ))
@@ -166,7 +239,7 @@ export function AdminTeamDetailPanel({
             {canResend ? (
               <Button onClick={() => onAction("resend")} type="button" variant="outline">
                 <Mail aria-hidden="true" />
-                重新發送邀請
+                更新邀請
               </Button>
             ) : null}
             {active ? (

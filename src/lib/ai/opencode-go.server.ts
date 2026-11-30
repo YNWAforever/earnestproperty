@@ -1,12 +1,22 @@
 import "@tanstack/react-start/server-only";
 
+import { randomUUID } from "node:crypto";
 import { extractStructuredJson } from "./content-copilot.ts";
 import type { ContentCopilotConfig } from "./content-copilot-config.server.ts";
 
-const OPENCODE_GO_TIMEOUT_MS = 60_000;
+/**
+ * OpenCode Go asks clients to identify themselves instead of sending a generic
+ * HTTP-library user agent, and to send one stable `x-opencode-session` per
+ * conversation. It answers `400 MissingSessionID` without the header, which the
+ * copilot used to surface as a generic "AI 服務暫時未能接受請求".
+ */
+const OPENCODE_GO_USER_AGENT = "earnest-property-cms-copilot/1.0";
+
+const OPENCODE_GO_TIMEOUT_MS = 30_000;
 const OPENCODE_GO_MAX_RETRIES = 2;
 const OPENCODE_GO_RETRY_BASE_DELAY_MS = 300;
 const OPENCODE_GO_MAX_RESPONSE_CHARS = 120_000;
+const OPENCODE_GO_MAX_RESPONSE_BYTES = 120_000;
 
 type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
 type SleepImpl = (ms: number) => Promise<void>;
@@ -14,6 +24,7 @@ type OpenCodeGoError =
   | "OPENCODE_GO_NOT_CONFIGURED"
   | "OPENCODE_GO_TIMEOUT"
   | "OPENCODE_GO_HTTP_ERROR"
+  | "OPENCODE_GO_UNAUTHORIZED"
   | "OPENCODE_GO_RESPONSE_INVALID"
   | "OPENCODE_GO_GENERATION_FAILED";
 
@@ -39,6 +50,8 @@ export function createOpenCodeGoClient({
     async generateProposal(input: {
       system: string;
       prompt: string;
+      /** One stable id per conversation; the proposal id when the service has one. */
+      sessionId?: string;
     }): Promise<OpenCodeGoProposalResult> {
       if (!config.enabled || !config.baseUrl || !config.apiKey || !config.model) {
         return failedResult(null, 0, "OPENCODE_GO_NOT_CONFIGURED");
@@ -53,6 +66,8 @@ export function createOpenCodeGoClient({
             headers: {
               authorization: `Bearer ${config.apiKey}`,
               "content-type": "application/json",
+              "user-agent": OPENCODE_GO_USER_AGENT,
+              "x-opencode-session": input.sessionId ?? randomUUID(),
             },
             body: JSON.stringify({
               model: config.model,
@@ -62,6 +77,13 @@ export function createOpenCodeGoClient({
               ],
               temperature: 0.1,
               stream: false,
+              max_tokens: 8192,
+              // OpenCode Go ignores DeepSeek's native thinking toggle. Its gateway
+              // requires reasoning_effort=none to avoid lengthy reasoning for copy edits,
+              // which otherwise runs past the 30s request deadline. Match the whole
+              // `deepseek-v4` family: the provider retired `deepseek-v4-flash` in favour
+              // of `deepseek-v4.1-flash`, which must get the same treatment.
+              ...(config.model.startsWith("deepseek-v4") ? { reasoning_effort: "none" } : {}),
               response_format: { type: "json_object" },
             }),
           },
@@ -69,8 +91,22 @@ export function createOpenCodeGoClient({
           sleepImpl,
         );
 
-        if (!response.ok)
+        if (response.status === 401 || response.status === 403) {
+          // An expired or revoked key is not a transient outage: say so instead of
+          // telling staff to "try again later" forever.
+          console.error("[copilot] provider_unauthorized", {
+            status: response.status,
+            model: config.model,
+          });
+          return failedResult(config.model, elapsedSince(startedAt), "OPENCODE_GO_UNAUTHORIZED");
+        }
+        if (!response.ok) {
+          console.error("[copilot] provider_http_error", {
+            status: response.status,
+            model: config.model,
+          });
           return failedResult(config.model, elapsedSince(startedAt), "OPENCODE_GO_HTTP_ERROR");
+        }
 
         const providerResult = await parseProviderResponse(response);
         if (!providerResult)
@@ -110,12 +146,14 @@ async function fetchWithRetry(
   fetchImpl: FetchImpl,
   sleepImpl: SleepImpl,
 ): Promise<Response> {
+  const signal = AbortSignal.timeout(OPENCODE_GO_TIMEOUT_MS);
   let lastError: unknown = null;
   for (let attempt = 0; attempt <= OPENCODE_GO_MAX_RETRIES; attempt += 1) {
     try {
+      signal.throwIfAborted();
       const response = await fetchImpl(url, {
         ...init,
-        signal: AbortSignal.timeout(OPENCODE_GO_TIMEOUT_MS),
+        signal,
       });
       if (isRetryableStatus(response.status) && attempt < OPENCODE_GO_MAX_RETRIES) {
         await cancelResponseBody(response);
@@ -137,8 +175,8 @@ async function fetchWithRetry(
 
 async function parseProviderResponse(response: Response) {
   try {
-    const body = await response.text();
-    if (body.length > OPENCODE_GO_MAX_RESPONSE_CHARS) return null;
+    const body = await readProviderResponseBody(response);
+    if (body === null || body.length > OPENCODE_GO_MAX_RESPONSE_CHARS) return null;
 
     const providerBody = JSON.parse(body) as {
       choices?: Array<{ message?: { content?: unknown } }>;
@@ -151,9 +189,42 @@ async function parseProviderResponse(response: Response) {
     if (value === null) return null;
 
     return { value, usageMetadata: extractUsageMetadata(providerBody.usage) };
-  } catch {
+  } catch (error) {
+    if (isTimeoutError(error)) throw error;
     return null;
   }
+}
+
+async function readProviderResponseBody(response: Response): Promise<string | null> {
+  // A size check after response.text() still buffers the entire provider body.
+  // Stop at the byte limit while reading so a bad gateway cannot exhaust memory.
+  const reader = response.body?.getReader();
+  if (!reader) return response.text();
+
+  const chunks: Uint8Array[] = [];
+  let byteLength = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      byteLength += value.byteLength;
+      if (byteLength > OPENCODE_GO_MAX_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(byteLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 function extractUsageMetadata(usage: unknown): Record<string, number> {

@@ -5,7 +5,7 @@ import { test } from "node:test";
 const incremental = readFileSync(new URL("./api.youtube-sync.ts", import.meta.url), "utf8");
 const full = readFileSync(new URL("./api.youtube-sync.full.ts", import.meta.url), "utf8");
 
-test("daily route exposes cron GET and staff POST through the shared handlers", () => {
+test("incremental route retains protected GET and staff POST for manual sync", () => {
   assert.match(incremental, /createFileRoute\(["']\/api\/youtube-sync["']\)/);
   assert.match(incremental, /GET/);
   assert.match(incremental, /POST/);
@@ -13,7 +13,7 @@ test("daily route exposes cron GET and staff POST through the shared handlers", 
   assert.match(incremental, /handlers\.staff\(request\)/);
 });
 
-test("monthly route exposes only full cron GET", () => {
+test("full route retains its protected GET handler for manual sync", () => {
   assert.match(full, /createFileRoute\(["']\/api\/youtube-sync\/full["']\)/);
   assert.match(full, /handlers\.cron\(request, ["']full["']\)/);
   assert.doesNotMatch(full, /POST/);
@@ -45,16 +45,15 @@ test("public CMS video reads combine staff publication with source availability"
   assert.match(fetchCmsVideos, /SELECT id, title, video_url, description, sort_order, created_at/);
 });
 
-test("Vercel retains existing jobs and adds the two YouTube schedules", () => {
-  for (const existingPath of [
-    "/api/mls-sync",
-    "/api/admin/control-plane/worker",
-    "/api/admin/jobs/send-queue",
-  ]) {
-    assert.ok(vercel.includes(existingPath), `${existingPath} must remain scheduled`);
-  }
-  assert.match(vercel, /path:\s*"\/api\/youtube-sync"[\s\S]*schedule:\s*"0 19 \* \* \*"/);
-  assert.match(vercel, /path:\s*"\/api\/youtube-sync\/full"[\s\S]*schedule:\s*"0 21 1 \* \*"/);
+test("Vercel schedules only daily incremental YouTube at 19 UTC", () => {
+  const block = vercel.match(/crons:\s*\[([\s\S]*?)\]/)?.[1] ?? "";
+  assert.deepEqual(
+    [...block.matchAll(/path:\s*"([^"]+)", schedule:\s*"([^"]+)"/g)].map((match) => [
+      match[1],
+      match[2],
+    ]),
+    [["/api/youtube-sync", "0 19 * * *"]],
+  );
 });
 
 test("server-only configuration is documented without values", () => {
@@ -70,4 +69,29 @@ test("package exposes deterministic and disposable-database YouTube suites", () 
     packageJson.scripts["test:youtube-sync:db"],
     "node scripts/test-db/run.mjs bun test --no-env-file --timeout 120000 src/lib/youtube-sync/youtube-sync.integration.test.mjs",
   );
+});
+
+test("CMS status visibility uses the same permission as the protected status reader", () => {
+  const cms = readFileSync(new URL("./admin.cms.tsx", import.meta.url), "utf8");
+  const status = readFileSync(
+    new URL("../lib/youtube-sync/youtube-status.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(status, /requireStaffPermission\(getRequest\(\), "cms.publish"\)/);
+  assert.match(status, /callStaffServerFn\(statusServer,\s*\{\}\)/);
+  assert.doesNotMatch(status, /withStaffAuthHeaders|from\s*["']@\/auth["']/);
+  assert.match(cms, /hasPermission\(staffSession.roles, "cms.publish"\)/);
+  assert.match(cms, /canReadYouTubeStatus \? \([\s\S]*?<YouTubeSyncStatusPanel/);
+});
+
+test("YouTube browser suite is CI-wired after the owned Chromium install", () => {
+  assert.equal(
+    packageJson.scripts["test:youtube-sync:ui"],
+    "node node_modules/@playwright/test/cli.js test --config playwright.youtube-owned.config.ts",
+  );
+  const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const install = ci.indexOf("npx playwright install --with-deps chromium");
+  const suite = ci.indexOf("npm run test:youtube-sync:ui");
+  assert.ok(install >= 0 && suite > install, "Install Chromium before this fixture");
+  assert.doesNotMatch(packageJson.scripts["test:videos"], /playwright/);
 });

@@ -1,3 +1,10 @@
+/* FX-20d: layer order. @neondatabase/neon-js/ui/tailwind declares `@layer neon-auth`
+ * with `* { border-color; outline-color }`. Left alone it is declared after Tailwind's
+ * layers and beats every border/outline colour utility. Declaring it here, between
+ * base and components, keeps its border default above preflight's currentColor while
+ * component and utility colour classes win again. `properties` stays first so its
+ * --tw-* initial values never override utilities. Must stay before the imports. */
+@layer properties, theme, base, neon-auth, components, utilities;
 @import "tailwindcss" source(none);
 @import "@neondatabase/neon-js/ui/tailwind";
 @source "../src";
@@ -19,8 +26,8 @@
  */
 
 @theme inline {
-  --font-sans: "Inter", "Noto Sans TC", system-ui, sans-serif;
-  --font-display: "Noto Sans TC", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter", "PingFang HK", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", "Noto Sans CJK HK", "Noto Sans CJK TC", system-ui, sans-serif;
+  --font-display: "PingFang HK", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", "Noto Sans CJK HK", "Noto Sans CJK TC", "Inter", system-ui, sans-serif;
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -48,16 +55,14 @@
   --color-brand-bright: var(--brand-bright);
   --color-coral: var(--coral);
   --color-coral-foreground: var(--coral-foreground);
+  --color-surface-warm: var(--surface-warm);
+  --color-ink-charcoal: var(--ink-charcoal);
+  --color-brand-accent-bronze: var(--brand-accent-bronze);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
 
   --shadow-elegant: 0 10px 40px -12px color-mix(in oklab, var(--foreground) 35%, transparent);
   --shadow-card: 0 2px 12px -4px color-mix(in oklab, var(--foreground) 12%, transparent);
@@ -88,6 +93,23 @@
   --surface: oklch(0.985 0.003 157);
   --text-primary: oklch(0.27 0 0);
   --text-secondary: oklch(0.535 0.017 157);
+
+  /* P1 additive surface + accent tokens (frontend-revamp plan §0.2 D3 -- these
+     are ADDITIVE alongside the forest-green brand, not a palette replacement).
+     DRAFT, pending client/design sign-off: the master instruction document that
+     specified "warm white, charcoal, gold/bronze" was never committed to this
+     repo, so unlike --brand-primary these hex values are not yet client-approved.
+     Every ratio below is computed (sRGB relative-luminance formula, same method
+     that reproduces this file's --brand-primary 5.32:1 exactly) -- re-verify with
+     a live contrast checker once the client confirms the actual palette.
+     #FAF6F0 warm ivory surface                                -> oklch(0.975 0.009 78.3)
+     #2A2622 warm-toned charcoal ink (13.94:1 on surface-warm,
+              15.01:1 on white)                                -> oklch(0.272 0.009 67.4)
+     #7A4A1F bronze accent (7.43:1 on white, 6.90:1 on
+              surface-warm)                                    -> oklch(0.456 0.087 59.5) */
+  --surface-warm: oklch(0.975 0.009 78.3);
+  --ink-charcoal: oklch(0.272 0.009 67.4);
+  --brand-accent-bronze: oklch(0.456 0.087 59.5);
 
   --background: var(--surface);
   --foreground: var(--text-primary);
@@ -123,18 +145,50 @@
   --coral: var(--brand-primary);
   --coral-foreground: var(--surface);
 
-  --destructive: oklch(0.6 0.22 27);
+  /* #C90F1A (was #E62C2C, 4.22:1 under white and 3.6-3.8:1 as error text on its
+     own tint): 5.89:1 on white, 5.64:1 on surface, 5.64:1 white on it. */
+  --destructive: oklch(0.53 0.21 27);
   --destructive-foreground: oklch(0.985 0.003 157);
 
   --border: oklch(0.912 0.017 157);
-  --input: oklch(0.912 0.017 157);
+  /* #848F88: 3.34:1 on card, 3.20:1 on surface (WCAG 1.4.11 field boundary). Fields only; buttons and chips use --border. */
+  --input: oklch(0.64 0.017 157);
   --ring: var(--brand-primary);
+}
 
-  --chart-1: var(--brand-primary);
-  --chart-2: var(--brand-primary-bright);
-  --chart-3: var(--brand-primary-deep);
-  --chart-4: oklch(0.595 0.066 182.4);
-  --chart-5: oklch(0.6 0.06 60);
+/* WhatsApp CTA green, darkened from the brand #25D366 (1.98:1 with white
+   text) to 5.57:1. One token instead of three hard-coded hex pairs. */
+:root {
+  --whatsapp: #08783f;
+  --whatsapp-hover: #066333;
+}
+@theme inline {
+  --color-whatsapp: var(--whatsapp);
+  --color-whatsapp-hover: var(--whatsapp-hover);
+}
+
+/* FX-20 C9: named status colours, same values the admin already used. */
+:root {
+  --warning: #fffbeb; /* amber-50: notice background */
+  --warning-subtle: #fef3c7; /* amber-100: provisional chip */
+  --warning-strong: #f59e0b; /* amber-500: count badge, unread dot */
+  --warning-border: #fcd34d; /* amber-300 */
+  --warning-accent: #b45309; /* amber-700: tinted borders and fills (/10-/30), 5.02:1 text on card */
+  --warning-foreground: #451a03; /* amber-950: 14.4:1 on --warning, 6.97:1 on --warning-strong */
+  --success: #047857; /* emerald-700 (tints via /10, /20) */
+  --success-subtle: #ecfdf5; /* emerald-50: active-offer chip */
+  --success-foreground: #065f46; /* emerald-800 */
+}
+@theme inline {
+  --color-warning: var(--warning);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-warning-strong: var(--warning-strong);
+  --color-warning-border: var(--warning-border);
+  --color-warning-accent: var(--warning-accent);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-success: var(--success);
+  --color-success-subtle: var(--success-subtle);
+  --color-success-foreground: var(--success-foreground);
 }
 
 .dark {
@@ -171,6 +225,14 @@
     border-color: var(--color-border);
   }
 
+  /* FX-16 F-07: a focused field or an in-page anchor scrolls clear of the
+     fixed mobile action bar instead of landing underneath it. */
+  @media (width < 64rem) {
+    html:has([data-sticky-whatsapp-bar], [data-property-mobile-actions]) {
+      scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+    }
+  }
+
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
@@ -185,7 +247,16 @@
   h5,
   h6 {
     font-family: var(--font-display);
-    letter-spacing: -0.02em;
+  }
+
+  /* FX-20 C2: one focus indicator for links and custom controls that set none.
+     Primitives draw their own ring and set outline:none, which wins (utilities layer).
+     The colour is !important because the neon-auth layer sits above base (see the
+     @layer order at the top) and sets every element's outline-color to --ring at 50%. */
+  :where(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-color: var(--ring) !important;
+    outline-offset: 2px;
   }
 
   /* The codebase had no prefers-reduced-motion handling anywhere, while
@@ -203,5 +274,63 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+  }
+}
+
+/* FX-15 F-11: skip layout and paint for below-fold home sections until they
+   near the viewport. Content stays in the SSR HTML (SEO), and `auto` remembers
+   the real height after first render, so scrolling does not jump. */
+@utility defer-render {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 900px;
+}
+
+/* Admin-only layout tokens. The page owns gutters; children never add a second rail. */
+.admin-shell-grid {
+  --admin-gutter: 16px;
+  display: grid;
+  min-width: 0;
+}
+.admin-page {
+  min-width: 0;
+  padding: 24px var(--admin-gutter);
+  padding-top: max(24px, env(safe-area-inset-top));
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+  padding-left: max(var(--admin-gutter), env(safe-area-inset-left));
+  padding-right: max(var(--admin-gutter), env(safe-area-inset-right));
+}
+.admin-content {
+  width: 100%;
+  min-width: 0;
+  max-width: 1440px;
+}
+.admin-content[data-content-width="wide"] {
+  max-width: none;
+}
+.admin-content[data-content-width="form"] {
+  max-width: 896px;
+}
+.admin-toolbar-fields > *,
+.admin-toolbar-fields input,
+.admin-toolbar-fields select {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (min-width: 768px) {
+  .admin-shell-grid {
+    --admin-gutter: 24px;
+  }
+}
+@media (min-width: 1024px) {
+  .admin-shell-grid {
+    grid-template-columns: 256px minmax(0, 1fr);
+  }
+  .admin-shell-grid[data-nav-collapsed="true"] {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+}
+@media (min-width: 1280px) {
+  .admin-shell-grid {
+    --admin-gutter: 32px;
   }
 }

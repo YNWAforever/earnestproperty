@@ -12,6 +12,8 @@ import {
   createLatestRequestGuard,
   mergeAdminTeamPages,
   resetAdminTeamPage,
+  dutyManagerMessage,
+  serverErrorStatus,
   teamActionPayload,
   teamMutationFailure,
 } from "./admin-team-route-utils";
@@ -23,17 +25,31 @@ const member: AdminTeamMember = {
   email: "tai.man@example.com",
   roles: ["agent"],
   accessState: "active" as const,
+  isDutyManager: false,
   invitationState: "sent" as const,
   invitationRetryAfter: null,
   invitationExpiresAt: null,
   createdAt: "2026-08-16T00:00:00.000Z",
   updatedAt: "2026-08-16T01:00:00.000Z",
   needsAttention: false,
+  onboarding: {
+    steps: {
+      staffActive: "ready",
+      invitation: "not_required",
+      emailVerified: "ready",
+      identityBound: "ready",
+      roleBranch: "ready",
+      inboxAssignment: "unknown",
+      inboxPrivateNote: "unknown",
+      staffPhone: "not_required",
+    },
+    attentionReasons: [],
+  },
 };
 
 const detail: AdminTeamMemberDetail = {
   member,
-  identity: { authUserLinked: true },
+  identity: { authUserLinked: true, account: "linked" },
   ownership: { counts: { inquiries: 2 }, total: 2 },
   latestOperation: {
     action: "invite",
@@ -74,13 +90,17 @@ describe("Admin Team responsive directory", () => {
     expect(table("tr[aria-current='true']")).toHaveLength(1);
     expect(card("[aria-current='true']")).toHaveLength(1);
     expect(card("button[aria-label='更多操作：陳大文']")).toHaveLength(1);
+    // Hong Kong time whatever the runner's zone (bun test runs in UTC): 01:00Z is 09:00 HKT.
+    expect(card.text()).toContain("2026年8月16日 上午9:00");
     expect(card.text()).toContain(
-      new Intl.DateTimeFormat("zh-HK", { dateStyle: "medium", timeStyle: "short" }).format(
-        new Date(member.updatedAt),
-      ),
+      new Intl.DateTimeFormat("zh-HK", {
+        timeZone: "Asia/Hong_Kong",
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(new Date(member.updatedAt)),
     );
 
-    for (const value of ["陳大文", "tai.man@example.com", "經紀", "已啟用", "已發送"]) {
+    for (const value of ["陳大文", "tai.man@example.com", "經紀", "已啟用", "待人工分享"]) {
       expect(table.text()).toContain(value);
       expect(card.text()).toContain(value);
     }
@@ -98,7 +118,7 @@ describe("Admin Team responsive directory", () => {
     );
 
     expect($.text()).toContain("已啟用");
-    expect($.text()).toContain("發送失敗");
+    expect($.text()).toContain("邀請失敗");
     expect($.text()).toContain("需要跟進");
   });
 });
@@ -120,7 +140,7 @@ describe("Admin Team role-aware detail and confirmations", () => {
       }),
     );
 
-    for (const label of ["重新發送邀請", "變更角色", "停用帳戶", "發送密碼重設連結"]) {
+    for (const label of ["更新邀請", "變更角色", "停用帳戶", "發送密碼重設連結"]) {
       expect(admin.text()).toContain(label);
       expect(manager.text()).not.toContain(label);
     }
@@ -216,7 +236,7 @@ describe("Admin Team request safety", () => {
 
   test("failed invitations and cooldowns stay in their dialog with safe recovery text", () => {
     expect(teamMutationFailure({ invitationState: "failed", requestId: "request-1" })).toContain(
-      "邀請未能發送",
+      "邀請未能建立",
     );
     expect(
       teamMutationFailure({
@@ -249,6 +269,33 @@ describe("Admin Team request safety", () => {
     ).toContain("團隊資料");
   });
 
+  test("server error statuses survive the server-function boundary as plain Errors", () => {
+    // TanStack Start does not preserve a thrown Response across the RPC boundary:
+    // the client receives `new Error(<response body text>)`. Recovering the status
+    // from that body is the only way the UI can tell an expired login from a
+    // permission problem from a write conflict.
+    expect(serverErrorStatus(new Error("Unauthorized"))).toBe(401);
+    expect(serverErrorStatus(new Error("Forbidden"))).toBe(403);
+    expect(serverErrorStatus(new Error("Team member not found."))).toBe(404);
+    expect(serverErrorStatus(new Error("Staff member not found."))).toBe(404);
+    expect(
+      serverErrorStatus(
+        new Error(
+          "This change conflicted with another concurrent staff-access update. Please retry.",
+        ),
+      ),
+    ).toBe(409);
+
+    // A real Response still works, for direct/SSR invocations.
+    expect(serverErrorStatus(new Response("Forbidden", { status: 403 }))).toBe(403);
+
+    // Anything unrecognised must stay null so the caller falls back honestly
+    // rather than mislabelling an unknown failure.
+    expect(serverErrorStatus(new Error("some unmapped provider text"))).toBeNull();
+    expect(serverErrorStatus("not an error")).toBeNull();
+    expect(serverErrorStatus(undefined)).toBeNull();
+  });
+
   test("role and successor confirmations retain the selected payload", () => {
     expect(
       teamActionPayload({
@@ -269,6 +316,135 @@ describe("Admin Team request safety", () => {
       staffId: member.id,
       active: false,
       reassignToStaffId: "22222222-2222-4222-8222-222222222222",
+    });
+  });
+});
+
+describe("Admin Team account linking", () => {
+  // Unverified sign-ups remain unbound even when an admin opens Team detail.
+  const unverified: AdminTeamMemberDetail = {
+    ...detail,
+    identity: { authUserLinked: false, account: "unverified" },
+  };
+
+  test("an unlinked member with an unverified sign-up cannot be linked", () => {
+    const admin = render(
+      createElement(AdminTeamDetailPanel, {
+        detail: unverified,
+        canManage: true,
+        onAction: () => undefined,
+      }),
+    );
+    const manager = render(
+      createElement(AdminTeamDetailPanel, {
+        detail: unverified,
+        canManage: false,
+        onAction: () => undefined,
+      }),
+    );
+
+    expect(admin.text()).toContain("電郵尚未驗證");
+    expect(admin.text()).not.toContain("連結帳戶");
+    expect(manager.text()).toContain("電郵尚未驗證");
+    expect(manager.text()).not.toContain("連結帳戶");
+  });
+
+  test("an unregistered member is told to sign up first and cannot be linked yet", () => {
+    const $ = render(
+      createElement(AdminTeamDetailPanel, {
+        detail: { ...detail, identity: { authUserLinked: false, account: "unregistered" } },
+        canManage: true,
+        onAction: () => undefined,
+      }),
+    );
+
+    expect($.text()).toContain("尚未註冊");
+    expect($.text()).not.toContain("連結帳戶");
+  });
+
+  test("linking a record that already carries admin needs typed confirmation", () => {
+    expect(teamDialogCopy("link", ["admin", "agent"]).requiresConfirmation).toBe(true);
+    expect(teamDialogCopy("link", ["agent"]).requiresConfirmation).toBe(false);
+    expect(teamDialogCopy("link").description).toContain("相同電郵");
+  });
+});
+
+describe("Admin Team duty manager", () => {
+  const dutyMember = { ...member, isDutyManager: true };
+  const dutyDetail = { ...detail, member: dutyMember };
+  const panel = (props: Record<string, unknown>) =>
+    render(
+      createElement(AdminTeamDetailPanel, {
+        detail: dutyDetail,
+        canManage: true,
+        onAction: () => undefined,
+        onDutyManagerChange: () => undefined,
+        ...props,
+      } as never),
+    );
+
+  test("duty manager switch renders checked for a duty manager", () => {
+    const view = panel({});
+    const toggle = view("button[role='switch']#team-duty-manager");
+    expect(toggle).toHaveLength(1);
+    expect(toggle.attr("aria-checked")).toBe("true");
+    expect(toggle.attr("disabled")).toBeUndefined();
+    expect(view("label[for='team-duty-manager']").text()).toBe("值班經理");
+    expect(view.text()).toContain(
+      "未指派的新客戶查詢會以 WhatsApp 通知值班經理。此成員需要已核實的同事手機通知設定。",
+    );
+    const off = render(
+      createElement(AdminTeamDetailPanel, {
+        detail,
+        canManage: true,
+        onAction: () => undefined,
+        onDutyManagerChange: () => undefined,
+      }),
+    );
+    expect(off("button[role='switch']#team-duty-manager").attr("aria-checked")).toBe("false");
+  });
+
+  test("it is disabled for non-admins and suspended members", () => {
+    expect(panel({ canManage: false })("#team-duty-manager").attr("disabled")).toBeDefined();
+    const suspended = {
+      ...dutyDetail,
+      member: { ...dutyMember, accessState: "suspended" as const },
+    };
+    expect(panel({ detail: suspended })("#team-duty-manager").attr("disabled")).toBeDefined();
+    expect(panel({ pending: true })("#team-duty-manager").attr("disabled")).toBeDefined();
+  });
+
+  test("the table shows the 值班經理 badge", () => {
+    const withBadge = render(
+      createElement(AdminTeamTable, {
+        members: [dutyMember],
+        selectedMemberId: null,
+        onSelect: () => undefined,
+      }),
+    );
+    expect(withBadge("tbody td").first().text()).toContain("值班經理");
+    const without = render(
+      createElement(AdminTeamTable, {
+        members: [member],
+        selectedMemberId: null,
+        onSelect: () => undefined,
+      }),
+    );
+    expect(without.text()).not.toContain("值班經理");
+  });
+});
+
+describe("duty manager messages", () => {
+  test("success and failure copy follow the table", () => {
+    expect(dutyManagerMessage(true)).toEqual({ kind: "success", text: "已設為值班經理。" });
+    expect(dutyManagerMessage(false)).toEqual({ kind: "success", text: "已取消值班經理。" });
+    expect(dutyManagerMessage(true, Object.assign(new Error("x"), { status: 409 }))).toEqual({
+      kind: "error",
+      text: "此成員資料已被其他同事更新，請重新載入後再試。",
+    });
+    expect(dutyManagerMessage(true, new Error("boom"))).toEqual({
+      kind: "error",
+      text: "未能更新值班經理設定，請稍後再試。",
     });
   });
 });

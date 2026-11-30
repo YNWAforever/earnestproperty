@@ -1,4 +1,5 @@
 import "@tanstack/react-start/server-only";
+import { conversationDeadline } from "@/lib/admin/ai-result-presentation";
 
 import {
   addParam,
@@ -11,11 +12,12 @@ import {
   stringOrNull,
   transactionRows,
 } from "./db.server";
+import { leadBudgetError } from "../admin/lead-budget";
+import { commandCenterKpis } from "../admin/command-center-queues.js";
+import { reviewAudienceRows, resolveAudienceSelection } from "../admin/blast-review";
+import { getPublicInventoryCounts } from "./public-inventory-counts.server";
 import { isMissingCmsVideosTableError } from "./cms-videos-schema";
-import {
-  activePublicGroupCountsCte,
-  isMissingPublicListingIdentityError,
-} from "./public-listing-identity";
+import { isMissingBranchesTableError } from "./branches-schema";
 import type { StaffAccess } from "./auth.server";
 import {
   decideAgentProfileMutation,
@@ -29,22 +31,27 @@ import type {
   AdminAgentProfileInput,
   AdminAgentProfileMutationInput,
   AdminAgentProfileRow,
+  AdminBranchOption,
   AdminLeadAiProfile,
-  AdminArticleInput,
   AdminCmsVideoInput,
   AdminAudienceInput,
   AdminCampaignInput,
+  AdminCampaignFinishResult,
+  AdminCampaignRequeueResult,
+  AdminCampaignRetryPreview,
+  AdminCampaignSendPreview,
   AdminCampaignRow,
   AdminConversationAiAssist,
   AdminConversationRow,
   AdminConversationUpdateInput,
-  AdminEstateInput,
   AdminFaqInput,
   AdminLeadActivityInput,
   AdminLeadRow,
   AdminLeadUpdateInput,
   AdminListingFiltersInput,
-  AdminPublicListingAliases,
+  AdminTransactionFiltersInput,
+  AdminTransactionInput,
+  AdminTransactionRow,
   AdminAudiencePreview,
   AdminAiKnowledgeRebuildResult,
   AdminAiKnowledgeStatus,
@@ -59,9 +66,19 @@ import type {
 } from "./admin-data.types";
 import { getAiServerConfig } from "../ai/config.server.ts";
 import { analyzeCrmLead, approveCrmAiTag, fetchCrmAiProfile } from "../ai/crm-enrichment.server.ts";
-import { rebuildAiKnowledgeIndex } from "../ai/knowledge.server.ts";
+import { cancelCrmAnalysisRun } from "../ai/crm-analysis-runs.server";
 import type { CrmSegmentFilters } from "../ai/ai-types";
 import { isYouTubeVideoUrl } from "../youtube-video-url.js";
+import {
+  CMS_ROW_CHANGED,
+  CMS_ROW_VERSION_REQUIRED,
+  FAQ_ARCHIVED,
+  FAQ_ARCHIVED_DUPLICATE,
+  FAQ_RESTORE_CONFLICT,
+  cmsRowFieldsJsonSql,
+  cmsRowVersionSql,
+  isCmsRowVersion,
+} from "./cms-row-version";
 import {
   listCrmSegments,
   materializeCrmSegment,
@@ -71,6 +88,7 @@ import {
 import {
   canPrepareAdminCampaignQueue,
   canQueueAdminCampaign,
+  classifyCampaignDeliveryStatus,
   normalizeAdminPhone,
 } from "./admin-workflow";
 import {
@@ -81,8 +99,47 @@ import {
   computeLeadPriority,
   resolveWhatsappStatus,
 } from "./command-center";
-import { isMissingShareAttributionColumnError, persistWebsiteInquiry } from "./website-inquiry.js";
+import { campaignRecipientPrimarySql, marketingIdentitySafeSql } from "./phone-identity.ts";
+import {
+  CAMPAIGN_FINISHED_NOT_SENDABLE,
+  CAMPAIGN_REQUEUE_AUDIT_ACTION,
+  CAMPAIGN_RETRY_CONTACT_CHANGED,
+  CAMPAIGN_RETRY_STATUSES,
+  campaignContactIdentityDigestSql,
+  campaignDispatchableQueuedSql,
+  campaignHasDeliveryHistorySql,
+  campaignRetryBusySql,
+  campaignRetryConsentSql,
+  campaignRetryContactUnchangedSql,
+  campaignRetryEligibleSql,
+  campaignRetryStatusSql,
+  retryableFailedRecipientSql,
+} from "./campaign-retry.ts";
+import { providerChannelId } from "../whatsapp-enquiries/wa-config.server";
+import { estateRegistry } from "@/content/estate-registry";
+import { estateManagerContact, managerRotationForEstate } from "@/content/estate-manager-rotation";
+import {
+  isMissingShareAttributionColumnError,
+  isValidWebsiteListingNo,
+  persistWebsiteInquiry,
+} from "./website-inquiry.js";
+import {
+  persistListingAlert,
+  LISTING_ALERT_CONSENT_TEXT,
+  LISTING_ALERT_CONSENT_VERSION,
+} from "./listing-alerts.js";
+import {
+  persistValuationLead,
+  VALUATION_CONSENT_TEXT,
+  VALUATION_CONSENT_VERSION,
+} from "./valuation-leads.js";
 import { woztellEnabled } from "../woztell/woztell.server";
+import { UNKNOWN_RESOLUTION_MIN_AGE_MINUTES } from "../woztell/outbound-resolution.server";
+import { readOptOutNearMiss } from "./whatsapp-opt-out-near-miss.server";
+import { optOutVersionSql } from "./whatsapp-opt-out.server";
+import { wakeAfterCommit } from "../control-plane/job-wake.server";
+import { STAFF_ROLES } from "../control-plane/role-permissions";
+import { canVerifyTransactions } from "./transaction-verify-policy";
 
 /**
  * Row-ownership scope for the acting staff member.
@@ -195,7 +252,7 @@ export async function fetchStaffAccessSummary(
   return summary;
 }
 
-const STAFF_ROLE_NAMES: readonly StaffAccessRole[] = ["admin", "manager", "agent"];
+const STAFF_ROLE_NAMES: readonly StaffAccessRole[] = STAFF_ROLES;
 
 /**
  * True when a driver error is the division-by-zero that updateStaffRoles and
@@ -713,6 +770,7 @@ function mapAdminAgentProfile(row: Record<string, unknown>): AdminAgentProfileRo
     licence_no: stringOrNull(row.licence_no),
     avatar_url: stringOrNull(row.avatar_url),
     branch: stringOrNull(row.branch),
+    branch_id: stringOrNull(row.branch_id),
     bio: stringOrNull(row.bio),
     specialties: Array.isArray(row.specialties) ? row.specialties.map(String) : [],
     served_estate_slugs: Array.isArray(row.served_estate_slugs)
@@ -761,10 +819,19 @@ type AudienceSummary = {
   optedOut: number;
   missingPhone: number;
   notOptedIn: number;
+  uniqueExcluded: number;
+  identityUnsafe: number;
+  duplicatePhone: number;
 };
 
+// Extended to carry the same filter vocabulary as fetchSegmentContacts
+// (segments.server.ts) -- budget range, recency, opt-in requirement, multiple
+// estates, district -- so a segment's filters translate onto an audience
+// without silently dropping the ones an audience previously had no field for.
+// See createAdminAudienceFromSegment.
 const RECIPIENT_ELIGIBILITY_SQL = `
-SELECT DISTINCT ON (c.id) c.id, c.normalized_phone, c.opt_in_whatsapp, c.opted_out_whatsapp
+SELECT DISTINCT ON (c.id) c.id, c.normalized_phone, c.whatsapp_member_id, c.opt_in_whatsapp,
+  c.opted_out_whatsapp, ${marketingIdentitySafeSql("c")} AS identity_safe
 FROM crm_contacts c
 LEFT JOIN crm_leads l ON l.contact_id = c.id
 LEFT JOIN properties p ON p.id = l.property_id
@@ -772,7 +839,12 @@ LEFT JOIN estates estate ON estate.id = p.estate_id
 WHERE ($1::text IS NULL OR l.intent = $1)
   AND ($2::text IS NULL OR c.source = $2)
   AND ($3::uuid IS NULL OR c.assigned_agent_id = $3::uuid OR l.assigned_agent_id = $3::uuid)
-  AND ($4::text IS NULL OR $4::text = ANY(l.preferred_estates) OR estate.slug = $4::text)
+  AND ($4::text[] IS NULL OR l.preferred_estates && $4::text[] OR estate.slug = ANY($4::text[]))
+  AND ($5::text IS NULL OR p.district_slug = $5 OR estate.district_slug = $5)
+  AND ($6::numeric IS NULL OR l.budget_max IS NULL OR l.budget_max >= $6)
+  AND ($7::numeric IS NULL OR l.budget_min IS NULL OR l.budget_min <= $7)
+  AND ($8::int IS NULL OR l.updated_at >= now() - ($8::text || ' days')::interval)
+  AND ($9::boolean = false OR c.opt_in_whatsapp = true)
 ORDER BY c.id, l.updated_at DESC NULLS LAST, l.created_at DESC NULLS LAST
 `;
 
@@ -790,20 +862,45 @@ function optionalText(value: unknown) {
 }
 
 function normalizeAudienceFilters(filters: AudienceFilters | null | undefined): AudienceFilters {
+  // An empty array must become undefined, not `[]`: `$4::text[] IS NULL` would
+  // be false for `[]`, and `preferred_estates && ARRAY[]` is always false --
+  // silently excluding every contact instead of matching "any estate".
+  const estates = Array.isArray(filters?.estates)
+    ? filters.estates.map((value) => String(value).trim()).filter(Boolean)
+    : [];
   return {
     intent: optionalText(filters?.intent),
     source: optionalText(filters?.source),
-    estate: optionalText(filters?.estate),
+    estates: estates.length ? estates : undefined,
+    district_slug: optionalText(filters?.district_slug),
     assigned_agent_id: optionalText(filters?.assigned_agent_id),
+    budget_min: numberOrNull(filters?.budget_min) ?? undefined,
+    budget_max: numberOrNull(filters?.budget_max) ?? undefined,
+    last_activity_days: numberOrNull(filters?.last_activity_days) ?? undefined,
+    require_whatsapp_opt_in: filters?.require_whatsapp_opt_in === true ? true : undefined,
   };
 }
 
 function audienceFiltersFromRecord(value: Record<string, unknown>): AudienceFilters {
+  // `estate` (singular string) is the pre-migration shape stored by any
+  // audience saved before estates became an array; still parsed so an old row
+  // doesn't silently lose its filter.
+  const legacyEstate = optionalText(value.estate);
+  const estates = Array.isArray(value.estates)
+    ? value.estates
+    : legacyEstate
+      ? [legacyEstate]
+      : undefined;
   return normalizeAudienceFilters({
     intent: optionalText(value.intent),
     source: optionalText(value.source),
-    estate: optionalText(value.estate),
+    estates,
+    district_slug: optionalText(value.district_slug),
     assigned_agent_id: optionalText(value.assigned_agent_id),
+    budget_min: numberOrNull(value.budget_min) ?? undefined,
+    budget_max: numberOrNull(value.budget_max) ?? undefined,
+    last_activity_days: numberOrNull(value.last_activity_days) ?? undefined,
+    require_whatsapp_opt_in: value.require_whatsapp_opt_in === true ? true : undefined,
   });
 }
 
@@ -827,7 +924,12 @@ function audienceFilterParams(filters: AudienceFilters) {
     normalized.intent ?? null,
     normalized.source ?? null,
     normalized.assigned_agent_id ?? null,
-    normalized.estate ?? null,
+    normalized.estates?.length ? normalized.estates : null,
+    normalized.district_slug ?? null,
+    normalized.budget_min ?? null,
+    normalized.budget_max ?? null,
+    normalized.last_activity_days ?? null,
+    normalized.require_whatsapp_opt_in === true,
   ];
 }
 
@@ -835,22 +937,44 @@ function isEligibleAudienceRow(row: Record<string, unknown>) {
   return (
     Boolean(row.normalized_phone) &&
     row.opt_in_whatsapp === true &&
-    row.opted_out_whatsapp === false
+    row.opted_out_whatsapp === false &&
+    row.identity_safe !== false
   );
 }
 
+/**
+ * FX-12 fix round 1 (I-3): within one phone, keep the contact WhatsApp knows (it has
+ * a member id), then the canonical stored spelling, then the lowest id. Without this
+ * a member-less 00852 or 8-digit duplicate could win and the real customer would
+ * get nothing.
+ */
+function audienceKeepOrder(row: Record<string, unknown>) {
+  const member = typeof row.whatsapp_member_id === "string" && row.whatsapp_member_id !== "";
+  const stored = typeof row.normalized_phone === "string" ? row.normalized_phone : null;
+  const canonical = stored !== null && normalizeAdminPhone(stored) === stored;
+  return [member ? 0 : 1, canonical ? 0 : 1, String(row.id ?? "")] as const;
+}
+
+function compareAudienceKeepOrder(a: Record<string, unknown>, b: Record<string, unknown>) {
+  const left = audienceKeepOrder(a);
+  const right = audienceKeepOrder(b);
+  if (left[0] !== right[0]) return left[0] - right[0];
+  if (left[1] !== right[1]) return left[1] - right[1];
+  return left[2] < right[2] ? -1 : left[2] > right[2] ? 1 : 0;
+}
+
+function uniqueEligibleAudienceRows(rows: Record<string, unknown>[]) {
+  const seenPhones = new Set<string>();
+  return [...rows].sort(compareAudienceKeepOrder).filter((row) => {
+    if (!isEligibleAudienceRow(row)) return false;
+    const phone = normalizeAdminPhone(row.normalized_phone);
+    if (!phone || seenPhones.has(phone)) return false;
+    seenPhones.add(phone);
+    return true;
+  });
+}
 function summarizeAudienceRows(rows: Record<string, unknown>[]): AudienceSummary {
-  return rows.reduce<AudienceSummary>(
-    (summary, row) => {
-      summary.total += 1;
-      if (isEligibleAudienceRow(row)) summary.eligible += 1;
-      if (!row.normalized_phone) summary.missingPhone += 1;
-      if (row.opted_out_whatsapp === true) summary.optedOut += 1;
-      if (row.opt_in_whatsapp !== true) summary.notOptedIn += 1;
-      return summary;
-    },
-    { total: 0, eligible: 0, optedOut: 0, missingPhone: 0, notOptedIn: 0 },
-  );
+  return reviewAudienceRows(rows, normalizeAdminPhone);
 }
 
 async function fetchAudienceRecipientRows(filters: AudienceFilters) {
@@ -858,33 +982,171 @@ async function fetchAudienceRecipientRows(filters: AudienceFilters) {
 }
 
 async function resolveAudienceFilters(input: { audience_id?: string; filters?: AudienceFilters }) {
-  if (input.filters) return normalizeAudienceFilters(input.filters);
-  if (!input.audience_id) return {};
-  const rows = await queryRows("SELECT filters FROM whatsapp_audiences WHERE id = $1 LIMIT 1", [
-    input.audience_id,
-  ]);
-  return parseAudienceFilters(rows[0]?.filters);
+  const selected = await resolveAudienceSelection(input, async (audienceId) => {
+    const rows = await queryRows(
+      "SELECT filters FROM whatsapp_audiences WHERE id = $1::uuid LIMIT 1",
+      [audienceId],
+    );
+    return rows[0]?.filters ?? null;
+  });
+  return parseAudienceFilters(selected);
 }
 
-export async function getAdminOverview() {
-  const [properties, leads, contacts, conversations, campaigns] = await Promise.all([
-    queryRows("SELECT count(*)::int AS total FROM properties"),
-    queryRows(
-      "SELECT count(*)::int AS total FROM crm_leads WHERE stage NOT IN ('closed_won', 'closed_lost')",
-    ),
-    queryRows("SELECT count(*)::int AS total FROM crm_contacts"),
-    queryRows("SELECT count(*)::int AS total FROM whatsapp_conversations WHERE status = 'open'"),
-    queryRows(
-      "SELECT count(*)::int AS total FROM whatsapp_campaigns WHERE status IN ('draft', 'review', 'queued', 'sending')",
-    ),
+async function assertAudienceFilterChoices(filters: AudienceFilters) {
+  const estates = filters.estates ?? [];
+  if (estates.length) {
+    const rows = await queryRows<{ slug: string }>(
+      "SELECT slug FROM estates WHERE slug = ANY($1::text[])",
+      [estates],
+    );
+    if (new Set(rows.map((row) => row.slug)).size !== new Set(estates).size)
+      throw new Error("INVALID_ESTATE_SELECTION");
+  }
+  if (filters.district_slug) {
+    const rows = await queryRows("SELECT 1 FROM districts WHERE slug=$1 LIMIT 1", [
+      filters.district_slug,
+    ]);
+    if (!rows.length) throw new Error("INVALID_DISTRICT_SELECTION");
+  }
+  if (filters.assigned_agent_id) {
+    const rows = await queryRows(
+      "SELECT 1 FROM staff_users WHERE id=$1::uuid AND active=true LIMIT 1",
+      [filters.assigned_agent_id],
+    );
+    if (!rows.length) throw new Error("INVALID_AGENT_SELECTION");
+  }
+}
+
+export async function getAdminOverview(actor: StaffAccess) {
+  if (!actor) throw new Response("Forbidden", { status: 403 });
+  const { readAdminPage } = await import("./admin-pagination.server");
+  const [inventory, leads, contacts, conversations, campaigns] = await Promise.all([
+    getPublicInventoryCounts(),
+    readAdminPage({ resource: "leads", stage: "open", limit: 1 }, actor),
+    readAdminPage({ resource: "contacts", limit: 1 }, actor),
+    readAdminPage({ resource: "conversations", status: "open", limit: 1 }, actor),
+    actor.roles.some((role) => role === "admin" || role === "manager")
+      ? queryRows(
+          "SELECT count(*)::int AS total FROM whatsapp_campaigns WHERE status IN ('draft', 'review', 'queued', 'sending')",
+        )
+      : Promise.resolve(null),
   ]);
   return {
-    properties: Number(properties[0]?.total ?? 0),
-    openLeads: Number(leads[0]?.total ?? 0),
-    contacts: Number(contacts[0]?.total ?? 0),
-    openConversations: Number(conversations[0]?.total ?? 0),
-    activeCampaigns: Number(campaigns[0]?.total ?? 0),
+    publicProperties: inventory.publicProperties,
+    publicOffers: inventory.publicOffers,
+    inventoryCheckedAt: inventory.checkedAt,
+    openLeads: leads.total,
+    contacts: contacts.total,
+    openConversations: conversations.total,
+    activeCampaigns: campaigns ? Number(campaigns[0]?.total ?? 0) : null,
+    scope: agentScope(actor) ? ("own" as const) : ("all" as const),
+    checkedAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Waiting work for the nav badges, in one read-only statement. $1 is the caller's staff id and
+ * $2 is agentScope(actor): conversations follow the inbox rule (an agent's own, and only what
+ * wa_can_read_conversation allows), leads follow the leads list rule (an agent's own).
+ * - unanswered: an open conversation whose latest message is inbound;
+ * - unassigned: an open lead with no assignee (always 0 for an agent);
+ * - stale new: a `new` lead with no activity of any kind for 2 hours;
+ * - leads needing attention: distinct open leads that are unassigned OR stale new, so the
+ *   客戶查詢 badge never counts one lead twice.
+ */
+export async function getAdminAttentionCounts(actor: StaffAccess) {
+  if (!actor) throw new Response("Forbidden", { status: 403 });
+  const rows = await queryRows(
+    `SELECT
+       (SELECT count(*)::int
+          FROM whatsapp_conversations w
+          JOIN LATERAL (
+            SELECT m.direction FROM whatsapp_messages m
+            WHERE m.conversation_id = w.id
+            ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+          ) latest ON latest.direction = 'inbound'
+         WHERE w.status = 'open'
+           AND ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
+           AND wa_can_read_conversation($1::uuid, w.id)) AS unanswered_conversations,
+       count(*) FILTER (WHERE open_leads.unassigned)::int AS unassigned_leads,
+       count(*) FILTER (WHERE open_leads.stale_new)::int AS stale_new_leads,
+       count(*) FILTER (WHERE open_leads.unassigned OR open_leads.stale_new)::int AS leads_needing_attention,
+       CASE WHEN $3::boolean THEN (SELECT count(*)::int FROM crm_contact_identity_reviews
+         WHERE status = 'open') ELSE 0 END AS identity_reviews_open
+     FROM (
+       SELECT l.assigned_agent_id IS NULL AS unassigned,
+         l.stage = 'new' AND COALESCE(
+           (SELECT max(a.created_at) FROM crm_activities a WHERE a.lead_id = l.id),
+           l.created_at
+         ) <= now() - interval '2 hours' AS stale_new
+       FROM crm_leads l
+       WHERE l.stage NOT IN ('closed_won', 'closed_lost')
+         AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
+     ) open_leads`,
+    [
+      actor.staffId,
+      agentScope(actor),
+      actor.roles.some((role) => role === "admin" || role === "manager"),
+    ],
+  );
+  const row = rows[0] ?? {};
+  return {
+    unansweredConversations: numberOrNull(row.unanswered_conversations) ?? 0,
+    unassignedLeads: numberOrNull(row.unassigned_leads) ?? 0,
+    staleNewLeads: numberOrNull(row.stale_new_leads) ?? 0,
+    leadsNeedingAttention: numberOrNull(row.leads_needing_attention) ?? 0,
+    // FX-12: the 可能重複客戶 count. Admin and manager only; always 0 for anyone else.
+    identityReviewsOpen: numberOrNull(row.identity_reviews_open) ?? 0,
+  };
+}
+
+/**
+ * 今日待辦: the unanswered conversations and stale new leads of getAdminAttentionCounts, in the
+ * same scope, longest wait first, at most 10. One read-only statement.
+ */
+export async function getAdminTodayTasks(actor: StaffAccess) {
+  if (!actor) throw new Response("Forbidden", { status: 403 });
+  const rows = await queryRows(
+    `SELECT kind, id, name, phone, waiting_since FROM (
+       SELECT 'conversation' AS kind, w.id, c.name, c.phone, latest.created_at AS waiting_since
+       FROM whatsapp_conversations w
+       JOIN LATERAL (
+         SELECT m.direction, m.created_at FROM whatsapp_messages m
+         WHERE m.conversation_id = w.id
+         ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+       ) latest ON latest.direction = 'inbound'
+       LEFT JOIN crm_contacts c ON c.id = w.contact_id
+       WHERE w.status = 'open'
+         AND ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
+         AND wa_can_read_conversation($1::uuid, w.id)
+       UNION ALL
+       SELECT 'lead' AS kind, l.id, c.name, c.phone,
+         COALESCE(la.last_activity_at, l.created_at) AS waiting_since
+       FROM crm_leads l
+       LEFT JOIN crm_contacts c ON c.id = l.contact_id
+       LEFT JOIN LATERAL (
+         SELECT max(a.created_at) AS last_activity_at FROM crm_activities a WHERE a.lead_id = l.id
+       ) la ON true
+       WHERE l.stage = 'new'
+         AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
+         AND COALESCE(la.last_activity_at, l.created_at) <= now() - interval '2 hours'
+     ) t
+     ORDER BY waiting_since ASC, kind ASC, id ASC
+     LIMIT 10`,
+    [actor.staffId, agentScope(actor)],
+  );
+  return rows.map((row) => {
+    const kind = row.kind === "lead" ? ("lead" as const) : ("conversation" as const);
+    return {
+      kind,
+      id: String(row.id),
+      title:
+        stringOrNull(row.name)?.trim() ||
+        stringOrNull(row.phone)?.trim() ||
+        (kind === "lead" ? "未命名客戶" : "WhatsApp 客戶"),
+      waitingSince: dateOrNull(row.waiting_since) ?? "",
+    };
+  });
 }
 
 export async function listAdminListings(input: AdminListingInput = {}, actor?: StaffAccess) {
@@ -976,11 +1238,11 @@ export async function getAdminProperty(
   id: string,
   actor?: StaffAccess,
 ): Promise<AdminPropertyRecord | null> {
-  // listAdminListings, saveAdminProperty and updateAdminPropertyStatus all
-  // restrict agents to p.agent_id = actor.staffId, and saveAdminProperty throws
-  // 403 for an out-of-scope edit. This single-row read took no actor at all, so
-  // an agent could SELECT * any listing -- including drafts and internal columns
-  // the scoped list view withholds -- by supplying its UUID.
+  // listAdminListings and updateAdminPropertyStatus restrict agents to
+  // p.agent_id = actor.staffId, and saveAdminProperty is create-only (edits go
+  // through saveAdminPropertyManagement). This single-row read took no actor at
+  // all, so an agent could SELECT * any listing -- including drafts and internal
+  // columns the scoped list view withholds -- by supplying its UUID.
   const scope = actor ? agentScope(actor) : null;
   const rows = await queryRows<AdminPropertyRecord>(
     `SELECT * FROM properties WHERE id = $1${scope !== null ? " AND agent_id = $2" : ""} LIMIT 1`,
@@ -1000,7 +1262,49 @@ export async function listAdminEstateOptions() {
   }));
 }
 
+export async function listAdminDistrictOptions() {
+  const rows = await queryRows("SELECT id, slug, name_zh FROM districts ORDER BY name_zh ASC");
+  return rows.map((row) => ({
+    id: stringOrEmpty(row.id),
+    slug: stringOrEmpty(row.slug),
+    name_zh: stringOrEmpty(row.name_zh),
+  }));
+}
+
 export async function saveAdminProperty(input: AdminPropertyInput, actor: StaffAccess) {
+  // Create-only. Edits go through the versioned workspace
+  // (saveAdminPropertyManagement); this path has no version check.
+  if (input.id) throw new Response("PROPERTY_EDIT_USE_WORKSPACE", { status: 400 });
+
+  const validRequiredText = (value: unknown, max: number) =>
+    typeof value === "string" && value.trim().length > 0 && value.trim().length <= max;
+  const validOptionalAmount = (value: number | null) =>
+    value === null || (Number.isFinite(value) && value >= 0);
+  const validOptionalCount = (value: number | null, max = Number.MAX_SAFE_INTEGER) =>
+    value === null || (Number.isSafeInteger(value) && value >= 0 && value <= max);
+
+  // The browser form is not the only way to call this server function. Keep
+  // malformed public listings out of the database even with a forged payload.
+  if (
+    !validRequiredText(input.listing_no, 40) ||
+    !validRequiredText(input.title_zh, 200) ||
+    !validRequiredText(input.district_slug, 60) ||
+    (input.deal_type !== "sale" && input.deal_type !== "rent") ||
+    !["draft", "active", "sold", "rented", "offline"].includes(input.status) ||
+    !validOptionalAmount(input.price) ||
+    !validOptionalAmount(input.rent) ||
+    !validOptionalCount(input.saleable_area) ||
+    !validOptionalCount(input.bedrooms, 20) ||
+    !validOptionalCount(input.bathrooms, 20) ||
+    typeof input.featured !== "boolean" ||
+    !Array.isArray(input.images) ||
+    !input.images.every((image) => typeof image === "string") ||
+    !Array.isArray(input.features) ||
+    !input.features.every((feature) => typeof feature === "string")
+  ) {
+    throw new Response("Invalid property", { status: 400 });
+  }
+
   const scope = agentScope(actor);
   // Scoped agents may only ever own their own rows: ignore any caller-supplied
   // agent_id on insert and force themselves as the owner.
@@ -1030,57 +1334,31 @@ export async function saveAdminProperty(input: AdminPropertyInput, actor: StaffA
     input.features ?? [],
   ];
 
-  const rows = input.id
-    ? await queryRows(
-        `
-        UPDATE properties SET
-          listing_no = $1,
-          title_zh = $2,
-          deal_type = $3::deal_type,
-          estate_id = $4,
-          district_slug = $5,
-          address = $6,
-          price = $7,
-          rent = $8,
-          saleable_area = $9,
-          bedrooms = $10,
-          bathrooms = $11,
-          floor = $12,
-          description = $13,
-          status = $14::property_status,
-          featured = $15,
-          images = $16::text[],
-          seo_title = $17,
-          seo_description = $18,
-          video_url = $19,
-          agent_id = $20,
-          title_en = $21,
-          features = $22::text[],
-          updated_at = now()
-        WHERE id = $23${scope !== null ? " AND agent_id = $24" : ""}
-        RETURNING id
-        `,
-        scope !== null ? [...params, input.id, scope] : [...params, input.id],
-      )
-    : await queryRows(
-        `
-        INSERT INTO properties (
-          listing_no, title_zh, deal_type, estate_id, district_slug, address, price, rent,
-          saleable_area, bedrooms, bathrooms, floor, description, status, featured, images,
-          seo_title, seo_description, video_url, agent_id, title_en, features
+  // The audit row is part of the same statement: a failed audit insert rolls the
+  // listing back with it (FX-18a C-16).
+  const rows = await queryRows(
+    `
+        WITH ins AS (
+          INSERT INTO properties (
+            listing_no, title_zh, deal_type, estate_id, district_slug, address, price, rent,
+            saleable_area, bedrooms, bathrooms, floor, description, status, featured, images,
+            seo_title, seo_description, video_url, agent_id, title_en, features
+          )
+          VALUES ($1, $2, $3::deal_type, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::property_status, $15, $16::text[], $17, $18, $19, $20, $21, $22::text[])
+          RETURNING id, listing_no, status
+        ), audit AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $23::uuid, 'property.create', 'property', i.id,
+            jsonb_build_object('after', jsonb_build_object('listing_no', i.listing_no, 'status', i.status))
+          FROM ins i
+          RETURNING id
         )
-        VALUES ($1, $2, $3::deal_type, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::property_status, $15, $16::text[], $17, $18, $19, $20, $21, $22::text[])
-        RETURNING id
+        SELECT id FROM ins
         `,
-        params,
-      );
+    [...params, actor.staffId],
+  );
 
-  if (input.id && !rows[0]) {
-    if (scope !== null) throw new Response("Forbidden", { status: 403 });
-    return { id: "", error: "Not found" };
-  }
   const id = stringOrEmpty(rows[0]?.id);
-  await writeAudit(actor.staffId, input.id ? "property.update" : "property.create", "property", id);
   return { id };
 }
 
@@ -1090,25 +1368,315 @@ export async function updateAdminPropertyStatus(
   actor: StaffAccess,
 ) {
   const scope = agentScope(actor);
+  // old/upd/audit in one statement: no status change commits without its audit row (C-16).
+  const actorParam = scope !== null ? "$4" : "$3";
   const rows = await queryRows(
-    `UPDATE properties SET status = $1::property_status, updated_at = now() WHERE id = $2${
-      scope !== null ? " AND agent_id = $3" : ""
-    } RETURNING id`,
-    scope !== null ? [status, id, scope] : [status, id],
+    `WITH old AS (
+       SELECT p.id, p.status FROM properties p
+       WHERE p.id = $2${scope !== null ? " AND p.agent_id = $3" : ""}
+       FOR UPDATE
+     ), upd AS (
+       UPDATE properties p SET status = $1::property_status, updated_at = now()
+       FROM old o WHERE p.id = o.id
+       RETURNING p.id, p.status
+     ), audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT ${actorParam}::uuid, 'property.status', 'property', u.id,
+         jsonb_build_object(
+           'before', jsonb_build_object('status', o.status),
+           'after', jsonb_build_object('status', u.status))
+       FROM upd u JOIN old o ON o.id = u.id
+       RETURNING id
+     )
+     SELECT id FROM upd`,
+    scope !== null ? [status, id, scope, actor.staffId] : [status, id, actor.staffId],
   );
   if (!rows[0]) {
     if (scope !== null) throw new Response("Forbidden", { status: 403 });
     return { ok: false, error: "Not found" };
   }
-  await writeAudit(actor.staffId, "property.status", "property", id, { status });
   return { ok: true };
 }
 
-export async function deleteAdminProperty(id: string, actor: StaffAccess) {
-  const rows = await queryRows("DELETE FROM properties WHERE id = $1 RETURNING id", [id]);
-  if (!rows[0]) return { ok: false, error: "Not found" };
-  await writeAudit(actor.staffId, "property.delete", "property", id);
-  return { ok: true };
+export async function listAdminTransactions(
+  input: AdminTransactionFiltersInput = {},
+  actor?: StaffAccess,
+): Promise<AdminTransactionRow[]> {
+  const params: unknown[] = [];
+  const where: string[] = [];
+
+  const scope = actor ? agentScope(actor) : null;
+  if (scope !== null) {
+    where.push(`t.agent_id = ${addParam(params, scope)}`);
+  }
+  const financeScope =
+    !actor || actor.roles.includes("admin")
+      ? "TRUE"
+      : actor.roles.includes("manager")
+        ? `EXISTS (SELECT 1 FROM staff_users finance_manager JOIN staff_users finance_owner ON finance_owner.id=t.agent_id WHERE finance_manager.id=${addParam(params, actor.staffId)}::uuid AND finance_manager.branch_id IS NOT NULL AND finance_manager.branch_id=finance_owner.branch_id)`
+        : "FALSE";
+  if (input.attribution_status && input.attribution_status !== "all") {
+    if (financeScope === "FALSE") throw new Response("Forbidden", { status: 403 });
+    where.push(financeScope);
+    where.push(
+      input.attribution_status === "missing"
+        ? "perf.attribution_status IS NULL"
+        : `perf.attribution_status = ${addParam(params, input.attribution_status)}`,
+    );
+  }
+
+  if (input.q?.trim()) {
+    where.push(`e.name_zh ILIKE ${addParam(params, `%${input.q.trim()}%`)}`);
+  }
+  if (input.deal_type && input.deal_type !== "all") {
+    where.push(`t.deal_type = ${addParam(params, input.deal_type)}::deal_type`);
+  }
+  if (input.estate_id && input.estate_id !== "all") {
+    where.push(`t.estate_id = ${addParam(params, input.estate_id)}`);
+  }
+  if (input.verification_state && input.verification_state !== "all") {
+    where.push(
+      `t.verification_state = ${addParam(params, input.verification_state)}::transaction_verification_state`,
+    );
+  }
+
+  const rows = await queryRows(
+    `
+    SELECT
+      t.id, t.estate_id, t.deal_type, t.price, t.saleable_area, t.saleable_psf,
+      t.deal_date::text AS deal_date, t.unit, t.block, t.floor_band, t.source, t.source_url,
+      t.verification_state, t.published, t.agent_id,
+      e.name_zh AS estate_name_zh,
+      s.name_zh AS agent_name_zh,
+      s.name_en AS agent_name_en,
+      perf.attribution_status, ${financeScope} AS finance_visible
+    FROM transactions t
+    LEFT JOIN estates e ON e.id = t.estate_id
+    LEFT JOIN staff_users s ON s.id = t.agent_id
+    LEFT JOIN transaction_performance perf ON perf.transaction_id=t.id AND ${financeScope}
+    ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    ORDER BY t.deal_date DESC NULLS LAST, t.created_at DESC
+    LIMIT 200
+    `,
+    params,
+  );
+  return rows.map((row) => ({
+    id: stringOrEmpty(row.id),
+    estate_id: stringOrNull(row.estate_id),
+    estate_name_zh: stringOrNull(row.estate_name_zh),
+    deal_type: stringOrEmpty(row.deal_type),
+    price: numberOrNull(row.price),
+    saleable_area: numberOrNull(row.saleable_area),
+    saleable_psf: numberOrNull(row.saleable_psf),
+    deal_date: stringOrNull(row.deal_date),
+    unit: stringOrNull(row.unit),
+    block: stringOrNull(row.block),
+    floor_band: stringOrNull(row.floor_band),
+    source: stringOrNull(row.source),
+    source_url: stringOrNull(row.source_url),
+    verification_state: stringOrEmpty(row.verification_state),
+    published: booleanOrFalse(row.published),
+    agent_id: stringOrNull(row.agent_id),
+    agent_name: stringOrNull(row.agent_name_zh) ?? stringOrNull(row.agent_name_en),
+    attribution_status: stringOrNull(row.attribution_status),
+    finance_visible: row.finance_visible === true,
+  }));
+}
+
+export async function getAdminTransaction(
+  id: string,
+  actor?: StaffAccess,
+): Promise<AdminTransactionRow | null> {
+  const scope = actor ? agentScope(actor) : null;
+  const rows = await queryRows(
+    `
+    SELECT
+      t.id, t.estate_id, t.deal_type, t.price, t.saleable_area, t.saleable_psf,
+      t.deal_date::text AS deal_date, t.unit, t.block, t.floor_band, t.source, t.source_url,
+      t.verification_state, t.published, t.agent_id,
+      e.name_zh AS estate_name_zh,
+      s.name_zh AS agent_name_zh,
+      s.name_en AS agent_name_en
+    FROM transactions t
+    LEFT JOIN estates e ON e.id = t.estate_id
+    LEFT JOIN staff_users s ON s.id = t.agent_id
+    WHERE t.id = $1${scope !== null ? " AND t.agent_id = $2" : ""}
+    LIMIT 1
+    `,
+    scope !== null ? [id, scope] : [id],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    id: stringOrEmpty(row.id),
+    estate_id: stringOrNull(row.estate_id),
+    estate_name_zh: stringOrNull(row.estate_name_zh),
+    deal_type: stringOrEmpty(row.deal_type),
+    price: numberOrNull(row.price),
+    saleable_area: numberOrNull(row.saleable_area),
+    saleable_psf: numberOrNull(row.saleable_psf),
+    deal_date: stringOrNull(row.deal_date),
+    unit: stringOrNull(row.unit),
+    block: stringOrNull(row.block),
+    floor_band: stringOrNull(row.floor_band),
+    source: stringOrNull(row.source),
+    source_url: stringOrNull(row.source_url),
+    verification_state: stringOrEmpty(row.verification_state),
+    published: booleanOrFalse(row.published),
+    agent_id: stringOrNull(row.agent_id),
+    agent_name: stringOrNull(row.agent_name_zh) ?? stringOrNull(row.agent_name_en),
+    attribution_status: null,
+    finance_visible: false,
+  };
+}
+
+export async function saveAdminTransaction(input: AdminTransactionInput, actor: StaffAccess) {
+  // Server functions can be called without the browser form. Reject forged
+  // values before computing psf or writing a published transaction.
+  if (
+    !Number.isFinite(input.price) ||
+    input.price <= 0 ||
+    !Number.isSafeInteger(input.saleable_area) ||
+    input.saleable_area <= 0 ||
+    typeof input.verified !== "boolean" ||
+    (input.published !== undefined && typeof input.published !== "boolean") ||
+    (input.published === true && !input.verified)
+  ) {
+    throw new Response("Invalid transaction", { status: 400 });
+  }
+  // B-04: checked before any SQL, so an agent's verified/published never reaches the database.
+  const canVerify = canVerifyTransactions(actor.roles);
+  if (!canVerify && (input.verified === true || input.published === true)) {
+    throw new Response("TRANSACTION_VERIFY_FORBIDDEN", { status: 403 });
+  }
+  const scope = agentScope(actor);
+  const saleablePsf =
+    input.saleable_area > 0 ? Math.round(input.price / input.saleable_area) : null;
+  const verificationState = input.verified ? "verified" : "unverified";
+  const published = input.published ?? input.verified;
+
+  // Shared by both branches -- but agent_id is deliberately NOT one of them.
+  // Unlike saveAdminProperty, AdminTransactionInput has no agent_id field at
+  // all (no form control to assign a transaction to someone else): on
+  // INSERT it's set once to whoever is creating it; on UPDATE it must stay
+  // untouched, or an admin/manager editing another agent's transaction
+  // would silently reassign authorship to themselves.
+  const params = [
+    input.estate_id,
+    input.deal_type,
+    input.price,
+    input.saleable_area,
+    saleablePsf,
+    input.deal_date,
+    input.unit,
+    input.block,
+    input.floor_band,
+    input.source,
+    input.source_url,
+    verificationState,
+    published,
+  ];
+
+  const rows = input.id
+    ? await queryRows(
+        `
+        WITH old AS (
+          SELECT t.id, t.verification_state, t.published, t.price, t.deal_date, t.deal_type
+          FROM transactions t
+          -- A scoped agent locks only its own row, never a colleague's.
+          WHERE t.id = $14${scope !== null ? " AND t.agent_id = $15" : ""}
+          FOR UPDATE
+        ), upd AS (
+        UPDATE transactions SET
+          estate_id = $1,
+          deal_type = $2::deal_type,
+          price = $3,
+          saleable_area = $4,
+          saleable_psf = $5,
+          deal_date = $6,
+          unit = $7,
+          block = $8,
+          floor_band = $9,
+          source = $10,
+          source_url = $11,
+          verification_state = $12::transaction_verification_state,
+          published = $13,
+          verified_at = CASE WHEN $12::transaction_verification_state = 'verified' THEN COALESCE(verified_at, now()) ELSE NULL END
+        FROM old o
+        WHERE transactions.id = o.id${scope !== null ? " AND transactions.agent_id = $15" : ""}
+          ${
+            // B-04 row-state guard: a non-manager UPDATE can never match a verified or
+            // published row, so a race or a bypass of the TS check still cannot write it.
+            canVerify
+              ? ""
+              : "AND transactions.verification_state <> 'verified' AND transactions.published = false"
+          }
+          AND NOT EXISTS (
+            SELECT 1 FROM transaction_performance performance
+            WHERE performance.transaction_id = transactions.id
+              AND performance.attribution_status IN ('verified_attributed', 'verified_unattributed')
+              AND (
+                transactions.deal_type IS DISTINCT FROM $2::deal_type OR
+                transactions.price IS DISTINCT FROM $3::numeric OR
+                transactions.deal_date IS DISTINCT FROM $6::date OR
+                $12::transaction_verification_state <> 'verified'
+              )
+          )
+        RETURNING transactions.id, transactions.verification_state, transactions.published,
+          transactions.price, transactions.deal_date, transactions.deal_type
+        ), audit AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT ${scope !== null ? "$16" : "$15"}::uuid, 'transaction.update', 'transaction', u.id,
+            jsonb_build_object(
+              'before', jsonb_build_object(
+                'verification_state', o.verification_state, 'published', o.published,
+                'price', o.price, 'deal_date', o.deal_date, 'deal_type', o.deal_type),
+              'after', jsonb_build_object(
+                'verification_state', u.verification_state, 'published', u.published,
+                'price', u.price, 'deal_date', u.deal_date, 'deal_type', u.deal_type))
+          FROM upd u JOIN old o ON o.id = u.id
+          RETURNING id
+        )
+        SELECT id FROM upd
+        `,
+        scope !== null
+          ? [...params, input.id, scope, actor.staffId]
+          : [...params, input.id, actor.staffId],
+      )
+    : await queryRows(
+        `
+        WITH ins AS (
+          INSERT INTO transactions (
+            estate_id, deal_type, price, saleable_area, saleable_psf, deal_date,
+            unit, block, floor_band, source, source_url, verification_state,
+            published, verified_at, agent_id
+          )
+          VALUES ($1, $2::deal_type, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::transaction_verification_state, $13, CASE WHEN $12::transaction_verification_state = 'verified' THEN now() ELSE NULL END, $14)
+          RETURNING id, verification_state, published, price, deal_date, deal_type
+        ), audit AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $14::uuid, 'transaction.create', 'transaction', i.id,
+            jsonb_build_object('after', jsonb_build_object(
+              'verification_state', i.verification_state, 'published', i.published,
+              'price', i.price, 'deal_date', i.deal_date, 'deal_type', i.deal_type))
+          FROM ins i
+          RETURNING id
+        )
+        SELECT id FROM ins
+        `,
+        [...params, actor.staffId],
+      );
+
+  if (input.id && !rows[0]) {
+    if (scope !== null) throw new Response("Forbidden", { status: 403 });
+    const existing = await queryRows("SELECT id FROM transactions WHERE id = $1", [input.id]);
+    if (existing[0]) {
+      throw new Response("Verified attribution requires a reasoned correction", { status: 409 });
+    }
+    return { id: "", error: "Not found" };
+  }
+  const id = stringOrEmpty(rows[0]?.id);
+  return { id };
 }
 
 export async function fetchAdminAgents() {
@@ -1117,6 +1685,7 @@ export async function fetchAdminAgents() {
       s.id,
       COALESCE(s.name_zh, s.name_en) AS name,
       s.email,
+      s.branch,
       s.active,
       COALESCE(array_to_json(array_agg(r.role) FILTER (WHERE r.role IS NOT NULL)), '[]'::json) AS roles
     FROM staff_users s
@@ -1128,6 +1697,7 @@ export async function fetchAdminAgents() {
     id: stringOrEmpty(row.id),
     name: stringOrNull(row.name),
     email: stringOrNull(row.email),
+    branch: stringOrNull(row.branch),
     active: row.active === true,
     roles: Array.isArray(row.roles) ? row.roles.map(String) : [],
   }));
@@ -1135,61 +1705,6 @@ export async function fetchAdminAgents() {
 
 // One batch lookup per rendered listing screen; more rows than this are paged out
 // anyway, and the cap keeps a hostile client from forcing a giant `= ANY(...)`.
-const ADMIN_PUBLIC_ALIAS_LOOKUP_LIMIT = 200;
-
-/**
- * Canonical public listing numbers (`property_public_members`) for admin
- * share/preview links, keyed by `listing_no`.
- *
- * The public page 301s a listing URL to its public number only when that number
- * identifies a single active offering, so links generated in the admin panel should
- * point at that number directly: a link a salesman prints or pastes should not take
- * a redirect hop, and the copied URL should match the page's canonical URL.
- *
- * Anything ambiguous, unaliased, or unavailable (the alias tables are created
- * outside this repo's migrations) simply stays out of the map; callers fall back to
- * the listing's own number, which is exactly what the page would redirect anyway.
- */
-export async function fetchAdminPublicListingAliases(input: {
-  listingNos: string[];
-}): Promise<AdminPublicListingAliases> {
-  const listingNos = Array.from(
-    new Set(
-      (Array.isArray(input.listingNos) ? input.listingNos : [])
-        .map((value) => value.trim())
-        .filter(Boolean),
-    ),
-  ).slice(0, ADMIN_PUBLIC_ALIAS_LOOKUP_LIMIT);
-  if (listingNos.length === 0) return {};
-
-  try {
-    const rows = await queryRows(
-      `
-      WITH ${activePublicGroupCountsCte}
-      SELECT p.listing_no, member.public_listing_no
-      FROM properties p
-      JOIN property_public_members member ON member.property_id = p.id
-      JOIN active_public_group_counts counts
-        ON counts.public_listing_no = member.public_listing_no
-      WHERE p.status = 'active'
-        AND counts.active_members = 1
-        AND p.listing_no = ANY($1::text[])
-      `,
-      [listingNos],
-    );
-    const aliases: AdminPublicListingAliases = {};
-    for (const row of rows) {
-      const listingNo = stringOrEmpty(row.listing_no);
-      const publicListingNo = stringOrEmpty(row.public_listing_no);
-      if (listingNo && publicListingNo) aliases[listingNo] = publicListingNo;
-    }
-    return aliases;
-  } catch (error) {
-    if (!isMissingPublicListingIdentityError(error)) throw error;
-    return {};
-  }
-}
-
 /**
  * The staff profiles an admin share link may be branded with.
  *
@@ -1268,7 +1783,7 @@ export async function fetchAgentShareLinkContext(
   }
 
   return {
-    roles: actor.roles,
+    roles: actor.roles.filter((role) => role !== "viewer"),
     me: meRows[0] ? mapAgentShareProfile(meRows[0]) : null,
     selectableAgents,
   };
@@ -1288,6 +1803,7 @@ export async function fetchAdminAgentProfiles(): Promise<AdminAgentProfileRow[]>
       s.licence_no,
       s.avatar_url,
       s.branch,
+      s.branch_id,
       s.bio,
       s.specialties,
       s.served_estate_slugs,
@@ -1318,6 +1834,7 @@ export async function fetchAdminAgentProfile(id: string): Promise<AdminAgentProf
       s.licence_no,
       s.avatar_url,
       s.branch,
+      s.branch_id,
       s.bio,
       s.specialties,
       s.served_estate_slugs,
@@ -1334,6 +1851,27 @@ export async function fetchAdminAgentProfile(id: string): Promise<AdminAgentProf
     [id],
   );
   return rows[0] ? mapAdminAgentProfile(rows[0]) : null;
+}
+
+/**
+ * Options for the agent-profile form's 分行 dropdown (AgentProfileForm.tsx).
+ * Degrades to [] rather than erroring if `branches` hasn't been migrated yet
+ * (see 20260830160000_branches_entity.sql) -- the dropdown just offers only
+ * "未連結" and the free-text `branch` field still works, exactly as before
+ * this table existed.
+ */
+export async function fetchAdminBranches(): Promise<AdminBranchOption[]> {
+  try {
+    const rows = await queryRows("SELECT id, slug, name FROM branches ORDER BY name ASC");
+    return rows.map((row) => ({
+      id: stringOrEmpty(row.id),
+      slug: stringOrEmpty(row.slug),
+      name: stringOrEmpty(row.name),
+    }));
+  } catch (error) {
+    if (isMissingBranchesTableError(error)) return [];
+    throw error;
+  }
 }
 
 export async function saveAdminAgentProfile(
@@ -1376,6 +1914,9 @@ export async function saveAdminAgentProfile(
   const servedEstateSlugs = Array.isArray(input.served_estate_slugs)
     ? input.served_estate_slugs
     : [];
+  // Empty string (the form's "未連結" option) means the same as null here --
+  // nullableTrim already treats "" as null for every other optional column.
+  const branchId = nullableTrim(input.branch_id ?? null);
   const identityAndProfileParams = [
     nullableTrim(identity.auth_user_id),
     nullableTrim(identity.email),
@@ -1394,16 +1935,18 @@ export async function saveAdminAgentProfile(
     identity.active,
     specialties,
     servedEstateSlugs,
+    branchId,
   ];
   // Appended after identity.active rather than inserted mid-array so the
   // existing .slice(2, 14) below (name_zh..display_order, excluding the
   // identity-only auth_user_id/email/active fields) keeps working unchanged;
-  // both new fields are profile-level like job_title/bio, so they belong in
-  // publicProfileParams too.
+  // both new fields (and branch_id) are profile-level like job_title/bio, so
+  // they belong in publicProfileParams too.
   const publicProfileParams = [
     ...identityAndProfileParams.slice(2, 14),
     specialties,
     servedEstateSlugs,
+    branchId,
   ];
 
   try {
@@ -1430,8 +1973,9 @@ export async function saveAdminAgentProfile(
             active = $15,
             specialties = $16::text[],
             served_estate_slugs = $17::text[],
+            branch_id = $18,
             updated_at = now()
-          WHERE id = $18
+          WHERE id = $19
           RETURNING id
           `,
             [...identityAndProfileParams, input.id],
@@ -1441,11 +1985,11 @@ export async function saveAdminAgentProfile(
           INSERT INTO staff_users (
             auth_user_id, email, name_zh, name_en, job_title, phone, whatsapp, licence_no,
             avatar_url, branch, bio, public_slug, show_on_website, display_order, active,
-            specialties, served_estate_slugs
+            specialties, served_estate_slugs, branch_id
           )
           VALUES (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-            $16::text[], $17::text[]
+            $16::text[], $17::text[], $18
           )
           RETURNING id
           `,
@@ -1470,8 +2014,9 @@ export async function saveAdminAgentProfile(
               display_order = $12,
               specialties = $13::text[],
               served_estate_slugs = $14::text[],
+              branch_id = $15,
               updated_at = now()
-            WHERE target.id = $15
+            WHERE target.id = $16
               AND NOT EXISTS (
                 SELECT 1
                 FROM staff_roles privileged_role
@@ -1487,9 +2032,9 @@ export async function saveAdminAgentProfile(
             INSERT INTO staff_users (
               name_zh, name_en, job_title, phone, whatsapp, licence_no,
               avatar_url, branch, bio, public_slug, show_on_website, display_order,
-              specialties, served_estate_slugs
+              specialties, served_estate_slugs, branch_id
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[], $14::text[])
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[], $14::text[], $15)
             RETURNING id
             `,
             publicProfileParams,
@@ -1546,9 +2091,21 @@ export async function fetchAdminAiKnowledgeStatus(
 export async function rebuildAdminAiKnowledge(
   actor: StaffAccess,
 ): Promise<AdminAiKnowledgeRebuildResult> {
-  const result = await rebuildAiKnowledgeIndex();
-  await writeAudit(actor.staffId, "ai.knowledge.rebuild", "ai_knowledge", undefined, result);
-  return result;
+  // FX-11a (E-10): the rebuild runs as the ai.knowledge.rebuild background job, the
+  // same job and 5-minute idempotency window as POST /api/admin/ai/rebuild-knowledge.
+  const { enqueueJob } = await import("../control-plane/jobs.server");
+  const activeWindow = Math.floor(Date.now() / (5 * 60 * 1_000));
+  const job = await enqueueJob({
+    jobType: "ai.knowledge.rebuild",
+    payloadVersion: 1,
+    payload: { requestedByStaffId: actor.staffId },
+    idempotencyKey: `ai.knowledge.rebuild:${activeWindow}`,
+    actorStaffId: actor.staffId,
+  });
+  await writeAudit(actor.staffId, "ai.knowledge.rebuild.queued", "ai_knowledge", undefined, {
+    jobId: job.id,
+  });
+  return { jobId: job.id, status: job.status };
 }
 
 export async function fetchAdminCrmSegments(actor: StaffAccess): Promise<AdminCrmSegmentRow[]> {
@@ -1594,6 +2151,73 @@ export async function materializeAdminCrmSegment(input: { segmentId: string }, a
   return result;
 }
 
+/**
+ * Builds a whatsapp_audiences row from a saved segment's filters, so a
+ * segment built in 客戶分群 becomes an actual selectable audience in 推廣活動
+ * instead of being a dead end -- the two features previously shared no data
+ * path at all, despite sitting next to each other in the nav and both talking
+ * about "合資格" customers. Reuses the exact filter vocabulary
+ * fetchSegmentContacts already validates, so nothing about the segment (its
+ * budget range, recency, opt-in requirement) is silently dropped in
+ * translation the way a lossy field-by-field mapping would.
+ *
+ * Idempotent per segment via source_segment_id: re-running this (a
+ * double-click, or re-syncing after the segment's prompt changed) UPDATEs the
+ * one linked audience instead of INSERTing a duplicate every time. Verified
+ * live that the naive insert-only version does exactly that -- two identical
+ * "WhatsApp Segment" audiences from what was meant to be a single click.
+ */
+export async function createAdminAudienceFromSegment(
+  input: { segmentId: string },
+  actor: StaffAccess,
+) {
+  const { getSegmentForAudience } = await import("../ai/segments.server");
+  const segment = await getSegmentForAudience(input.segmentId);
+  if (!segment) throw new Error("Segment not found");
+
+  const filters = normalizeAudienceFilters({
+    intent: segment.filters.intent,
+    source: segment.filters.source,
+    estates: segment.filters.preferred_estates,
+    district_slug: segment.filters.district_slug,
+    assigned_agent_id: segment.filters.assigned_agent_id,
+    budget_min: segment.filters.budget?.min ?? undefined,
+    budget_max: segment.filters.budget?.max ?? undefined,
+    last_activity_days: segment.filters.last_activity_days,
+    require_whatsapp_opt_in: segment.filters.require_whatsapp_opt_in,
+  });
+  const description = `從客戶分群「${segment.name}」建立`;
+
+  const existingRows = await queryRows<{ id: unknown }>(
+    `SELECT id FROM whatsapp_audiences WHERE source_segment_id = $1 LIMIT 1`,
+    [input.segmentId],
+  );
+  const existingId = stringOrNull(existingRows[0]?.id);
+
+  const rows = existingId
+    ? await queryRows(
+        `UPDATE whatsapp_audiences SET name=$1, description=$2, filters=$3::jsonb, updated_at=now()
+         WHERE id=$4 RETURNING id`,
+        [segment.name, description, JSON.stringify(filters), existingId],
+      )
+    : await queryRows(
+        `INSERT INTO whatsapp_audiences (name, description, filters, created_by, source_segment_id)
+         VALUES ($1,$2,$3::jsonb,$4,$5)
+         RETURNING id`,
+        [segment.name, description, JSON.stringify(filters), actor.staffId, input.segmentId],
+      );
+
+  const id = stringOrEmpty(rows[0]?.id);
+  await writeAudit(
+    actor.staffId,
+    existingId ? "audience.update_from_segment" : "audience.create_from_segment",
+    "audience",
+    id,
+    { segmentId: input.segmentId },
+  );
+  return { id };
+}
+
 export async function listAdminCms() {
   const [estates, articles, faqGroups, faqs] = await Promise.all([
     queryRows(
@@ -1612,10 +2236,13 @@ export async function listAdminCms() {
        LIMIT 40`,
     ),
     queryRows(
-      "SELECT scope, count(*)::int AS total FROM faqs GROUP BY scope ORDER BY scope ASC LIMIT 80",
+      `SELECT scope, (count(*) FILTER (WHERE published))::int AS total,
+        (count(*) FILTER (WHERE NOT published))::int AS archived
+       FROM faqs GROUP BY scope ORDER BY scope ASC LIMIT 80`,
     ),
     queryRows(
-      `SELECT id, scope, question, answer, sort_order, created_at
+      `SELECT id, scope, question, answer, sort_order, created_at, published,
+        ${cmsRowVersionSql("faq", "faqs")} AS version
        FROM faqs
        ORDER BY scope ASC, sort_order ASC, created_at ASC
        LIMIT 120`,
@@ -1659,6 +2286,7 @@ export async function listAdminCms() {
     faqGroups: faqGroups.map((row) => ({
       scope: stringOrEmpty(row.scope),
       total: numberOrNull(row.total) ?? 0,
+      archived: numberOrNull(row.archived) ?? 0,
     })),
     faqs: faqs.map((row) => ({
       id: stringOrEmpty(row.id),
@@ -1667,6 +2295,8 @@ export async function listAdminCms() {
       answer: stringOrEmpty(row.answer),
       sort_order: numberOrNull(row.sort_order) ?? 0,
       created_at: dateOrNull(row.created_at),
+      published: row.published === true,
+      version: stringOrEmpty(row.version),
     })),
   };
 }
@@ -1676,9 +2306,10 @@ export async function fetchAdminCmsVideos() {
   try {
     rows = await queryRows(
       `
-    SELECT id, title, video_url, description, sort_order, published, created_at, updated_at
+    SELECT id, title, video_url, description, sort_order, published, created_at, updated_at, category,
+      ${cmsRowVersionSql("video", "cms_videos")} AS version
     FROM cms_videos
-    ORDER BY sort_order ASC, created_at DESC
+    ORDER BY sort_order ASC, created_at DESC, id DESC LIMIT 50
     `,
     );
   } catch (error) {
@@ -1695,46 +2326,110 @@ export async function fetchAdminCmsVideos() {
     published: booleanOrFalse(row.published),
     created_at: dateOrNull(row.created_at),
     updated_at: dateOrNull(row.updated_at),
+    category: stringOrNull(row.category),
+    version: stringOrEmpty(row.version),
   }));
 }
 
 export async function saveAdminCmsVideo(input: AdminCmsVideoInput, actor: StaffAccess) {
+  if (
+    typeof input.title !== "string" ||
+    !input.title.trim() ||
+    !Number.isSafeInteger(input.sort_order) ||
+    typeof input.published !== "boolean"
+  ) {
+    throw new Response("Invalid CMS video", { status: 400 });
+  }
   if (!isYouTubeVideoUrl(input.video_url)) {
     return { id: "", error: "請輸入有效 YouTube 連結" };
   }
+  // An edit without a version (a pre-deploy bundle, a fixture) must not be a
+  // blind overwrite of a colleague's save.
+  if (input.id && !isCmsRowVersion(input.expected_version)) {
+    throw new Response(CMS_ROW_VERSION_REQUIRED, { status: 400 });
+  }
 
-  const params = [
+  const params: unknown[] = [
     input.title,
     input.video_url,
     input.description,
     input.sort_order,
     input.published,
+    input.category,
   ];
 
-  let rows;
+  // Version check, write and audit row are one statement (C-12, C-16): a stale
+  // tab writes nothing, and a failed audit insert rolls the write back. The
+  // version hashes staff fields only, so a YouTube sync run that rewrites the
+  // same title and URL (and updated_at) does not 409 the next staff save.
+  let rows: Array<{
+    id?: string;
+    version?: string;
+    current_version?: string;
+    new_version?: string | null;
+  }>;
   try {
     rows = input.id
       ? await queryRows(
           `
-        UPDATE cms_videos SET
-          title = $1,
-          video_url = $2,
-          description = $3,
-          sort_order = $4,
-          published = $5,
-          updated_at = now()
-        WHERE id = $6
-        RETURNING id
+        WITH old AS (
+          SELECT v.*, ${cmsRowVersionSql("video", "v")} AS version
+          FROM cms_videos v
+          WHERE v.id = $7::uuid
+          FOR UPDATE
+        ), upd AS (
+          UPDATE cms_videos v SET
+            title = $1,
+            video_url = $2,
+            description = $3,
+            sort_order = $4,
+            published = $5,
+            category = $6,
+            updated_at = now()
+          FROM old o
+          WHERE v.id = o.id AND o.version = $8
+            AND (o.title, o.video_url, o.description, o.sort_order, o.published, o.category)
+              IS DISTINCT FROM ($1::text, $2::text, $3::text, $4::integer, $5::boolean, $6::text)
+          RETURNING v.*, ${cmsRowVersionSql("video", "v")} AS version
+        ), diff AS (
+          SELECT b.k, b.v AS before, a.v AS after
+          FROM upd u, old o,
+            LATERAL jsonb_each(${cmsRowFieldsJsonSql("video", "o")}) b(k, v)
+            JOIN LATERAL jsonb_each(${cmsRowFieldsJsonSql("video", "u")}) a(k, v) ON a.k = b.k
+          WHERE a.v IS DISTINCT FROM b.v
+        ), audit AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $9::uuid, 'cms_video.update', 'cms_video', u.id, jsonb_build_object(
+            'changed', (SELECT COALESCE(jsonb_agg(k ORDER BY k), '[]'::jsonb) FROM diff),
+            'before', (SELECT COALESCE(jsonb_object_agg(k, before), '{}'::jsonb) FROM diff),
+            'after', (SELECT COALESCE(jsonb_object_agg(k, after), '{}'::jsonb) FROM diff),
+            'expectedVersion', $8::text,
+            'version', u.version)
+          FROM upd u
+          RETURNING id
+        )
+        SELECT o.id, o.version AS current_version, (SELECT version FROM upd) AS new_version
+        FROM old o
         `,
-          [...params, input.id],
+          [...params, input.id, input.expected_version, actor.staffId],
         )
       : await queryRows(
           `
-        INSERT INTO cms_videos (title, video_url, description, sort_order, published)
-        VALUES ($1, $2, $3, $4, $5)
-        RETURNING id
+        WITH ins AS (
+          INSERT INTO cms_videos AS v (title, video_url, description, sort_order, published, category)
+          VALUES ($1, $2, $3, $4, $5, $6)
+          RETURNING v.*, ${cmsRowVersionSql("video", "v")} AS version
+        ), audit AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $7::uuid, 'cms_video.create', 'cms_video', i.id, jsonb_build_object(
+            'after', ${cmsRowFieldsJsonSql("video", "i")},
+            'version', i.version)
+          FROM ins i
+          RETURNING id
+        )
+        SELECT i.id, i.version FROM ins i
         `,
-          params,
+          [...params, actor.staffId],
         );
   } catch (error) {
     if (isMissingCmsVideosTableError(error)) {
@@ -1743,162 +2438,287 @@ export async function saveAdminCmsVideo(input: AdminCmsVideoInput, actor: StaffA
     throw error;
   }
 
-  if (input.id && !rows[0]) return { id: "", error: "Not found" };
-  const id = stringOrEmpty(rows[0]?.id);
-  await writeAudit(
-    actor.staffId,
-    input.id ? "cms_video.update" : "cms_video.create",
-    "cms_video",
-    id,
-  );
-  return { id };
-}
-
-export async function saveAdminEstate(input: AdminEstateInput, actor: StaffAccess) {
-  const rows = input.id
-    ? await queryRows(
-        `UPDATE estates SET slug=$1, name_zh=$2, name_en=$3, district_slug=$4, developer=$5,
-          year_completed=$6, phases=$7, total_units=$8, area_min=$9, area_max=$10,
-          description=$11, hero_image=$12, facilities=$13::text[], seo_title=$14,
-          seo_description=$15, updated_at=now()
-         WHERE id=$16 RETURNING id`,
-        [
-          input.slug,
-          input.name_zh,
-          input.name_en,
-          input.district_slug,
-          input.developer,
-          input.year_completed,
-          input.phases,
-          input.total_units,
-          input.area_min,
-          input.area_max,
-          input.description,
-          input.hero_image,
-          input.facilities,
-          input.seo_title,
-          input.seo_description,
-          input.id,
-        ],
-      )
-    : await queryRows(
-        `INSERT INTO estates (slug, name_zh, name_en, district_slug, developer, year_completed,
-          phases, total_units, area_min, area_max, description, hero_image, facilities,
-          seo_title, seo_description)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text[],$14,$15)
-         RETURNING id`,
-        [
-          input.slug,
-          input.name_zh,
-          input.name_en,
-          input.district_slug,
-          input.developer,
-          input.year_completed,
-          input.phases,
-          input.total_units,
-          input.area_min,
-          input.area_max,
-          input.description,
-          input.hero_image,
-          input.facilities,
-          input.seo_title,
-          input.seo_description,
-        ],
-      );
-  if (input.id && !rows[0]) return { id: "", error: "Not found" };
-  const id = stringOrEmpty(rows[0]?.id);
-  await writeAudit(actor.staffId, input.id ? "estate.update" : "estate.create", "estate", id);
-  return { id };
-}
-
-export async function saveAdminArticle(input: AdminArticleInput, actor: StaffAccess) {
-  requireNonEmpty(input.slug, "slug");
-  requireNonEmpty(input.title, "title");
-
-  const publishedAt = input.published_at ?? new Date().toISOString();
-  const params = [
-    input.slug,
-    input.title,
-    input.excerpt,
-    input.content,
-    input.cover_image,
-    input.category,
-    input.reading_minutes,
-    input.published,
-    publishedAt,
-    input.seo_title,
-    input.seo_description,
-    actor.staffId,
-  ];
-
-  const rows = input.id
-    ? await queryRows(
-        `UPDATE articles SET slug=$1, title=$2, excerpt=$3, content=$4, cover_image=$5,
-          category=$6, reading_minutes=$7, published=$8, published_at=$9,
-          seo_title=$10, seo_description=$11, author_id=$12, updated_at=now()
-         WHERE id=$13 RETURNING id`,
-        [...params, input.id],
-      )
-    : await queryRows(
-        `INSERT INTO articles (slug, title, excerpt, content, cover_image, category,
-          reading_minutes, published, published_at, seo_title, seo_description, author_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-         RETURNING id`,
-        params,
-      );
-
-  if (input.id && !rows[0]) return { id: "", error: "Not found" };
-  const id = stringOrEmpty(rows[0]?.id);
-  await writeAudit(actor.staffId, input.id ? "article.update" : "article.create", "article", id);
-  return { id };
+  const row = rows[0];
+  if (!input.id) return { id: stringOrEmpty(row?.id), version: stringOrEmpty(row?.version) };
+  if (!row) return { id: "", error: "Not found" };
+  if (row.current_version !== input.expected_version) {
+    throw new Response(CMS_ROW_CHANGED, { status: 409 });
+  }
+  return { id: input.id, version: row.new_version ?? row.current_version };
 }
 
 export async function saveAdminFaq(input: AdminFaqInput, actor: StaffAccess) {
   requireNonEmpty(input.scope, "scope");
   requireNonEmpty(input.question, "question");
   requireNonEmpty(input.answer, "answer");
+  // An edit without a version (a pre-deploy bundle, a fixture) must not be a
+  // blind overwrite of a colleague's save.
+  if (input.id && !isCmsRowVersion(input.expected_version)) {
+    throw new Response(CMS_ROW_VERSION_REQUIRED, { status: 400 });
+  }
+  const values = [input.scope, input.question, input.answer, input.sort_order];
 
-  const rows = input.id
-    ? await queryRows(
-        `UPDATE faqs SET scope=$1, question=$2, answer=$3, sort_order=$4
-         WHERE id=$5 RETURNING id`,
-        [input.scope, input.question, input.answer, input.sort_order, input.id],
-      )
-    : input.upsert
-      ? await queryRows(
-          `INSERT INTO faqs (scope, question, answer, sort_order)
-         VALUES ($1,$2,$3,$4)
+  // Each branch is one statement: version check, write and audit row commit
+  // together (C-12, C-16).
+  if (input.id) {
+    const rows = await queryRows<{
+      current_version: string;
+      published: boolean;
+      new_version: string | null;
+    }>(
+      `WITH old AS (
+         SELECT f.*, ${cmsRowVersionSql("faq", "f")} AS version
+         FROM faqs f
+         WHERE f.id = $5::uuid
+         FOR UPDATE
+       ), upd AS (
+         UPDATE faqs f SET scope = $1, question = $2, answer = $3, sort_order = $4
+         FROM old o
+         WHERE f.id = o.id AND o.version = $6 AND o.published
+           AND (o.scope, o.question, o.answer, o.sort_order)
+             IS DISTINCT FROM ($1::text, $2::text, $3::text, $4::integer)
+         RETURNING f.*, ${cmsRowVersionSql("faq", "f")} AS version
+       ), diff AS (
+         SELECT b.k, b.v AS before, a.v AS after
+         FROM upd u, old o,
+           LATERAL jsonb_each(${cmsRowFieldsJsonSql("faq", "o")}) b(k, v)
+           JOIN LATERAL jsonb_each(${cmsRowFieldsJsonSql("faq", "u")}) a(k, v) ON a.k = b.k
+         WHERE a.v IS DISTINCT FROM b.v
+       ), audit AS (
+         INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+         SELECT $7::uuid, 'faq.update', 'faq', u.id, jsonb_build_object(
+           'changed', (SELECT COALESCE(jsonb_agg(k ORDER BY k), '[]'::jsonb) FROM diff),
+           'before', (SELECT COALESCE(jsonb_object_agg(k, before), '{}'::jsonb) FROM diff),
+           'after', (SELECT COALESCE(jsonb_object_agg(k, after), '{}'::jsonb) FROM diff),
+           'expectedVersion', $6::text,
+           'version', u.version)
+         FROM upd u
+         RETURNING id
+       )
+       SELECT o.version AS current_version, o.published, (SELECT version FROM upd) AS new_version
+       FROM old o`,
+      [...values, input.id, input.expected_version, actor.staffId],
+    );
+    const row = rows[0];
+    if (!row) return { id: "", error: "Not found" };
+    if (row.published !== true) throw new Response(FAQ_ARCHIVED, { status: 409 });
+    if (row.current_version !== input.expected_version) {
+      throw new Response(CMS_ROW_CHANGED, { status: 409 });
+    }
+    // An unchanged save (a double click) keeps the version and writes no audit row.
+    return { id: input.id, inserted: false, version: row.new_version ?? row.current_version };
+  }
+
+  if (input.upsert) {
+    // Bulk import updates a live match in place. An archived match is left
+    // alone (DO UPDATE ... WHERE f.published returns no row) and reported, so
+    // an import never rewrites a hidden answer while claiming success. A
+    // re-import of the same answer writes no audit row.
+    // prior locks the live match before ins writes it, so the audit `before`
+    // is the committed answer a racing import left, not this snapshot's. ins
+    // reads prior through an InitPlan to force that order: read only by audit,
+    // prior would run after ins and FOR UPDATE would skip the row ins changed.
+    const rows = await queryRows<{ id: string; inserted: boolean; version: string }>(
+      `WITH prior AS (
+         SELECT f.* FROM faqs f WHERE f.scope = $1 AND f.question = $2 FOR UPDATE
+       ), ins AS (
+         INSERT INTO faqs AS f (scope, question, answer, sort_order)
+         SELECT $1::text, $2::text, $3::text, $4::integer
+         WHERE (SELECT count(*) FROM prior) >= 0
          ON CONFLICT (scope, question) DO UPDATE
            SET answer = EXCLUDED.answer
-         RETURNING id, (xmax = 0) AS inserted`,
-          [input.scope, input.question, input.answer, input.sort_order],
-        )
-      : // The single-FAQ form must not silently replace a different row's answer
-        // and report it as a create. DO NOTHING returns no row on conflict, which
-        // becomes a refusal below.
-        await queryRows(
-          `INSERT INTO faqs (scope, question, answer, sort_order)
-         VALUES ($1,$2,$3,$4)
-         ON CONFLICT (scope, question) DO NOTHING
-         RETURNING id, true AS inserted`,
-          [input.scope, input.question, input.answer, input.sort_order],
-        );
+           WHERE f.published
+         RETURNING f.*, (f.xmax = 0) AS inserted, ${cmsRowVersionSql("faq", "f")} AS version
+       ), audit AS (
+         INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+         SELECT $5::uuid,
+           CASE WHEN i.inserted THEN 'faq.create' ELSE 'faq.update' END,
+           'faq', i.id,
+           CASE WHEN i.inserted
+             THEN jsonb_build_object('after', ${cmsRowFieldsJsonSql("faq", "i")}, 'version', i.version)
+             ELSE jsonb_build_object(
+               'changed', '["answer"]'::jsonb,
+               'before', jsonb_build_object('answer', p.answer),
+               'after', jsonb_build_object('answer', i.answer),
+               'version', i.version)
+           END
+         FROM ins i LEFT JOIN prior p ON p.id = i.id
+         WHERE i.inserted OR p.answer IS DISTINCT FROM i.answer
+         RETURNING id
+       )
+       SELECT i.id, i.inserted, i.version FROM ins i`,
+      [...values, actor.staffId],
+    );
+    const row = rows[0];
+    if (!row) return { id: "", error: FAQ_ARCHIVED };
+    return { id: stringOrEmpty(row.id), inserted: row.inserted !== false, version: row.version };
+  }
 
-  if (input.id && !rows[0]) return { id: "", error: "Not found" };
-  if (!input.id && !rows[0]) return { id: "", error: "此範圍已有相同問題，請改用編輯。" };
-  const id = stringOrEmpty(rows[0]?.id);
-  // An upsert that resolved to an update is a faq.update, not a faq.create --
-  // the audit trail should say what actually happened to the row.
-  const inserted = input.id ? false : rows[0]?.inserted !== false;
-  await writeAudit(actor.staffId, inserted ? "faq.create" : "faq.update", "faq", id);
-  return { id, inserted };
+  // The single-FAQ form must not silently replace a different row's answer and
+  // report it as a create. DO NOTHING returns no row on conflict, which becomes
+  // a refusal below; an archived match is named so staff can restore it.
+  const rows = await queryRows<{
+    id: string | null;
+    version: string | null;
+    existing_published: boolean | null;
+  }>(
+    `WITH ins AS (
+       INSERT INTO faqs AS f (scope, question, answer, sort_order)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (scope, question) DO NOTHING
+       RETURNING f.*, ${cmsRowVersionSql("faq", "f")} AS version
+     ), audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $5::uuid, 'faq.create', 'faq', i.id, jsonb_build_object(
+         'after', ${cmsRowFieldsJsonSql("faq", "i")},
+         'version', i.version)
+       FROM ins i
+       RETURNING id
+     )
+     SELECT (SELECT id FROM ins) AS id, (SELECT version FROM ins) AS version,
+       (SELECT f.published FROM faqs f WHERE f.scope = $1 AND f.question = $2) AS existing_published`,
+    [...values, actor.staffId],
+  );
+  const row = rows[0];
+  if (!row?.id) {
+    return {
+      id: "",
+      error:
+        row?.existing_published === false
+          ? FAQ_ARCHIVED_DUPLICATE
+          : "此範圍已有相同問題，請改用編輯。",
+    };
+  }
+  return { id: stringOrEmpty(row.id), inserted: true, version: stringOrEmpty(row.version) };
 }
 
-export async function deleteAdminFaq(id: string, actor: StaffAccess) {
-  const rows = await queryRows("DELETE FROM faqs WHERE id = $1 RETURNING id", [id]);
-  if (!rows[0]) return { ok: false, error: "Not found" };
-  await writeAudit(actor.staffId, "faq.delete", "faq", id);
+// FX-18a Task 2 (C-12). Same advisory identity cms_mutate takes (re-entrant).
+const FAQ_CMS_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('cms:faq:' || $1::uuid::text, 0))`;
+
+/** cms_mutate raises FORBIDDEN for a non-admin/manager actor. */
+function faqCmsMutateError(error: unknown): never {
+  if (error instanceof Error && /\bFORBIDDEN\b/.test(error.message)) {
+    throw new Response("Forbidden", { status: 403 });
+  }
+  throw error;
+}
+
+/** Delete is a soft delete: cms_mutate('archive') sets published=false, writes the
+ *  archived revision and the cms_archived audit row. FAQ edits bypass the revision
+ *  engine, so the live row is snapshotted as the published revision first, in the
+ *  same transaction; restore then brings back the answer it had when archived. */
+export async function deleteAdminFaq(
+  id: string,
+  actor: StaffAccess,
+): Promise<{ ok: true } | { ok: false; error: "Not found" }> {
+  let results: unknown[][];
+  try {
+    results = (await transactionRows([
+      { statement: FAQ_CMS_LOCK_SQL, params: [id] },
+      {
+        // saveAdminFaq and reorderAdminFaqs take this row lock, not the advisory
+        // one: hold it before the snapshot so no save can land between the
+        // snapshot and the archive. A racing save waits, then gets FAQ_ARCHIVED.
+        statement: `SELECT id FROM faqs WHERE id = $1::uuid FOR UPDATE`,
+        params: [id],
+      },
+      {
+        // A stale publication (the July snapshot, or an older one) gives way to
+        // the live row. Only while the FAQ is live: an archived FAQ is untouched.
+        statement: `UPDATE cms_content_revisions SET state = 'superseded'
+          WHERE resource_type = 'faq' AND resource_id = $1::uuid AND state = 'published'
+            AND EXISTS (SELECT 1 FROM faqs f WHERE f.id = $1::uuid AND f.published)
+            AND payload IS DISTINCT FROM (
+              SELECT to_jsonb(f) - 'created_at' - 'updated_at' FROM faqs f
+              WHERE f.id = $1::uuid AND f.published)`,
+        params: [id],
+      },
+      {
+        statement: `INSERT INTO cms_content_revisions
+            (resource_type, resource_id, version_number, state, payload, created_by, published_at)
+          SELECT 'faq', f.id,
+            (SELECT COALESCE(MAX(version_number), 0) + 1 FROM cms_content_revisions
+             WHERE resource_type = 'faq' AND resource_id = $1::uuid),
+            'published', to_jsonb(f) - 'created_at' - 'updated_at', $2::uuid, now()
+          FROM faqs f
+          WHERE f.id = $1::uuid AND f.published
+            AND NOT EXISTS (SELECT 1 FROM cms_content_revisions
+              WHERE resource_type = 'faq' AND resource_id = $1::uuid AND state = 'published')`,
+        params: [id, actor.staffId],
+      },
+      {
+        statement: `SELECT cms_mutate('archive', 'faq', f.id, $2::uuid) AS revision
+          FROM faqs f WHERE f.id = $1::uuid AND f.published`,
+        params: [id, actor.staffId],
+      },
+    ])) as unknown[][];
+  } catch (error) {
+    faqCmsMutateError(error);
+  }
+  if (!results[4]?.[0]) return { ok: false, error: "Not found" };
   return { ok: true };
+}
+
+/** Restore an archived FAQ to the answer it had when archived: cms_mutate('restore')
+ *  makes a draft from the newest archived revision, then cms_mutate('publish')
+ *  publishes only that draft. One transaction; admin/manager only (cms_mutate). */
+export async function restoreAdminFaq(
+  id: string,
+  actor: StaffAccess,
+): Promise<{ ok: true; version: string } | { ok: false; error: "Not found" }> {
+  let results: unknown[][];
+  try {
+    results = (await transactionRows([
+      { statement: FAQ_CMS_LOCK_SQL, params: [id] },
+      {
+        statement: `SELECT cms_mutate('restore', 'faq', f.id, $2::uuid, NULL, NULL, NULL,
+            (SELECT r.id FROM cms_content_revisions r
+             WHERE r.resource_type = 'faq' AND r.resource_id = $1::uuid AND r.state = 'archived'
+             ORDER BY r.version_number DESC LIMIT 1)) AS revision
+          FROM faqs f WHERE f.id = $1::uuid AND NOT f.published`,
+        params: [id, actor.staffId],
+      },
+      {
+        // Publish only the draft this transaction just made (created_at = now()).
+        // Whenever the restore above ran (the FAQ is still unpublished), publish
+        // is called; with no such draft it gets a NULL revision and raises, so a
+        // restore draft and its audit row never commit unpublished.
+        statement: `SELECT cms_mutate('publish', 'faq', $1::uuid, $2::uuid, NULL,
+            d.base_published_version, 1, d.id) AS revision
+          FROM faqs f
+          LEFT JOIN LATERAL (
+            SELECT r.id, r.base_published_version FROM cms_content_revisions r
+            WHERE r.resource_type = 'faq' AND r.resource_id = $1::uuid AND r.state = 'draft'
+              AND r.draft_retired_at IS NULL AND r.created_by = $2::uuid
+              AND r.restored_from_revision_id IS NOT NULL AND r.created_at = now()
+            ORDER BY r.version_number DESC LIMIT 1
+          ) d ON true
+          WHERE f.id = $1::uuid AND NOT f.published`,
+        params: [id, actor.staffId],
+      },
+      {
+        statement: `SELECT ${cmsRowVersionSql("faq", "f")} AS version
+          FROM faqs f WHERE f.id = $1::uuid AND f.published`,
+        params: [id],
+      },
+    ])) as unknown[][];
+  } catch (error) {
+    const dbError = error as { code?: unknown; constraint?: unknown; message?: unknown };
+    if (
+      String(dbError?.code ?? "") === "23505" &&
+      String(dbError?.constraint ?? "") === "faqs_scope_question_key"
+    ) {
+      throw new Response(FAQ_RESTORE_CONFLICT, { status: 409 });
+    }
+    // Unpublished but never archived through the revision engine: nothing to restore.
+    if (error instanceof Error && /\bCMS_REVISION_NOT_FOUND\b/.test(error.message)) {
+      return { ok: false, error: "Not found" };
+    }
+    faqCmsMutateError(error);
+  }
+  const row = results[3]?.[0] as { version?: unknown } | undefined;
+  if (!results[1]?.[0] || !row) return { ok: false, error: "Not found" };
+  return { ok: true, version: stringOrEmpty(row.version) };
 }
 
 /** Which of the supplied (scope, question) pairs already exist.
@@ -1912,13 +2732,13 @@ export async function deleteAdminFaq(id: string, actor: StaffAccess) {
 export async function checkAdminFaqConflicts(
   keys: Array<{ scope: string; question: string }>,
   _actor: StaffAccess,
-) {
-  if (!keys.length) return { existing: [] as Array<{ scope: string; question: string }> };
+): Promise<{ existing: FaqKey[]; archived: FaqKey[] }> {
+  if (!keys.length) return { existing: [], archived: [] };
 
   const scopes = keys.map((key) => key.scope);
   const questions = keys.map((key) => key.question);
   const rows = await queryRows(
-    `SELECT scope, question
+    `SELECT scope, question, published
      FROM faqs
      WHERE (scope, question) IN (
        SELECT UNNEST($1::text[]), UNNEST($2::text[])
@@ -1926,18 +2746,40 @@ export async function checkAdminFaqConflicts(
     [scopes, questions],
   );
 
+  // An archived match is not overwritten: the import skips it (FX-18a Task 2).
+  const key = (row: Record<string, unknown>) => ({
+    scope: stringOrEmpty(row.scope),
+    question: stringOrEmpty(row.question),
+  });
   return {
-    existing: rows.map((row) => ({
-      scope: stringOrEmpty(row.scope),
-      question: stringOrEmpty(row.question),
-    })),
+    existing: rows.filter((row) => row.published === true).map(key),
+    archived: rows.filter((row) => row.published !== true).map(key),
   };
 }
 
+type FaqKey = { scope: string; question: string };
+
 export async function reorderAdminFaqs(orderedIds: string[], actor: StaffAccess) {
+  // The CMS read model exposes at most 120 FAQs for reordering.
+  if (!Array.isArray(orderedIds) || orderedIds.length > 120) {
+    throw new Response("Invalid FAQ order.", { status: 400 });
+  }
+  const seen = new Set<string>();
+  for (const id of orderedIds) {
+    if (
+      typeof id !== "string" ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ||
+      seen.has(id.toLowerCase())
+    ) {
+      throw new Response("Invalid FAQ order.", { status: 400 });
+    }
+    seen.add(id.toLowerCase());
+  }
+  if (orderedIds.length === 0) return { ok: true };
+
   // NOTE: the faqs table has no updated_at column in this schema, so the
   // batched UPDATE only sets sort_order (matching the previous per-row loop).
-  await queryRows(
+  const rows = await queryRows(
     `
     UPDATE faqs SET sort_order = d.ord
     FROM (
@@ -1945,9 +2787,12 @@ export async function reorderAdminFaqs(orderedIds: string[], actor: StaffAccess)
       FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id, ordinality)
     ) AS d
     WHERE faqs.id = d.id
+      AND faqs.sort_order IS DISTINCT FROM d.ord
+    RETURNING faqs.id
     `,
     [orderedIds],
   );
+  if (rows.length === 0) return { ok: true };
   await writeAudit(actor.staffId, "faq.reorder", "faq", undefined, { orderedIds });
   return { ok: true };
 }
@@ -1956,7 +2801,7 @@ export async function fetchAdminMediaAssets() {
   const rows = await queryRows(
     `SELECT id, url, pathname, content_type, size_bytes, alt_text, owner_type, owner_id, created_at
      FROM media_assets
-     ORDER BY created_at DESC`,
+     ORDER BY created_at DESC, id DESC LIMIT 50`,
   );
   return rows.map((row) => ({
     id: stringOrEmpty(row.id),
@@ -2020,9 +2865,8 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
     ${withShareAttribution ? "LEFT JOIN staff_users sharer ON sharer.id = l.share_agent_id" : ""}
     ${where}
     ORDER BY l.updated_at DESC, l.created_at DESC
-    LIMIT 100
-  `;
-
+    LIMIT 50
+    `;
   try {
     return await queryRows<AdminLeadRow>(leadsQuery(true), params);
   } catch (error) {
@@ -2033,6 +2877,7 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
 
 export async function fetchAdminLead(id: string, actor?: StaffAccess) {
   const scope = actor ? agentScope(actor) : null;
+  const { leadVersionSql } = await import("./lead-version");
   const rows = await queryRows(
     `
     SELECT
@@ -2047,11 +2892,18 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
       l.contact_id,
       l.assigned_agent_id,
       l.preferred_estates,
+      ${leadVersionSql("l")} AS version,
       c.name,
       c.phone,
       c.email,
       c.opt_in_whatsapp,
-      p.listing_no,
+      -- C-15: an enquiry about an unknown listing still shows the number it was about.
+      COALESCE(
+        p.listing_no,
+        (SELECT i.public_listing_no FROM inquiries i
+          WHERE i.crm_lead_id = l.id AND i.public_listing_no IS NOT NULL
+          ORDER BY i.created_at DESC LIMIT 1)
+      ) AS listing_no,
       p.title_zh AS property_title
     FROM crm_leads l
     LEFT JOIN crm_contacts c ON c.id = l.contact_id
@@ -2099,6 +2951,8 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
     listing_no: stringOrNull(lead.listing_no),
     property_title: stringOrNull(lead.property_title),
     contact_id: stringOrNull(lead.contact_id),
+    // Opaque SQL-generated token: a string, never a Date (FX-09, FX-05b lesson).
+    version: stringOrEmpty(lead.version),
     preferred_estates: Array.isArray(lead.preferred_estates)
       ? lead.preferred_estates.map(String)
       : [],
@@ -2159,38 +3013,81 @@ export async function fetchAdminLeadAiProfile(
 }
 
 export async function analyzeAdminLeadAiProfile(
-  input: { leadId: string },
+  input: { leadId: string; requestId?: string },
   actor: StaffAccess,
 ): Promise<AdminLeadAiProfile> {
   await assertLeadInScope(input.leadId, actor);
-  const result = await analyzeCrmLead(input.leadId);
-  await writeAudit(actor.staffId, "ai.lead.analyze", "lead", input.leadId);
+  const result = await analyzeCrmLead(input.leadId, actor, { requestId: input.requestId });
+  await writeAudit(
+    actor.staffId,
+    result.analysis?.status === "completed"
+      ? "ai.lead.analyze"
+      : "ai.lead." + (result.analysis?.status ?? "failed"),
+    "lead",
+    input.leadId,
+  );
   return result;
 }
 
 export async function approveAdminAiTag(input: { tagId: string }, actor: StaffAccess) {
   await assertAiTagInScope(input.tagId, actor);
-  const result = await approveCrmAiTag({
-    tagId: input.tagId,
-    staffId: actor.staffId,
-    approve: true,
-  });
+  const result = await approveCrmAiTag(
+    {
+      tagId: input.tagId,
+      staffId: actor.staffId,
+      approve: true,
+    },
+    actor,
+  );
   await writeAudit(actor.staffId, "ai.tag.approve", "ai_tag", input.tagId);
   return result;
 }
 
+export async function cancelAdminLeadAiAnalysis(
+  input: { leadId: string; runId: string },
+  actor: StaffAccess,
+) {
+  return cancelCrmAnalysisRun(input.leadId, input.runId, actor);
+}
+
 export async function rejectAdminAiTag(input: { tagId: string }, actor: StaffAccess) {
   await assertAiTagInScope(input.tagId, actor);
-  const result = await approveCrmAiTag({
-    tagId: input.tagId,
-    staffId: actor.staffId,
-    approve: false,
-  });
+  const result = await approveCrmAiTag(
+    {
+      tagId: input.tagId,
+      staffId: actor.staffId,
+      approve: false,
+    },
+    actor,
+  );
   await writeAudit(actor.staffId, "ai.tag.reject", "ai_tag", input.tagId);
   return result;
 }
 
-export async function updateAdminLead(input: AdminLeadUpdateInput, actor: StaffAccess) {
+/**
+ * Save one lead with optimistic concurrency (FX-09).
+ *
+ * One statement locks the row, compares the caller's expected_version with the
+ * current one, checks that a newly chosen assignee is active, writes only when
+ * at least one field differs, and inserts the audit row with the before and
+ * after values of the changed fields. A repeat save at the current version
+ * with no edits writes nothing and returns that version. A save at a stale
+ * version always 409s, even when it would change nothing, so a stale draft can
+ * never pick up a fresh version.
+ */
+export async function updateAdminLead(
+  input: AdminLeadUpdateInput,
+  actor: StaffAccess,
+): Promise<import("./admin-data.types").AdminLeadUpdateResult> {
+  const budgetProblem = leadBudgetError(input.budget_min, input.budget_max);
+  if (budgetProblem) throw new Response(budgetProblem, { status: 400 });
+  const { leadVersionSql, isLeadVersion, LEAD_CHANGED, LEAD_VERSION_REQUIRED, ASSIGNEE_INACTIVE } =
+    await import("./lead-version");
+  // A client without a version (a pre-deploy bundle, a fixture) must not be
+  // treated as a blind overwrite.
+  if (!isLeadVersion(input.expected_version)) {
+    throw new Response(LEAD_VERSION_REQUIRED, { status: 400 });
+  }
   const scope = agentScope(actor);
   const params: unknown[] = [
     input.stage,
@@ -2201,31 +3098,83 @@ export async function updateAdminLead(input: AdminLeadUpdateInput, actor: StaffA
     input.assigned_agent_id,
     input.note,
     input.id,
+    input.expected_version,
+    actor.staffId,
   ];
   if (scope !== null) params.push(scope);
-  const rows = await queryRows(
-    `UPDATE crm_leads SET
-      stage = $1::crm_lead_stage,
-      intent = $2,
-      budget_min = $3,
-      budget_max = $4,
-      preferred_estates = $5::text[],
-      assigned_agent_id = $6,
-      note = $7,
-      updated_at = now()
-     WHERE id = $8${scope !== null ? " AND assigned_agent_id = $9" : ""}
-     RETURNING id`,
+  const fields = (alias: string) =>
+    `'stage',${alias}.stage,'intent',${alias}.intent,'budget_min',${alias}.budget_min,` +
+    `'budget_max',${alias}.budget_max,'preferred_estates',${alias}.preferred_estates,` +
+    `'assigned_agent_id',${alias}.assigned_agent_id,'note',${alias}.note`;
+  const rows = await queryRows<{
+    current_version: string;
+    assignee_ok: boolean;
+    new_version: string | null;
+    changed: import("./admin-data.types").AdminLeadField[];
+  }>(
+    `WITH old AS (
+       SELECT l.*, ${leadVersionSql("l")} AS version
+       FROM crm_leads l
+       WHERE l.id = $8::uuid${scope !== null ? " AND l.assigned_agent_id = $11::uuid" : ""}
+       FOR UPDATE
+     ), assignee AS (
+       SELECT ($6::uuid IS NULL OR $6::uuid IS NOT DISTINCT FROM o.assigned_agent_id
+         OR EXISTS (SELECT 1 FROM staff_users s WHERE s.id = $6::uuid AND s.active)) AS ok
+       FROM old o
+     ), upd AS (
+       UPDATE crm_leads l SET
+         stage = $1::crm_lead_stage,
+         intent = $2,
+         budget_min = $3,
+         budget_max = $4,
+         preferred_estates = $5::text[],
+         assigned_agent_id = $6::uuid,
+         note = $7,
+         updated_at = GREATEST(now(), o.updated_at + interval '1 microsecond')
+       FROM old o, assignee a
+       WHERE l.id = o.id AND o.version = $9 AND a.ok
+         AND (o.stage, o.intent, o.budget_min, o.budget_max, o.preferred_estates, o.assigned_agent_id, o.note)
+           IS DISTINCT FROM ($1::crm_lead_stage, $2, $3::numeric, $4::numeric, $5::text[], $6::uuid, $7)
+       RETURNING l.*, ${leadVersionSql("l")} AS version
+     ), diff AS (
+       SELECT b.k, b.v AS before, a.v AS after
+       FROM upd u, old o,
+         LATERAL jsonb_each(jsonb_build_object(${fields("o")})) b(k, v)
+         JOIN LATERAL jsonb_each(jsonb_build_object(${fields("u")})) a(k, v) ON a.k = b.k
+       WHERE a.v IS DISTINCT FROM b.v
+     ), audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $10::uuid, 'lead.update', 'lead', u.id, jsonb_build_object(
+         'changed', (SELECT COALESCE(jsonb_agg(k ORDER BY k), '[]'::jsonb) FROM diff),
+         'before', (SELECT COALESCE(jsonb_object_agg(k, before), '{}'::jsonb) FROM diff),
+         'after', (SELECT COALESCE(jsonb_object_agg(k, after), '{}'::jsonb) FROM diff),
+         'expectedVersion', $9::text,
+         'version', u.version)
+       FROM upd u
+       RETURNING id
+     )
+     SELECT o.version AS current_version, a.ok AS assignee_ok,
+       (SELECT version FROM upd) AS new_version,
+       (SELECT COALESCE(jsonb_agg(k ORDER BY k), '[]'::jsonb) FROM diff) AS changed
+     FROM old o CROSS JOIN assignee a`,
     params,
   );
-  if (!rows[0]) {
+  const row = rows[0];
+  if (!row) {
     if (scope !== null) throw new Response("Forbidden", { status: 403 });
     return { ok: false, error: "Not found" };
   }
-  await writeAudit(actor.staffId, "lead.update", "lead", input.id, {
-    stage: input.stage,
-    intent: input.intent,
-  });
-  return { ok: true };
+  if (row.current_version !== input.expected_version) {
+    // Id only, no PII: gives the canary a conflict rate.
+    console.warn("LEAD_CHANGED", { leadId: input.id });
+    throw new Response(LEAD_CHANGED, { status: 409 });
+  }
+  if (!row.assignee_ok) throw new Response(ASSIGNEE_INACTIVE, { status: 400 });
+  return {
+    ok: true,
+    version: row.new_version ?? row.current_version,
+    changed: Array.isArray(row.changed) ? row.changed : [],
+  };
 }
 
 /** Re-stage or reassign many leads in one statement.
@@ -2273,24 +3222,41 @@ export async function bulkUpdateAdminLeads(
   ];
   if (scope !== null) params.push(scope);
 
-  const rows = await queryRows<{ id: string }>(
-    `UPDATE crm_leads SET
-       stage = CASE WHEN $2::boolean THEN $3::crm_lead_stage ELSE stage END,
-       assigned_agent_id = CASE WHEN $4::boolean THEN $5 ELSE assigned_agent_id END,
-       updated_at = now()
-     WHERE id = ANY($1::uuid[])${scope !== null ? " AND assigned_agent_id = $6" : ""}
-     RETURNING id::text AS id`,
+  const { ASSIGNEE_INACTIVE } = await import("./lead-version");
+  // The version only moves when a row really changes, so re-staging to the
+  // value a lead already has cannot 409 a colleague who has it open. Unchanged
+  // rows are still counted as updated: they are in the requested state.
+  const rows = await queryRows<{ assignee_ok: boolean; ids: string[] }>(
+    `WITH assignee AS (
+       SELECT (NOT $4::boolean OR $5::uuid IS NULL
+               OR EXISTS(SELECT 1 FROM staff_users s WHERE s.id=$5::uuid AND s.active)) AS ok
+     ), updated AS (
+       UPDATE crm_leads SET
+         stage = CASE WHEN $2::boolean THEN $3::crm_lead_stage ELSE stage END,
+         assigned_agent_id = CASE WHEN $4::boolean THEN $5::uuid ELSE assigned_agent_id END,
+         updated_at = CASE WHEN (stage, assigned_agent_id) IS DISTINCT FROM (
+             CASE WHEN $2::boolean THEN $3::crm_lead_stage ELSE stage END,
+             CASE WHEN $4::boolean THEN $5::uuid ELSE assigned_agent_id END)
+           THEN GREATEST(now(), updated_at + interval '1 microsecond')
+           ELSE updated_at END
+       WHERE id = ANY($1::uuid[])${scope !== null ? " AND assigned_agent_id = $6" : ""} AND (SELECT ok FROM assignee)
+       RETURNING id::text AS id
+     )
+     SELECT (SELECT ok FROM assignee) AS assignee_ok, COALESCE(array_agg(id), '{}') AS ids FROM updated`,
     params,
   );
+  // A new assignment to inactive staff is refused before anything is audited.
+  if (rows[0]?.assignee_ok === false) throw new Response(ASSIGNEE_INACTIVE, { status: 400 });
+  const updatedIds = rows[0]?.ids ?? [];
 
   await writeAudit(actor.staffId, "lead.bulk_update", "lead", undefined, {
     requested: ids.length,
-    updated: rows.length,
+    updated: updatedIds.length,
     ...(setStage ? { stage: input.stage } : {}),
     ...(setAgent ? { assigned_agent_id: input.assigned_agent_id ?? null } : {}),
   });
 
-  return { ok: true as const, updated: rows.length, requested: ids.length };
+  return { ok: true as const, updated: updatedIds.length, requested: ids.length };
 }
 
 export async function createAdminLeadActivity(input: AdminLeadActivityInput, actor: StaffAccess) {
@@ -2299,15 +3265,29 @@ export async function createAdminLeadActivity(input: AdminLeadActivityInput, act
   // The rows then surfaced in the real owner's timeline and in the Command
   // Center's overdue KPI.
   await assertLeadInScope(input.lead_id, actor);
+  // The contact is the lead's own customer (FX-12, B-10), never the client's
+  // contact_id, which goes stale when a phone correction relinks the lead. An
+  // activity does not bump the lead version. The audit row is part of the same
+  // statement (C-16): if it fails, the note is not saved, so a retry cannot
+  // duplicate it.
   const rows = await queryRows(
-    `INSERT INTO crm_activities (
-      lead_id, contact_id, staff_user_id, activity_type, body, due_at, completed_at
-    )
-     VALUES ($1,$2,$3,$4,$5,$6,$7)
-     RETURNING id`,
+    `WITH ins AS (
+       INSERT INTO crm_activities (
+         lead_id, contact_id, staff_user_id, activity_type, body, due_at, completed_at
+       )
+       SELECT l.id, l.contact_id, $2::uuid, $3, $4, $5, $6 FROM crm_leads l WHERE l.id = $1::uuid
+       RETURNING id, lead_id
+     ),
+     audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $2::uuid, 'lead.activity', 'lead', ins.lead_id,
+         jsonb_build_object('activityId', ins.id::text, 'activity_type', $3::text)
+       FROM ins
+       RETURNING id
+     )
+     SELECT id FROM ins`,
     [
       input.lead_id,
-      input.contact_id,
       actor.staffId,
       input.activity_type,
       input.body,
@@ -2315,11 +3295,8 @@ export async function createAdminLeadActivity(input: AdminLeadActivityInput, act
       input.completed_at,
     ],
   );
+  if (!rows[0]) throw new Response("Not found", { status: 404 });
   const id = stringOrEmpty(rows[0]?.id);
-  await writeAudit(actor.staffId, "lead.activity", "lead", input.lead_id, {
-    activityId: id,
-    activity_type: input.activity_type,
-  });
   return { id };
 }
 
@@ -2327,16 +3304,28 @@ export async function completeAdminLeadActivity(
   input: { activity_id: string; lead_id: string },
   actor: StaffAccess,
 ) {
-  const rows = await queryRows(
-    `UPDATE crm_activities SET completed_at = now()
-     WHERE id = $1 AND completed_at IS NULL
-     RETURNING id`,
-    [input.activity_id],
+  // The wrapper is admin/manager-only, so scope is null today; checking it here
+  // too keeps an agent off another agent's follow-ups if the wrapper ever widens.
+  await assertLeadInScope(input.lead_id, actor);
+  // The audit row names the stored lead and is part of the same statement
+  // (C-16): a failed audit insert leaves the follow-up open.
+  const rows = await queryRows<{ id: string; lead_id: string }>(
+    `WITH done AS (
+       UPDATE crm_activities SET completed_at = now()
+       WHERE id = $1::uuid AND lead_id = $2::uuid AND completed_at IS NULL
+       RETURNING id, lead_id
+     ),
+     audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $3::uuid, 'lead.activity.complete', 'lead', done.lead_id,
+         jsonb_build_object('activityId', $1::text)
+       FROM done
+       RETURNING id
+     )
+     SELECT id, lead_id FROM done`,
+    [input.activity_id, input.lead_id, actor.staffId],
   );
   if (!rows[0]) return { ok: false as const, error: "Not found or already complete" };
-  await writeAudit(actor.staffId, "lead.activity.complete", "lead", input.lead_id, {
-    activityId: input.activity_id,
-  });
   return { ok: true as const };
 }
 
@@ -2522,15 +3511,7 @@ export async function listCommandCenter(actor: StaffAccess): Promise<CommandCent
 
   mapped.sort((a, b) => compareCommandCenterRows(a.sortKey, b.sortKey));
 
-  const kpis: CommandCenterKpis = {
-    hot: mapped.filter((m) => m.row.priority.bucket <= 2).length,
-    overdue: mapped.filter((m) => m.row.has_overdue_followup).length,
-    unassigned: mapped.filter((m) => m.row.assigned_agent_id == null).length,
-    handoffs: mapped.filter((m) => m.recentHandoff).length,
-    whatsapp_blocked: mapped.filter(
-      (m) => m.row.whatsapp.linked === false || m.row.whatsapp.canReply === false,
-    ).length,
-  };
+  const kpis: CommandCenterKpis = commandCenterKpis(mapped.map((m) => m.row));
 
   return {
     rows: mapped.map((m) => m.row),
@@ -2541,10 +3522,9 @@ export async function listCommandCenter(actor: StaffAccess): Promise<CommandCent
 }
 
 export async function listAdminConversations(actor?: StaffAccess): Promise<AdminConversationRow[]> {
-  const params: unknown[] = [];
-  const scope = actor ? agentScope(actor) : null;
-  const where =
-    scope !== null ? `WHERE wc.assigned_agent_id = ${addParam(params, scope)}::uuid` : "";
+  if (!actor) throw new Response("Forbidden", { status: 403 });
+  const params: unknown[] = [actor.staffId];
+  const where = "WHERE wa_can_read_conversation($1::uuid,wc.id)";
   const rows = await queryRows<AdminConversationRow>(
     `
     SELECT
@@ -2568,18 +3548,26 @@ export async function listAdminConversations(actor?: StaffAccess): Promise<Admin
     ) m ON true
     ${where}
     ORDER BY wc.last_message_at DESC NULLS LAST, wc.updated_at DESC
-    LIMIT 100
+    LIMIT 50
     `,
     params,
   );
   return rows;
 }
 
-export async function fetchAdminConversation(id: string, actor?: StaffAccess) {
-  const params: unknown[] = [id];
-  const scope = actor ? agentScope(actor) : null;
-  const scopeClause =
-    scope !== null ? ` AND wc.assigned_agent_id = ${addParam(params, scope)}::uuid` : "";
+export async function fetchAdminConversation(
+  id: string,
+  actor?: StaffAccess,
+  includeMessages = true,
+) {
+  if (!actor) throw new Response("Forbidden", { status: 403 });
+  const params: unknown[] = [
+    id,
+    actor.staffId,
+    UNKNOWN_RESOLUTION_MIN_AGE_MINUTES,
+    actor.roles.includes("admin") || actor.roles.includes("manager"),
+  ];
+  const scopeClause = " AND wa_can_read_conversation($2::uuid,wc.id)";
   const rows = await queryRows(
     `
     SELECT
@@ -2593,8 +3581,22 @@ export async function fetchAdminConversation(id: string, actor?: StaffAccess) {
       c.name,
       c.phone,
       c.opted_out_whatsapp,
+      c.opted_out_at,
+      ${optOutVersionSql("c")} AS opted_out_version,
+      c.opted_out_text,
+      c.opted_out_source,
+      c.opted_out_cleared_at,
       m.text AS last_text,
-      m.direction AS last_direction
+      m.direction AS last_direction,
+      u.id AS unknown_id,
+      u.kind AS unknown_kind,
+      u.actor_type AS unknown_actor_type,
+      u.dispatch_started_at AS unknown_dispatch_started_at,
+      u.error AS unknown_error,
+      u.resolvable AS unknown_resolvable,
+      -- FX-12: the open 「身分待核對」 review on this conversation, for every reader of it.
+      (SELECT idr.id FROM crm_contact_identity_reviews idr WHERE idr.conversation_id = wc.id
+        AND idr.reason = 'whatsapp_identity_conflict' AND idr.status = 'open' LIMIT 1) AS identity_review_id
     FROM whatsapp_conversations wc
     LEFT JOIN crm_contacts c ON c.id = wc.contact_id
     LEFT JOIN LATERAL (
@@ -2604,6 +3606,16 @@ export async function fetchAdminConversation(id: string, actor?: StaffAccess) {
       ORDER BY created_at DESC
       LIMIT 1
     ) m ON true
+    -- FX-08: the oldest unconfirmed send, for managers only (agents never see or get a null).
+    LEFT JOIN LATERAL (
+      SELECT i.id, i.kind, i.actor_type, i.dispatch_started_at, i.error,
+        (COALESCE(i.dispatch_started_at, i.updated_at)
+          <= now() - make_interval(mins => $3::int)) AS resolvable
+      FROM whatsapp_outbound_intents i
+      WHERE i.conversation_id = wc.id AND i.state = 'unknown' AND $4::boolean
+      ORDER BY i.dispatch_started_at ASC NULLS FIRST, i.id
+      LIMIT 1
+    ) u ON true
     WHERE wc.id = $1${scopeClause}
     LIMIT 1
     `,
@@ -2611,21 +3623,32 @@ export async function fetchAdminConversation(id: string, actor?: StaffAccess) {
   );
   const conversation = rows[0];
   if (!conversation) return null;
+  // Same role rule as the requireStaff(["admin","manager"]) gates on the clear, the near-miss
+  // dismissal and the unknown-send resolution; those server fns enforce it again.
+  const isManager = actor.roles.includes("admin") || actor.roles.includes("manager");
+  // The near-miss is only derived behind the conversation read above (wa_can_read_conversation).
+  const contactId = stringOrNull(conversation.contact_id);
+  const optOutNearMiss =
+    contactId && conversation.opted_out_whatsapp !== true
+      ? await readOptOutNearMiss({ conversationId: id, contactId })
+      : null;
 
-  const messages = await queryRows(
-    `
+  const messages = includeMessages
+    ? await queryRows(
+        `
     SELECT id, direction, message_type, text, status, error, created_at
     FROM (
       SELECT id, direction, message_type, text, status, error, created_at
       FROM whatsapp_messages
-      WHERE conversation_id = $1
-      ORDER BY created_at DESC
-      LIMIT 100
+      WHERE conversation_id = $1 AND wa_can_read_conversation($2::uuid,$1::uuid)
+      ORDER BY created_at DESC, id DESC
+      LIMIT 50
     ) latest
-    ORDER BY created_at ASC
+    ORDER BY created_at ASC, id ASC
     `,
-    [id],
-  );
+        [id, actor.staffId],
+      )
+    : [];
 
   return {
     id: stringOrEmpty(conversation.id),
@@ -2635,18 +3658,44 @@ export async function fetchAdminConversation(id: string, actor?: StaffAccess) {
     name: stringOrNull(conversation.name),
     phone: stringOrNull(conversation.phone),
     opted_out_whatsapp: conversation.opted_out_whatsapp === true,
+    opted_out_at: dateOrNull(conversation.opted_out_at),
+    opted_out_version: stringOrNull(conversation.opted_out_version),
+    opted_out_text: stringOrNull(conversation.opted_out_text)?.slice(0, 200) ?? null,
+    opted_out_source: stringOrNull(conversation.opted_out_source) as
+      | "customer_message"
+      | "staff_recorded"
+      | "legacy"
+      | null,
+    opt_out_near_miss: optOutNearMiss,
     last_text: stringOrNull(conversation.last_text),
     last_direction: stringOrNull(conversation.last_direction),
     contact_id: stringOrNull(conversation.contact_id),
     assigned_agent_id: stringOrNull(conversation.assigned_agent_id),
     woztell_member_id: stringOrNull(conversation.woztell_member_id),
     // Mirrors the requireStaff(["admin","manager"]) gate on
-    // clearContactWhatsappOptOut -- this only decides whether the control is
+    // setWhatsappMarketingConsent -- this only decides whether the control is
     // rendered; the server fn enforces it for real. No actor means an internal
     // unscoped call with no UI behind it, so deny rather than assume.
-    can_clear_opt_out: actor
-      ? actor.roles.includes("admin") || actor.roles.includes("manager")
-      : false,
+    can_clear_opt_out: isManager,
+    can_resolve_unknown_outbound: isManager,
+    identity_review_id: stringOrNull(conversation.identity_review_id),
+    // Only managers and admins resolve; the assigned agent sees the badge and alert only.
+    can_resolve_identity_review: isManager,
+    unknown_outbound:
+      isManager && conversation.unknown_id
+        ? {
+            id: stringOrEmpty(conversation.unknown_id),
+            kind: (conversation.unknown_kind === "template" ? "template" : "text") as
+              | "text"
+              | "template",
+            actor_type: (conversation.unknown_actor_type === "service" ? "service" : "staff") as
+              | "staff"
+              | "service",
+            dispatch_started_at: dateOrNull(conversation.unknown_dispatch_started_at),
+            error: stringOrNull(conversation.unknown_error),
+            resolvable: conversation.unknown_resolvable === true,
+          }
+        : null,
     messages: messages.map((message) => ({
       id: stringOrEmpty(message.id),
       direction: stringOrEmpty(message.direction) as "inbound" | "outbound",
@@ -2663,10 +3712,8 @@ export async function fetchAdminConversationAiAssist(
   input: { conversationId: string },
   actor: StaffAccess,
 ): Promise<AdminConversationAiAssist> {
-  const params: unknown[] = [input.conversationId];
-  const scope = agentScope(actor);
-  const scopeClause =
-    scope !== null ? ` AND wc.assigned_agent_id = ${addParam(params, scope)}::uuid` : "";
+  const params: unknown[] = [input.conversationId, actor.staffId];
+  const scopeClause = " AND wa_can_read_conversation($2::uuid,wc.id)";
   const rows = await queryRows<{
     id: unknown;
     name: unknown;
@@ -2684,13 +3731,18 @@ export async function fetchAdminConversationAiAssist(
              'text', m.text,
              'created_at', m.created_at
            )
-           ORDER BY m.created_at DESC
+           ORDER BY m.created_at DESC, m.id DESC
          ) FILTER (WHERE m.id IS NOT NULL),
          '[]'::json
        ) AS messages
      FROM whatsapp_conversations wc
      LEFT JOIN crm_contacts c ON c.id = wc.contact_id
-     LEFT JOIN whatsapp_messages m ON m.conversation_id = wc.id
+     LEFT JOIN LATERAL (
+       SELECT id,direction,text,created_at FROM whatsapp_messages
+       WHERE conversation_id=wc.id
+       ORDER BY created_at DESC,id DESC
+       LIMIT 10
+     ) m ON true
      WHERE wc.id = $1${scopeClause}
      GROUP BY wc.id, c.name, c.opted_out_whatsapp
      LIMIT 1`,
@@ -2699,26 +3751,33 @@ export async function fetchAdminConversationAiAssist(
   const row = rows[0];
   if (!row) throw new Error("Conversation not found");
 
-  const messages = parseConversationAiMessages(row.messages).slice(0, 10);
+  const messages = parseConversationAiMessages(row.messages);
   const latestInbound = messages.find((message) => message.direction === "inbound");
   const latestInboundText = latestInbound?.text ?? "";
+  // Values are picked to match AI_INTENT_LABELS/AI_URGENCY_LABELS in
+  // admin.whatsapp.tsx exactly -- "renter"/"active" used to be sent here and
+  // silently fell through both maps, showing raw English to a Cantonese-only
+  // agent on every rental inquiry and every conversation with 3+ messages.
   const detectedIntent = /租|rent/i.test(latestInboundText)
-    ? "renter"
+    ? "tenant"
     : /估價|放盤|sell|valuation/i.test(latestInboundText)
       ? "seller"
-      : latestInboundText
+      : /買樓|買盤|睇樓|buy|purchase/i.test(latestInboundText)
         ? "buyer"
         : null;
   const optedOut = row.opted_out_whatsapp === true;
+  const urgencyEvidence = conversationDeadline(latestInboundText);
 
   return {
+    method: "deterministic_rules",
+    checkedAt: new Date().toISOString(),
+    urgencyEvidence,
     summary: messages.length
       ? `最近 ${messages.length} 則 WhatsApp 訊息，客戶需要跟進。`
       : "未有足夠訊息。",
     detectedIntent,
-    urgency: messages.length >= 3 ? "active" : "normal",
+    urgency: urgencyEvidence ? "high" : "normal",
     suggestedReply: optedOut ? null : "你好，多謝查詢。請問你想了解買樓、租樓，還是放盤估價？",
-    suggestedTemplate: optedOut ? null : "earnest_follow_up_zh_hk",
     handoffNote: stringOrNull(row.name)
       ? `${stringOrNull(row.name)} 由 WhatsApp 查詢，請查看最近訊息。`
       : "WhatsApp 查詢，請查看最近訊息。",
@@ -2730,13 +3789,33 @@ export async function updateAdminConversation(
   actor: StaffAccess,
 ) {
   const scope = agentScope(actor);
+  const [access] = await queryRows(
+    "SELECT wa_can_read_conversation($1::uuid,$2::uuid) AS allowed",
+    [actor.staffId, input.id],
+  );
+  if (access?.allowed !== true) throw new Response("Forbidden", { status: 403 });
+  const assignments = await import("../whatsapp-enquiries/assignment.server");
+  if (await assignments.assignmentSchemaAvailable()) {
+    const [current] = await queryRows(
+      `SELECT assigned_agent_id FROM whatsapp_conversations WHERE id=$1::uuid AND wa_can_read_conversation($2::uuid,id)`,
+      [input.id, actor.staffId],
+    );
+    if (!current) throw new Response("Forbidden", { status: 403 });
+    if ((current.assigned_agent_id ?? null) !== input.assigned_agent_id) {
+      await assignments.requestConversationAssignment(
+        { conversationId: input.id, staffId: input.assigned_agent_id, reason: "manual" },
+        actor,
+      );
+    }
+    await queryRows(
+      `UPDATE whatsapp_conversations SET status=$2,updated_at=now() WHERE id=$1::uuid AND wa_can_read_conversation($3::uuid,id)`,
+      [input.id, input.status, actor.staffId],
+    );
+    return { ok: true };
+  }
   const rows = await queryRows(
-    `UPDATE whatsapp_conversations SET status = $1, assigned_agent_id = $2, updated_at = now() WHERE id = $3${
-      scope !== null ? " AND assigned_agent_id = $4" : ""
-    } RETURNING id`,
-    scope !== null
-      ? [input.status, input.assigned_agent_id, input.id, scope]
-      : [input.status, input.assigned_agent_id, input.id],
+    `UPDATE whatsapp_conversations SET status = $1, assigned_agent_id = $2, updated_at = now() WHERE id = $3 AND wa_can_read_conversation($4::uuid,id) RETURNING id`,
+    [input.status, input.assigned_agent_id, input.id, actor.staffId],
   );
   if (!rows[0]) {
     if (scope !== null) throw new Response("Forbidden", { status: 403 });
@@ -2749,45 +3828,13 @@ export async function updateAdminConversation(
   return { ok: true };
 }
 
-/**
- * Clear a contact's WhatsApp opt-out.
- *
- * opted_out_whatsapp is written monotonically by the inbound webhook
- * (`opted_out_whatsapp = opted_out_whatsapp OR $7`), and until this existed
- * there was no code path anywhere that could set it back to false. A customer
- * mis-classified as opting out -- which the old substring matcher did to anyone
- * who wrote 「我想取消今日睇樓約會」 -- was blocked from every staff reply and every
- * campaign permanently, with no way back short of a manual SQL statement.
- *
- * Restricted to admin/manager and always audited: this re-enables marketing
- * messages to a real person, so it needs to be attributable. Agents can see the
- * 已拒收 badge but cannot clear it.
- */
+/** Legacy clients must use the evidence workflow; never reset retained marketing flags here. */
 export async function clearContactWhatsappOptOut(
-  input: { contactId: string; reason: string },
+  _input: { contactId: string; reason: string },
   actor: StaffAccess,
 ) {
-  const reason = input.reason.trim();
-  if (!reason) throw new Response("A reason is required to clear an opt-out.", { status: 400 });
-
-  const rows = await queryRows<{ id: unknown; opted_out_whatsapp: unknown }>(
-    `UPDATE crm_contacts
-        SET opted_out_whatsapp = false, updated_at = now()
-      WHERE id = $1::uuid
-        AND opted_out_whatsapp = true
-      RETURNING id, opted_out_whatsapp`,
-    [input.contactId],
-  );
-
-  if (!rows[0]) {
-    // Either no such contact, or it was not opted out to begin with. Both are
-    // no-ops from the caller's point of view; nothing was changed, so nothing
-    // is audited.
-    return { ok: false as const, error: "NOT_OPTED_OUT" };
-  }
-
-  await writeAudit(actor.staffId, "contact.optout.clear", "contact", input.contactId, { reason });
-  return { ok: true as const };
+  const { rejectLegacyWhatsappOptOutReset } = await import("./whatsapp-consent.server");
+  return rejectLegacyWhatsappOptOutReset(actor);
 }
 
 function parseConversationAiMessages(value: unknown) {
@@ -2833,14 +3880,33 @@ export async function listAdminCampaigns(): Promise<AdminCampaignRow[]> {
       a.name AS audience_name,
       count(r.id)::int AS recipients,
       count(r.id) FILTER (WHERE r.status = 'sent')::int AS sent,
-      count(r.id) FILTER (WHERE r.status = 'failed')::int AS failed,
+      count(r.id) FILTER (WHERE r.status = 'failed' AND r.error IS DISTINCT FROM 'WOZTELL_DELIVERY_UNKNOWN')::int AS failed,
+      count(r.id) FILTER (WHERE r.error = 'WOZTELL_DELIVERY_UNKNOWN')::int AS unknown,
+      count(r.id) FILTER (WHERE r.status = 'cancelled')::int AS cancelled,
+      count(r.id) FILTER (WHERE r.status = 'sending' AND r.dispatch_started_at IS NOT NULL)::int AS dispatching,
       count(r.id) FILTER (WHERE r.status = 'blocked')::int AS blocked,
-      count(r.id) FILTER (WHERE r.status IN ('queued', 'sending'))::int AS pending
+      count(r.id) FILTER (WHERE r.status IN ('queued', 'sending') AND r.dispatch_started_at IS NULL)::int AS pending,
+      -- Exactly the preview's retryable (FX-10b Task 4 fix round 1, I3): the
+      -- same eligibility, status and busy gates, so the row's （N） is the number
+      -- the re-queue would move now.
+      CASE WHEN ${campaignRetryStatusSql("c")} AND NOT ${campaignRetryBusySql("c.id")}
+        THEN count(r.id) FILTER (WHERE ${campaignRetryEligibleSql("r", "rc")})
+        ELSE 0 END::int AS retryable_failed,
+      count(r.id) FILTER (WHERE r.status = 'queued' AND r.error = 'WOZTELL_CAMPAIGN_PAUSED')::int AS paused,
+      ${campaignHasDeliveryHistorySql("c")} AS delivery_started,
+      -- FX-10b I2: nothing 「發送…」 could send, counted without the audience
+      -- (so never true while the finish action would refuse).
+      (c.status = 'review' AND ${campaignHasDeliveryHistorySql("c")}
+        AND NOT ${campaignRetryBusySql("c.id")}
+        AND (t.id IS NULL OR t.status NOT LIKE 'active%' OR a.id IS NULL
+          OR count(r.id) FILTER (WHERE ${campaignDispatchableQueuedSql("r", "rc")}) = 0)
+      ) AS finishable
     FROM whatsapp_campaigns c
     LEFT JOIN whatsapp_templates t ON t.id = c.template_id
     LEFT JOIN whatsapp_audiences a ON a.id = c.audience_id
     LEFT JOIN whatsapp_campaign_recipients r ON r.campaign_id = c.id
-    GROUP BY c.id, t.element_name, t.language_code, t.status, a.name
+    LEFT JOIN crm_contacts rc ON rc.id = r.contact_id
+    GROUP BY c.id, t.id, t.element_name, t.language_code, t.status, a.id, a.name
     ORDER BY c.updated_at DESC, c.created_at DESC
     LIMIT 100
     `,
@@ -2849,7 +3915,7 @@ export async function listAdminCampaigns(): Promise<AdminCampaignRow[]> {
 }
 
 export async function fetchAdminBlastOptions() {
-  const [templates, audiences] = await Promise.all([
+  const [templates, audiences, estates, districts, agents] = await Promise.all([
     queryRows(
       // category/description/components are selected so the send confirmation can
       // show staff everything this system knows about the template. The approved
@@ -2857,7 +3923,12 @@ export async function fetchAdminBlastOptions() {
       "SELECT id, element_name, language_code, status, category, description, components FROM whatsapp_templates ORDER BY element_name ASC",
     ),
     queryRows(
-      "SELECT id, name, description, filters FROM whatsapp_audiences ORDER BY name ASC, created_at DESC",
+      "SELECT id, name, description, filters, updated_at FROM whatsapp_audiences ORDER BY name ASC, created_at DESC",
+    ),
+    queryRows("SELECT slug, name_zh, district_slug FROM estates ORDER BY name_zh ASC"),
+    queryRows("SELECT slug, name_zh FROM districts ORDER BY name_zh ASC"),
+    queryRows(
+      "SELECT id, COALESCE(name_zh, name_en, email) AS name, branch FROM staff_users WHERE active=true ORDER BY name ASC",
     ),
   ]);
   return {
@@ -2874,16 +3945,56 @@ export async function fetchAdminBlastOptions() {
       id: stringOrEmpty(row.id),
       name: stringOrEmpty(row.name),
       description: stringOrNull(row.description),
+      updated_at: dateOrNull(row.updated_at),
       // Needed to reopen an audience in the editor; without it "edit" could only
       // ever rename, silently blanking the filters on save.
       filters: normalizeAudienceFilters(parseAudienceFilters(row.filters)),
     })),
+    estates: estates.map((row) => ({
+      slug: stringOrEmpty(row.slug),
+      name: stringOrEmpty(row.name_zh),
+      district_slug: stringOrEmpty(row.district_slug),
+    })),
+    districts: districts.map((row) => ({
+      slug: stringOrEmpty(row.slug),
+      name: stringOrEmpty(row.name_zh),
+    })),
+    agents: agents.map((row) => ({
+      id: stringOrEmpty(row.id),
+      name: stringOrEmpty(row.name),
+      branch: stringOrNull(row.branch),
+    })),
   };
+}
+
+/**
+ * Active, approved templates an agent can send from the WhatsApp inbox once
+ * the 24-hour reply window has closed. Unlike fetchAdminBlastOptions this is
+ * available to the "agent" role too -- the inbox itself is agent-usable, and
+ * gating template listing to admin/manager would leave every agent stuck at
+ * the same dead end the raw window-closed message used to be.
+ */
+export async function fetchAdminWhatsappTemplates() {
+  const templates = await queryRows(
+    `SELECT id, element_name, language_code, category, description, components
+     FROM whatsapp_templates
+     WHERE status LIKE 'active%'
+     ORDER BY element_name ASC`,
+  );
+  return templates.map((row) => ({
+    id: stringOrEmpty(row.id),
+    element_name: stringOrEmpty(row.element_name),
+    language_code: stringOrEmpty(row.language_code),
+    category: stringOrEmpty(row.category),
+    description: stringOrNull(row.description),
+    components: Array.isArray(row.components) ? row.components : [],
+  }));
 }
 
 export async function saveAdminAudience(input: AdminAudienceInput, actor: StaffAccess) {
   requireNonEmpty(input.name, "name");
   const filters = normalizeAudienceFilters(input.filters);
+  await assertAudienceFilterChoices(filters);
   const params = [input.name, input.description, JSON.stringify(filters)];
 
   const rows = input.id
@@ -2949,25 +4060,42 @@ export async function previewAdminAudience(input: {
   filters?: AudienceFilters;
 }): Promise<AdminAudiencePreview> {
   const filters = await resolveAudienceFilters(input);
+  await assertAudienceFilterChoices(filters);
   const rows = await fetchAudienceRecipientRows(filters);
   return summarizeAudienceRows(rows);
 }
 
 export async function saveAdminCampaign(input: AdminCampaignInput, actor: StaffAccess) {
-  requireNonEmpty(input.name, "name");
-  const params = [
-    input.name,
-    input.template_id,
-    input.audience_id,
-    input.status,
-    input.scheduled_at,
-  ];
+  if (!input || !["draft", "review", "scheduled"].includes(input.status)) {
+    return { id: "", error: "INVALID_CAMPAIGN_STATUS" };
+  }
 
+  // FX-17a D-13: 已排期 is never chosen. A new campaign cannot start in it and
+  // an existing one can keep it but not move into it (mirrors the form).
+  if (!input.id && input.status === "scheduled") {
+    return { id: "", error: "INVALID_CAMPAIGN_STATUS" };
+  }
+
+  requireNonEmpty(input.name, "name");
+  // There is no schedule field: a save that omits scheduled_at (or sends "")
+  // keeps the stored value instead of clearing it.
+  const scheduledAt =
+    typeof input.scheduled_at === "string" && input.scheduled_at.trim() ? input.scheduled_at : null;
+  const params = [input.name, input.template_id, input.audience_id, input.status, scheduledAt];
+
+  // Once any recipient may have reached WhatsApp, the template and audience
+  // are frozen (FX-10b): a paused or retried campaign must resume as the same
+  // message to the same people. Renames and status moves stay allowed.
   const rows = input.id
     ? await queryRows(
         `UPDATE whatsapp_campaigns SET name=$1, template_id=$2, audience_id=$3,
-          status=$4::whatsapp_campaign_status, scheduled_at=$5, updated_at=now()
-         WHERE id=$6 RETURNING id`,
+          status=$4::whatsapp_campaign_status,
+          scheduled_at=COALESCE($5::timestamptz, whatsapp_campaigns.scheduled_at), updated_at=now()
+         WHERE id=$6 AND status IN ('draft', 'review', 'scheduled')
+           AND ($4::whatsapp_campaign_status <> 'scheduled' OR status = 'scheduled')
+           AND (NOT ${campaignHasDeliveryHistorySql("whatsapp_campaigns")}
+             OR (template_id IS NOT DISTINCT FROM $2 AND audience_id IS NOT DISTINCT FROM $3))
+         RETURNING id`,
         [...params, input.id],
       )
     : await queryRows(
@@ -2977,7 +4105,21 @@ export async function saveAdminCampaign(input: AdminCampaignInput, actor: StaffA
         [...params, actor.staffId],
       );
 
-  if (input.id && !rows[0]) return { id: "", error: "Not found" };
+  if (input.id && !rows[0]) {
+    const editable = await queryRows(
+      `SELECT c.status, ${campaignHasDeliveryHistorySql("c")} AS has_history
+       FROM whatsapp_campaigns c
+       WHERE c.id=$1 AND c.status IN ('draft', 'review', 'scheduled')`,
+      [input.id],
+    );
+    if (input.status === "scheduled" && editable[0] && editable[0].status !== "scheduled") {
+      return { id: "", error: "INVALID_CAMPAIGN_STATUS" };
+    }
+    if (editable[0]?.has_history === true) {
+      return { id: "", error: "CAMPAIGN_HAS_DELIVERY_HISTORY" };
+    }
+    return { id: "", error: "Not found" };
+  }
   const id = stringOrEmpty(rows[0]?.id);
   await writeAudit(actor.staffId, input.id ? "campaign.update" : "campaign.create", "campaign", id);
   return { id };
@@ -2989,7 +4131,8 @@ export async function materializeCampaignRecipients(campaignId: string, actor: S
 
   const campaigns = await queryRows(
     `
-    SELECT c.id, a.filters
+    SELECT c.id, a.id AS resolved_audience_id, a.filters,
+      ${campaignHasDeliveryHistorySql("c")} AS has_history
     FROM whatsapp_campaigns c
     LEFT JOIN whatsapp_audiences a ON a.id = c.audience_id
     WHERE c.id = $1
@@ -2999,37 +4142,65 @@ export async function materializeCampaignRecipients(campaignId: string, actor: S
   );
   const campaign = campaigns[0];
   if (!campaign) return { ok: false as const, error: "Campaign not found" };
+  if (!campaign.resolved_audience_id) return { ok: false as const, error: "AUDIENCE_NOT_FOUND" };
 
-  const filters = parseAudienceFilters(campaign.filters);
-  const rows = await fetchAudienceRecipientRows(filters);
-  const eligibleContactIds = rows
-    .filter(isEligibleAudienceRow)
-    .map((row) => stringOrEmpty(row.id))
-    .filter(Boolean);
-  const uniqueEligibleContactIds = Array.from(new Set(eligibleContactIds));
+  const { rows, contactIds: uniqueEligibleContactIds } = await campaignAudienceEligibleContactIds(
+    campaign.filters,
+  );
+  // A campaign that may already have reached anyone (FX-10b) is frozen to the
+  // rows it already has: nothing is inserted and no row is revived. Only rows
+  // that are already queued (requeued refusals, paused rows) go forward, so a
+  // re-send can never reach more people than the retry preview showed.
+  const hasHistory = campaign.has_history === true;
 
-  if (uniqueEligibleContactIds.length > 0) {
+  if (hasHistory) {
+    if (uniqueEligibleContactIds.length > 0) {
+      // Clear a stale pause or interruption marker on rows that still qualify.
+      await queryRows(
+        `
+        UPDATE whatsapp_campaign_recipients r
+        SET error = NULL
+        WHERE r.campaign_id = $1::uuid
+          AND r.status = 'queued'
+          AND r.dispatch_started_at IS NULL
+          AND r.error IS NOT NULL
+          AND r.contact_id = ANY($2::uuid[])
+        `,
+        [campaignId, uniqueEligibleContactIds],
+      );
+    }
+  } else if (uniqueEligibleContactIds.length > 0) {
     await queryRows(
       `
       INSERT INTO whatsapp_campaign_recipients (campaign_id, contact_id, status)
       SELECT $1::uuid, contact_id, 'queued'
       FROM unnest($2::uuid[]) AS contact_ids(contact_id)
-      -- 'sent'/'sending' are obviously not re-queueable. WOZTELL_DELIVERY_UNKNOWN
-      -- is the subtle one: it means the provider took the message but never
+      -- Re-checked in this statement's own snapshot: if the first send started
+      -- after has_history was read, nothing is added.
+      WHERE NOT EXISTS (
+        SELECT 1 FROM whatsapp_campaigns hc
+        WHERE hc.id = $1::uuid AND ${campaignHasDeliveryHistorySql("hc")}
+      )
+      -- 'sent'/'sending' are obviously not re-queueable, nor is any row whose
+      -- dispatch was reserved. 'failed' is kept too: a retry-safe refusal goes
+      -- back to the queue only through requeueFailedCampaignRecipients, which
+      -- re-checks consent and is audited. WOZTELL_DELIVERY_UNKNOWN is the
+      -- subtle one: it means the provider took the message but never
       -- confirmed the outcome (a 5xx/timeout, or a 'sending' row reconciled
       -- after 15 minutes -- see campaign-delivery.server.ts). The customer may
       -- well have received it, so re-queueing that recipient risks a second,
-      -- billable WhatsApp message to a real person. Treat it as terminal;
-      -- genuine provider rejections (WOZTELL_PROVIDER_REJECTED) still re-queue.
+      -- billable WhatsApp message to a real person. Treat it as terminal.
       ON CONFLICT (campaign_id, contact_id) DO UPDATE SET
         status = CASE
-          WHEN whatsapp_campaign_recipients.status IN ('sent', 'sending')
+          WHEN whatsapp_campaign_recipients.status IN ('sent', 'sending', 'failed')
+            OR whatsapp_campaign_recipients.dispatch_started_at IS NOT NULL
             OR whatsapp_campaign_recipients.error = 'WOZTELL_DELIVERY_UNKNOWN'
             THEN whatsapp_campaign_recipients.status
           ELSE EXCLUDED.status
         END,
         error = CASE
-          WHEN whatsapp_campaign_recipients.status IN ('sent', 'sending')
+          WHEN whatsapp_campaign_recipients.status IN ('sent', 'sending', 'failed')
+            OR whatsapp_campaign_recipients.dispatch_started_at IS NOT NULL
             OR whatsapp_campaign_recipients.error = 'WOZTELL_DELIVERY_UNKNOWN'
             THEN whatsapp_campaign_recipients.error
           ELSE NULL
@@ -3044,6 +4215,7 @@ export async function materializeCampaignRecipients(campaignId: string, actor: S
     SET status = 'blocked', error = 'No longer eligible for audience'
     WHERE r.campaign_id = $1
       AND r.status = 'queued'
+      AND r.dispatch_started_at IS NULL
       AND r.contact_id <> ALL($2::uuid[])
     `,
     [campaignId, uniqueEligibleContactIds],
@@ -3052,6 +4224,19 @@ export async function materializeCampaignRecipients(campaignId: string, actor: S
   const summary = summarizeAudienceRows(rows);
   await writeAudit(actor.staffId, "campaign.recipients", "campaign", campaignId, summary);
   return { ok: true as const, ...summary };
+}
+
+/** The audience's eligible contact ids, exactly as materialise computes them. */
+async function campaignAudienceEligibleContactIds(filtersValue: unknown) {
+  const rows = await fetchAudienceRecipientRows(parseAudienceFilters(filtersValue));
+  const contactIds = Array.from(
+    new Set(
+      uniqueEligibleAudienceRows(rows)
+        .map((row) => stringOrEmpty(row.id))
+        .filter(Boolean),
+    ),
+  );
+  return { rows, contactIds };
 }
 
 export async function validateAdminCampaignQueueability(id: string) {
@@ -3079,7 +4264,18 @@ export async function validateAdminCampaignQueueability(id: string) {
   return { ok: true as const };
 }
 
-export async function sendAdminCampaignQueue(id: string, actor: StaffAccess) {
+/**
+ * 「發送…」: materialise, then queue. `expectedCount` is the number the
+ * confirmation showed (the send preview's `sendable`). For a campaign with
+ * delivery history the server's own count after materialise is authoritative:
+ * if it differs, nothing is queued and the result is SEND_COUNT_CHANGED with
+ * the current number (FX-10b final fix wave), as RETRY_COUNT_CHANGED does.
+ */
+export async function sendAdminCampaignQueue(
+  id: string,
+  actor: StaffAccess,
+  options: { expectedCount?: number | null } = {},
+) {
   const validation = await validateAdminCampaignQueueability(id);
   if (!validation.ok) return validation;
 
@@ -3087,21 +4283,31 @@ export async function sendAdminCampaignQueue(id: string, actor: StaffAccess) {
   if (!materialization.ok)
     return { ok: false as const, error: materialization.error, materialization };
 
-  const result = await queueAdminCampaign(id, actor);
+  const result = await queueAdminCampaign(id, actor, options);
   return { ...result, materialization };
 }
 
-export async function queueAdminCampaign(id: string, actor: StaffAccess) {
+/** A non-negative safe integer, or null (missing or malformed never matches). */
+function expectedSendCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+// Module-private (FX-19a-2): the only way to queue a campaign is
+// sendAdminCampaignQueue, which validates and re-materialises recipients first.
+async function queueAdminCampaign(
+  id: string,
+  actor: StaffAccess,
+  options: { expectedCount?: number | null } = {},
+) {
   const rows = await queryRows(
     `
     SELECT
       c.id,
       c.status,
       t.status AS template_status,
+      ${campaignHasDeliveryHistorySql("c")} AS has_history,
       count(r.id) FILTER (
-        WHERE NULLIF(contact.normalized_phone, '') IS NOT NULL
-          AND contact.opt_in_whatsapp = true
-          AND contact.opted_out_whatsapp = false
+        WHERE ${campaignDispatchableQueuedSql("r", "contact")}
       )::int AS eligible_recipients
     FROM whatsapp_campaigns c
     LEFT JOIN whatsapp_templates t ON t.id = c.template_id
@@ -3122,136 +4328,744 @@ export async function queueAdminCampaign(id: string, actor: StaffAccess) {
     eligibleRecipients: Number(row.eligible_recipients ?? 0),
   });
   if (!check.ok) return { ok: false as const, error: check.reason };
+  const eligibleNow = Number(row.eligible_recipients ?? 0);
+  // With delivery history the confirmation must have shown exactly this many.
+  // A missing count never matches, so nothing is queued.
+  const hasHistory = row.has_history === true;
+  const expected = expectedSendCount(options.expectedCount);
+  if (hasHistory && expected !== eligibleNow) {
+    return { ok: false as const, error: "SEND_COUNT_CHANGED" as const, sendable: eligibleNow };
+  }
 
   // TOCTOU hardening: the eligibility predicate above can go stale between the
   // SELECT and the writes (a concurrent cancel/materialize could change the
   // campaign status or recipients). Re-assert the entire predicate inside the
-  // status flip's WHERE clause and run both writes in one atomic transaction so
-  // they cannot half-apply. The recipient update is gated on the campaign
-  // actually being 'queued' (set by the first statement in the same tx).
+  // status flip's WHERE clause. Recipient timestamps, delivery job, and audit
+  // all depend on flipped, so the four writes commit or roll back together.
   const sql = getSql();
   const [flipped] = await sql.transaction((tx) => [
     tx.query(
       `
-      UPDATE whatsapp_campaigns c
-      SET status = 'queued', reviewed_by = $1, reviewed_at = now(), updated_at = now()
-      FROM whatsapp_templates t
-      WHERE c.id = $2
-        -- Must match canQueueAdminCampaign's own gate. This previously also
-        -- accepted 'draft', so a concurrent save-back-to-draft mid-queue still
-        -- sent: the re-assert that exists to close the TOCTOU window was
-        -- letting through the exact state the check above rejects.
-        AND c.status IN ('review', 'scheduled')
-        AND t.id = c.template_id
-        AND t.status LIKE 'active%'
-        AND EXISTS (
-          SELECT 1
-          FROM whatsapp_campaign_recipients r
-          JOIN crm_contacts contact ON contact.id = r.contact_id
-          WHERE r.campaign_id = c.id
-            AND r.status = 'queued'
-            AND NULLIF(contact.normalized_phone, '') IS NOT NULL
-            AND contact.opt_in_whatsapp = true
-            AND contact.opted_out_whatsapp = false
-        )
-      RETURNING c.id, c.reviewed_at
+      WITH flipped AS (
+        UPDATE whatsapp_campaigns c
+        SET status = 'queued', reviewed_by = $1,
+            reviewed_at = GREATEST(
+              clock_timestamp(),
+              COALESCE(c.reviewed_at + interval '1 millisecond', clock_timestamp())
+            ),
+            updated_at = now()
+        FROM whatsapp_templates t
+        WHERE c.id = $2
+          AND c.status IN ('review', 'scheduled')
+          AND t.id = c.template_id
+          AND t.status LIKE 'active%'
+          AND EXISTS (SELECT 1 FROM whatsapp_audiences a WHERE a.id = c.audience_id)
+          AND EXISTS (
+            SELECT 1
+            FROM whatsapp_campaign_recipients r
+            JOIN crm_contacts contact ON contact.id = r.contact_id
+            WHERE r.campaign_id = c.id
+              AND ${campaignDispatchableQueuedSql("r", "contact")}
+          )
+          -- The confirmed count, re-checked in this statement (history only).
+          AND ($4::int IS NULL OR (
+            SELECT count(*)
+            FROM whatsapp_campaign_recipients r
+            JOIN crm_contacts contact ON contact.id = r.contact_id
+            WHERE r.campaign_id = c.id
+              AND ${campaignDispatchableQueuedSql("r", "contact")}
+          ) = $4::int)
+        RETURNING c.id, c.reviewed_at
+      ), recipients AS (
+        UPDATE whatsapp_campaign_recipients r
+        SET queued_at = COALESCE(r.queued_at, now())
+        WHERE r.campaign_id IN (SELECT id FROM flipped)
+          AND r.status = 'queued'
+        RETURNING r.id
+      ), enqueued AS (
+        INSERT INTO ops_jobs
+          (job_type, payload_version, payload, status, max_attempts, run_after,
+           idempotency_key, actor_staff_id)
+        SELECT 'woztell.campaign.deliver', 1,
+               jsonb_build_object('campaignId', flipped.id::text),
+               'queued', 5, now(),
+               'woztell.campaign.deliver:' || flipped.id::text || ':' ||
+                 floor(extract(epoch from flipped.reviewed_at) * 1000)::bigint::text,
+               $1
+        FROM flipped
+        WHERE true
+        ON CONFLICT (idempotency_key) DO UPDATE
+          SET idempotency_key = EXCLUDED.idempotency_key
+        RETURNING id, status
+      ), audited AS (
+        INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+        SELECT $1, 'campaign.queue', 'campaign', flipped.id,
+               jsonb_build_object('eligibleRecipients', $3::integer)
+        FROM flipped
+        RETURNING id
+      )
+      SELECT flipped.id, flipped.reviewed_at, enqueued.id AS job_id,
+             enqueued.status AS job_status,
+             (SELECT count(*) FROM recipients) AS recipients_marked,
+             (SELECT count(*) FROM audited) AS audit_rows
+      FROM flipped CROSS JOIN enqueued
       `,
-      [actor.staffId, id],
-    ),
-    tx.query(
-      `
-      UPDATE whatsapp_campaign_recipients
-      SET queued_at = COALESCE(queued_at, now())
-      WHERE campaign_id = $1
-        AND status = 'queued'
-        AND EXISTS (
-          SELECT 1 FROM whatsapp_campaigns c WHERE c.id = $1 AND c.status = 'queued'
-        )
-      `,
-      [id],
+      [actor.staffId, id, eligibleNow, hasHistory ? expected : null],
     ),
   ]);
 
   if (!Array.isArray(flipped) || !flipped[0]) {
     // Lost the race (campaign was cancelled/changed concurrently) or no longer
-    // eligible. Nothing was committed.
+    // eligible. Nothing was committed. A changed count is reported as such.
+    if (hasHistory) {
+      const [recount] = await queryRows(
+        `SELECT count(*)::int AS n FROM whatsapp_campaign_recipients r
+         JOIN crm_contacts contact ON contact.id = r.contact_id
+         WHERE r.campaign_id = $1::uuid AND ${campaignDispatchableQueuedSql("r", "contact")}`,
+        [id],
+      );
+      const now = Number(recount?.n ?? 0);
+      if (now !== expected) {
+        return { ok: false as const, error: "SEND_COUNT_CHANGED" as const, sendable: now };
+      }
+    }
     return { ok: false as const, error: "CAMPAIGN_NOT_ELIGIBLE" };
   }
 
-  await writeAudit(actor.staffId, "campaign.queue", "campaign", id, {
-    eligibleRecipients: Number(row.eligible_recipients ?? 0),
-  });
+  // The delivery job is committed with the status flip above. Signal only
+  // after that transaction succeeds; the wake path performs no idle polling.
+  wakeAfterCommit("general");
+  return {
+    ok: true as const,
+    queueRunAt: rowDate(flipped[0].reviewed_at),
+    jobId: stringOrEmpty(flipped[0].job_id),
+    jobStatus: stringOrEmpty(flipped[0].job_status),
+    /** The eligible queued recipients this approval sent to delivery (also audited). */
+    queuedRecipients: eligibleNow,
+  };
+}
 
-  // reviewed_at is re-stamped on every queue flip, so it identifies THIS queue
-  // run. Callers fold it into the job's idempotency key: two enqueues of the
-  // same run collapse to one job (what idempotency is for), while a later
-  // re-queue of the same campaign gets a fresh key and therefore a fresh job
-  // row. Without it the key was campaign-stable, so once a job reached a
-  // terminal state the ON CONFLICT no-op handed back the dead row forever and
-  // the campaign could never be sent again.
-  return { ok: true as const, queueRunAt: rowDate(flipped[0].reviewed_at) };
+/**
+ * Test-only handle on the module-private queue step. The owned DB suites
+ * exercise its own guards (status, consent, count, concurrency) directly;
+ * production code must call sendAdminCampaignQueue, and
+ * admin-data.contract.test.mjs fails if any non-test file names this.
+ */
+export const queueAdminCampaignForTests = queueAdminCampaign;
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export { CAMPAIGN_RETRY_CONTACT_CHANGED };
+
+function requireCampaignRetryRole(actor: StaffAccess) {
+  if (!actor?.roles?.some((role) => role === "admin" || role === "manager")) {
+    throw new Response("Forbidden", { status: 403 });
+  }
+}
+
+// Consent, contact-unchanged, primary-phone and busy predicates live in
+// campaign-retry.ts so the list, the previews and the re-queue share one
+// definition (FX-10b Task 4 fix round 1).
+const CAMPAIGN_RETRY_BUSY_SQL = campaignRetryBusySql("$1::uuid");
+
+/**
+ * What a retry of this campaign would do, for the 重新發送 confirmation.
+ * `retryable` is exactly what requeueFailedCampaignRecipients would move now.
+ * No phone, member id or normalized_phone is selected; a name that looks like
+ * a phone number is withheld.
+ */
+export async function fetchCampaignRetryPreview(
+  campaignId: string,
+  actor: StaffAccess,
+): Promise<AdminCampaignRetryPreview> {
+  requireCampaignRetryRole(actor);
+  const empty: AdminCampaignRetryPreview = {
+    campaignId,
+    status: "",
+    retryable: 0,
+    alreadyQueued: 0,
+    excludedOptedOut: 0,
+    excludedDuplicatePhone: 0,
+    excludedContactChanged: 0,
+    exclusions: [],
+    unknownTotal: 0,
+    unknown: [],
+  };
+  if (!UUID_PATTERN.test(campaignId)) return empty;
+  const [summaryRows, unknownRows] = await Promise.all([
+    queryRows(
+      `
+      WITH candidate AS (
+        SELECT
+          ${campaignRetryConsentSql("contact")} AS consent_ok,
+          ${campaignRetryContactUnchangedSql("r", "contact")} AS unchanged,
+          ${campaignRecipientPrimarySql("r", "contact")} AS primary_row
+        FROM whatsapp_campaign_recipients r
+        JOIN crm_contacts contact ON contact.id = r.contact_id
+        WHERE r.campaign_id = $1::uuid AND ${retryableFailedRecipientSql("r")}
+      )
+      SELECT
+        c.status,
+        CASE WHEN ${campaignRetryStatusSql("c")} AND NOT ${CAMPAIGN_RETRY_BUSY_SQL}
+          THEN (SELECT count(*) FROM candidate WHERE consent_ok AND unchanged AND primary_row)
+          ELSE 0 END::int AS retryable,
+        (SELECT count(*) FROM candidate WHERE NOT consent_ok)::int AS excluded_opted_out,
+        (SELECT count(*) FROM candidate WHERE consent_ok AND NOT unchanged)::int
+          AS excluded_contact_changed,
+        (SELECT count(*) FROM candidate WHERE consent_ok AND unchanged AND NOT primary_row)::int
+          AS excluded_duplicate_phone,
+        (SELECT count(*) FROM whatsapp_campaign_recipients q
+          JOIN crm_contacts qc ON qc.id = q.contact_id
+          WHERE q.campaign_id = $1::uuid
+            AND ${campaignDispatchableQueuedSql("q", "qc")})::int AS already_queued,
+        (SELECT count(*) FROM whatsapp_campaign_recipients u
+          WHERE u.campaign_id = $1::uuid AND u.error = 'WOZTELL_DELIVERY_UNKNOWN')::int
+          AS unknown_total
+      FROM whatsapp_campaigns c
+      WHERE c.id = $1::uuid
+      `,
+      [campaignId],
+    ),
+    queryRows(
+      `
+      SELECT r.id,
+        CASE WHEN regexp_replace(translate(contact.name, '０１２３４５６７８９', '0123456789'),
+            '[^0-9]', '', 'g') ~ '[0-9]{6,}'
+          THEN NULL ELSE contact.name END AS name,
+        r.dispatch_started_at
+      FROM whatsapp_campaign_recipients r
+      JOIN crm_contacts contact ON contact.id = r.contact_id
+      WHERE r.campaign_id = $1::uuid AND r.error = 'WOZTELL_DELIVERY_UNKNOWN'
+      ORDER BY r.dispatch_started_at ASC NULLS LAST, r.id ASC
+      LIMIT 100
+      `,
+      [campaignId],
+    ),
+  ]);
+  const summary = summaryRows[0];
+  if (!summary) return empty;
+  return {
+    campaignId,
+    status: stringOrEmpty(summary.status),
+    retryable: Number(summary.retryable ?? 0),
+    alreadyQueued: Number(summary.already_queued ?? 0),
+    excludedOptedOut: Number(summary.excluded_opted_out ?? 0),
+    excludedDuplicatePhone: Number(summary.excluded_duplicate_phone ?? 0),
+    excludedContactChanged: Number(summary.excluded_contact_changed ?? 0),
+    exclusions: (
+      [
+        ["OPTED_OUT", summary.excluded_opted_out],
+        ["DUPLICATE_PHONE", summary.excluded_duplicate_phone],
+        [CAMPAIGN_RETRY_CONTACT_CHANGED, summary.excluded_contact_changed],
+      ] as const
+    )
+      .map(([reason, value]) => ({ reason, count: Number(value ?? 0) }))
+      .filter((exclusion) => exclusion.count > 0),
+    unknownTotal: Number(summary.unknown_total ?? 0),
+    unknown: unknownRows.map((row) => ({
+      recipientId: stringOrEmpty(row.id),
+      name: stringOrNull(row.name),
+      dispatchedAt: dateOrNull(row.dispatch_started_at),
+    })),
+  };
+}
+
+/**
+ * What 「發送…」 would dispatch now (FX-10b Task 4 fix round 1, I1). For a
+ * campaign with delivery history, materialise adds nobody and blocks queued
+ * rows that left the audience, and delivery re-checks consent, identity and
+ * the primary-phone rule. So the exact count is the queued, never-dispatched
+ * rows that pass campaignDispatchableQueuedSql and are still in the audience.
+ * Without history the audience preview is the count, so `sendable` is null.
+ */
+export async function fetchCampaignSendPreview(
+  campaignId: string,
+  actor: StaffAccess,
+): Promise<AdminCampaignSendPreview> {
+  requireCampaignRetryRole(actor);
+  const none: AdminCampaignSendPreview = {
+    campaignId,
+    deliveryStarted: false,
+    sendable: null,
+    finishable: false,
+  };
+  if (!UUID_PATTERN.test(campaignId)) return none;
+  const state = await campaignSendState(campaignId);
+  if (!state || !state.hasHistory) return none;
+  return {
+    campaignId,
+    deliveryStarted: true,
+    sendable: state.sendable,
+    finishable: state.finishable,
+  };
+}
+
+/**
+ * What 「發送…」 could send now for one campaign, by the server's own count:
+ * queued, never-dispatched rows that pass delivery's checks and are still in
+ * the audience. `sendable` is that count, as the send preview shows it.
+ * `nothingSendable` also holds for an inactive template or a missing
+ * audience, where 「發送…」 is refused whatever the count.
+ */
+async function campaignSendState(campaignId: string) {
+  const [campaign] = await queryRows(
+    `
+    SELECT c.status, a.id AS resolved_audience_id, a.filters, t.status AS template_status,
+      ${campaignHasDeliveryHistorySql("c")} AS has_history,
+      ${campaignRetryBusySql("c.id")} AS busy
+    FROM whatsapp_campaigns c
+    LEFT JOIN whatsapp_audiences a ON a.id = c.audience_id
+    LEFT JOIN whatsapp_templates t ON t.id = c.template_id
+    WHERE c.id = $1::uuid
+    `,
+    [campaignId],
+  );
+  if (!campaign) return null;
+  const hasHistory = campaign.has_history === true;
+  const contactIds =
+    hasHistory && campaign.resolved_audience_id
+      ? (await campaignAudienceEligibleContactIds(campaign.filters)).contactIds
+      : [];
+  const [row] = hasHistory
+    ? await queryRows(
+        `
+        SELECT count(*)::int AS sendable
+        FROM whatsapp_campaign_recipients r
+        JOIN crm_contacts contact ON contact.id = r.contact_id
+        WHERE r.campaign_id = $1::uuid
+          AND r.contact_id = ANY($2::uuid[])
+          AND ${campaignDispatchableQueuedSql("r", "contact")}
+        `,
+        [campaignId, contactIds],
+      )
+    : [];
+  const sendable = Number(row?.sendable ?? 0);
+  const templateActive = stringOrEmpty(campaign.template_status).startsWith("active");
+  const nothingSendable = !templateActive || !campaign.resolved_audience_id || sendable === 0;
+  const status = stringOrEmpty(campaign.status);
+  const busy = campaign.busy === true;
+  return {
+    status,
+    hasHistory,
+    busy,
+    sendable,
+    contactIds,
+    nothingSendable,
+    finishable: status === "review" && hasHistory && !busy && nothingSendable,
+  };
+}
+
+const FINISH_AUDIT_ACTION = "campaign.finished_without_sending";
+
+/**
+ * Closes a campaign stuck in 待審核 (FX-10b final fix wave, I2): it has
+ * delivery history but nothing 「發送…」 could send (every waiting row became
+ * ineligible, or the template or audience is gone). Cancelling would relabel
+ * a campaign that really sent as 已取消, so instead the leftover waiting rows
+ * are blocked as CAMPAIGN_FINISHED_NOT_SENDABLE and the campaign gets the
+ * status classifyCampaignDeliveryStatus gives: completed, or failed if nothing
+ * was sent. Nothing is sent and no job is enqueued.
+ *
+ * Refused unless the campaign is in review, has history, is not busy, and the
+ * server counts zero sendable rows. The write runs under the campaign lock and
+ * re-checks the counts it was classified from, so a concurrent change answers
+ * FINISH_STATE_CHANGED. A repeat after a finish answers alreadyFinished. The
+ * audit carries the campaign id and counts only.
+ */
+export async function finishCampaignWithoutSending(
+  input: { campaignId: string },
+  actor: StaffAccess,
+): Promise<AdminCampaignFinishResult> {
+  requireCampaignRetryRole(actor);
+  const campaignId = String(input?.campaignId ?? "");
+  if (!UUID_PATTERN.test(campaignId)) return { ok: false, error: "Campaign not found" };
+  const state = await campaignSendState(campaignId);
+  if (!state) return { ok: false, error: "Campaign not found" };
+  const [counts] = await queryRows(
+    `
+    SELECT count(*)::int AS total,
+      count(*) FILTER (WHERE status = 'queued')::int AS queued,
+      count(*) FILTER (WHERE status = 'sent')::int AS sent,
+      count(*) FILTER (WHERE status = 'failed')::int AS failed,
+      count(*) FILTER (WHERE status = 'blocked')::int AS blocked,
+      EXISTS (SELECT 1 FROM audit_logs
+        WHERE action = '${FINISH_AUDIT_ACTION}' AND subject_type = 'campaign'
+          AND subject_id = $1::uuid) AS finished_before
+    FROM whatsapp_campaign_recipients WHERE campaign_id = $1::uuid
+    `,
+    [campaignId],
+  );
+  if ((state.status === "completed" || state.status === "failed") && counts?.finished_before) {
+    return { ok: true, status: state.status, blocked: 0, alreadyFinished: true };
+  }
+  if (state.status !== "review" || !state.hasHistory) {
+    return { ok: false, error: "CAMPAIGN_NOT_FINISHABLE" };
+  }
+  if (state.busy) return { ok: false, error: "CAMPAIGN_STILL_SENDING" };
+  if (!state.nothingSendable) {
+    return { ok: false, error: "CAMPAIGN_HAS_SENDABLE", sendable: state.sendable };
+  }
+  const total = Number(counts?.total ?? 0);
+  const queued = Number(counts?.queued ?? 0);
+  const failed = Number(counts?.failed ?? 0);
+  const blocked = Number(counts?.blocked ?? 0);
+  const sent = Number(counts?.sent ?? 0);
+  // After the finish nothing is queued or sending: the leftovers are blocked.
+  const nextStatus = classifyCampaignDeliveryStatus({
+    queuedRecipients: 0,
+    sendingRecipients: 0,
+    totalRecipients: total,
+    failedRecipients: failed,
+    blockedRecipients: blocked + queued,
+  });
+  if (nextStatus !== "completed" && nextStatus !== "failed") {
+    return { ok: false, error: "CAMPAIGN_NOT_FINISHABLE" };
+  }
+  const results = await transactionRows([
+    {
+      // The lock. The statement below starts a fresh snapshot after it.
+      statement: "SELECT id FROM whatsapp_campaigns WHERE id = $1::uuid FOR UPDATE",
+      params: [campaignId],
+    },
+    {
+      statement: `
+      WITH c AS (
+        SELECT c.id, c.status, c.template_id, c.audience_id
+        FROM whatsapp_campaigns c WHERE c.id = $1::uuid
+      ), counts AS (
+        SELECT count(*)::int AS total,
+          count(*) FILTER (WHERE status = 'queued')::int AS queued,
+          count(*) FILTER (WHERE status = 'sending')::int AS sending,
+          count(*) FILTER (WHERE status = 'sent')::int AS sent,
+          count(*) FILTER (WHERE status = 'failed')::int AS failed,
+          count(*) FILTER (WHERE status = 'blocked')::int AS blocked
+        FROM whatsapp_campaign_recipients WHERE campaign_id = $1::uuid
+      ), ok AS (
+        SELECT c.id FROM c, counts
+        WHERE c.status = 'review' AND ${campaignHasDeliveryHistorySql("c")}
+          AND NOT ${campaignRetryBusySql("$1::uuid")}
+          AND counts.total = $3 AND counts.queued = $4 AND counts.sending = 0
+          AND counts.failed = $5 AND counts.blocked = $6 AND counts.sent = $7
+          AND (
+            NOT EXISTS (SELECT 1 FROM whatsapp_templates t
+              WHERE t.id = c.template_id AND t.status LIKE 'active%')
+            OR NOT EXISTS (SELECT 1 FROM whatsapp_audiences a WHERE a.id = c.audience_id)
+            OR NOT EXISTS (
+              SELECT 1 FROM whatsapp_campaign_recipients q
+              JOIN crm_contacts qc ON qc.id = q.contact_id
+              WHERE q.campaign_id = c.id AND q.contact_id = ANY($8::uuid[])
+                AND ${campaignDispatchableQueuedSql("q", "qc")}
+            )
+          )
+      ), closed AS (
+        UPDATE whatsapp_campaign_recipients r
+        SET status = 'blocked', error = '${CAMPAIGN_FINISHED_NOT_SENDABLE}'
+        WHERE r.campaign_id IN (SELECT id FROM ok)
+          AND r.status = 'queued' AND r.dispatch_started_at IS NULL
+        RETURNING r.id
+      ), flipped AS (
+        UPDATE whatsapp_campaigns w
+        SET status = $9::whatsapp_campaign_status, updated_at = now()
+        FROM ok WHERE w.id = ok.id
+        RETURNING w.id
+      ), audited AS (
+        INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+        SELECT $2::uuid, '${FINISH_AUDIT_ACTION}', 'campaign', f.id,
+          jsonb_build_object(
+            'campaignId', f.id::text,
+            'status', $9::text,
+            'blocked', (SELECT count(*) FROM closed),
+            'total', $3::int,
+            'sent', $7::int,
+            'failed', $5::int,
+            'previouslyBlocked', $6::int
+          )
+        FROM flipped f
+        RETURNING id
+      )
+      SELECT (SELECT count(*) FROM flipped)::int AS flipped,
+        (SELECT count(*) FROM closed)::int AS closed,
+        (SELECT count(*) FROM audited)::int AS audited
+      `,
+      params: [
+        campaignId,
+        actor.staffId,
+        total,
+        queued,
+        failed,
+        blocked,
+        sent,
+        state.contactIds,
+        nextStatus,
+      ],
+    },
+  ]);
+  const row = (results[1] as Record<string, unknown>[] | undefined)?.[0];
+  if (!row || Number(row.flipped ?? 0) !== 1) return { ok: false, error: "FINISH_STATE_CHANGED" };
+  return { ok: true, status: nextStatus, blocked: Number(row.closed ?? 0) };
+}
+
+/**
+ * Puts the definitely refused recipients of this campaign back in the queue
+ * and returns the campaign to 待審核 (FX-10b). It never sends, never enqueues a
+ * job and never wakes the runner: a manager or admin must queue it again
+ * through the normal 「發送…」 approval (queueAdminCampaign).
+ *
+ * Only rows matching retryableFailedRecipientSql (failed, never dispatched,
+ * a retry-safe code) whose contact still passes consent, identity and the
+ * one-row-per-phone rule, and has not changed since the refused attempt
+ * (campaignRetryContactUnchangedSql), move. Never: new audience members, 結果未明
+ * (WOZTELL_DELIVERY_UNKNOWN), sent/sending rows, or a row with a dispatch
+ * reservation. The campaign row lock serialises concurrent calls, and the
+ * write re-reads in a fresh snapshot, so a repeat finds NOTHING_TO_RETRY.
+ *
+ * `expectedCount` is the number the user confirmed (the preview's retryable).
+ * If the rows that would move now differ in number, nothing moves and the
+ * result is RETRY_COUNT_CHANGED with the current count, so the confirmation
+ * can never authorise a different number than it showed.
+ */
+export async function requeueFailedCampaignRecipients(
+  input: { campaignId: string; expectedCount: number },
+  actor: StaffAccess,
+): Promise<AdminCampaignRequeueResult> {
+  requireCampaignRetryRole(actor);
+  const campaignId = String(input?.campaignId ?? "");
+  if (!UUID_PATTERN.test(campaignId)) return { ok: false, error: "Campaign not found" };
+  // A missing or malformed count can never match, so nothing moves.
+  const expectedCount =
+    Number.isSafeInteger(input?.expectedCount) && input.expectedCount >= 0
+      ? input.expectedCount
+      : -1;
+  const results = await transactionRows([
+    {
+      // The lock. The statement below starts a fresh snapshot after it.
+      statement: "SELECT id, status FROM whatsapp_campaigns WHERE id = $1::uuid FOR UPDATE",
+      params: [campaignId],
+    },
+    {
+      statement: `
+      WITH c AS (
+        -- FX-10b I2: a requeue that 發送… could never send is refused up front.
+        SELECT c.id, c.status,
+          EXISTS (SELECT 1 FROM whatsapp_templates t
+            WHERE t.id = c.template_id AND t.status LIKE 'active%') AS template_ok,
+          EXISTS (SELECT 1 FROM whatsapp_audiences a WHERE a.id = c.audience_id) AS audience_ok
+        FROM whatsapp_campaigns c WHERE c.id = $1::uuid
+      ), busy AS (
+        SELECT ${CAMPAIGN_RETRY_BUSY_SQL} AS busy
+      ), pick AS (
+        SELECT r.id
+        FROM whatsapp_campaign_recipients r
+        JOIN c ON c.id = r.campaign_id
+        JOIN crm_contacts contact ON contact.id = r.contact_id, busy
+        WHERE ${campaignRetryStatusSql("c")} AND NOT busy.busy
+          AND c.template_ok AND c.audience_ok
+          AND ${campaignRetryEligibleSql("r", "contact")}
+        FOR UPDATE OF r
+      ), picked AS (
+        SELECT count(*)::int AS n FROM pick
+      ), requeued AS (
+        UPDATE whatsapp_campaign_recipients r
+        SET status = 'queued', error = NULL, queued_at = NULL,
+            claim_job_id = NULL, claim_worker_id = NULL, claim_attempt = NULL,
+            dispatch_job_id = NULL, dispatch_worker_id = NULL, dispatch_attempt = NULL,
+            -- Re-review N1: a row refused before the attempted_identity
+            -- migration gets the digest now. pick already requires the contact
+            -- unchanged since the claim, so this is the identity attempted.
+            attempted_identity = COALESCE(
+              r.attempted_identity,
+              ${campaignContactIdentityDigestSql("requeued_contact")}
+            )
+        FROM pick, picked, crm_contacts requeued_contact
+        WHERE r.id = pick.id AND requeued_contact.id = r.contact_id
+          AND ${retryableFailedRecipientSql("r")}
+          AND picked.n = $3::int
+        RETURNING r.id
+      ), flipped AS (
+        UPDATE whatsapp_campaigns w SET status = 'review', updated_at = now()
+        FROM c
+        WHERE w.id = c.id AND EXISTS (SELECT 1 FROM requeued)
+        RETURNING w.id, c.status AS previous_status
+      ), excluded AS (
+        SELECT
+          count(*) FILTER (WHERE x.error = 'WOZTELL_DELIVERY_UNKNOWN')::int AS unknown,
+          count(*) FILTER (
+            WHERE x.status = 'failed' AND x.error IS DISTINCT FROM 'WOZTELL_DELIVERY_UNKNOWN'
+          )::int AS other,
+          count(*) FILTER (
+            WHERE ${retryableFailedRecipientSql("x")}
+              AND ${campaignRetryConsentSql("xc")}
+              AND NOT ${campaignRetryContactUnchangedSql("x", "xc")}
+          )::int AS contact_changed
+        FROM whatsapp_campaign_recipients x
+        JOIN crm_contacts xc ON xc.id = x.contact_id
+        WHERE x.campaign_id = $1::uuid AND x.id NOT IN (SELECT id FROM requeued)
+      ), audited AS (
+        INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+        SELECT $2::uuid, '${CAMPAIGN_REQUEUE_AUDIT_ACTION}', 'campaign', f.id,
+          jsonb_build_object(
+            'requeued', (SELECT count(*) FROM requeued),
+            'previousStatus', f.previous_status,
+            'excludedUnknown', e.unknown,
+            'excludedOther', e.other,
+            'excludedContactChanged', e.contact_changed
+          )
+        FROM flipped f CROSS JOIN excluded e
+        RETURNING id
+      )
+      SELECT c.status, c.template_ok, c.audience_ok, busy.busy,
+        (SELECT count(*) FROM requeued)::int AS requeued,
+        picked.n AS picked, e.unknown, e.other, e.contact_changed
+      FROM c, busy, picked, excluded e
+      `,
+      params: [campaignId, actor.staffId, expectedCount],
+    },
+  ]);
+  const row = (results[1] as Record<string, unknown>[] | undefined)?.[0];
+  if (!row) return { ok: false, error: "Campaign not found" };
+  if (row.busy === true) return { ok: false, error: "CAMPAIGN_STILL_SENDING" };
+  if (!(CAMPAIGN_RETRY_STATUSES as readonly string[]).includes(stringOrEmpty(row.status))) {
+    return { ok: false, error: "CAMPAIGN_NOT_RETRYABLE" };
+  }
+  if (row.template_ok !== true) return { ok: false, error: "TEMPLATE_NOT_ACTIVE" };
+  if (row.audience_ok !== true) return { ok: false, error: "AUDIENCE_NOT_FOUND" };
+  const picked = Number(row.picked ?? 0);
+  if (picked === 0) return { ok: false, error: "NOTHING_TO_RETRY" };
+  if (picked !== expectedCount) {
+    return { ok: false, error: "RETRY_COUNT_CHANGED", retryable: picked };
+  }
+  const requeued = Number(row.requeued ?? 0);
+  if (requeued === 0) return { ok: false, error: "NOTHING_TO_RETRY" };
+  return {
+    ok: true,
+    requeued,
+    excludedUnknown: Number(row.unknown ?? 0),
+    excludedOther: Number(row.other ?? 0),
+    excludedContactChanged: Number(row.contact_changed ?? 0),
+  };
 }
 
 export async function cancelAdminCampaign(id: string, actor: StaffAccess) {
   const rows = await queryRows(
-    "UPDATE whatsapp_campaigns SET status = 'cancelled', updated_at = now() WHERE id = $1 RETURNING id",
-    [id],
+    `WITH cancelled AS (
+       UPDATE whatsapp_campaigns
+       SET status = 'cancelled', updated_at = now()
+       WHERE id = $1::uuid
+         AND status IN ('draft', 'review', 'scheduled', 'queued', 'sending')
+       RETURNING id
+     ), recipients AS (
+       UPDATE whatsapp_campaign_recipients r
+       SET status = 'cancelled', error = 'CAMPAIGN_CANCELLED'
+       WHERE r.campaign_id IN (SELECT id FROM cancelled)
+         AND r.status IN ('queued', 'sending')
+         AND r.dispatch_started_at IS NULL
+       RETURNING r.id
+     ), audited AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $2::uuid, 'campaign.cancel', 'campaign', id,
+         jsonb_build_object('dispatchBoundary', 'dispatch_started_at')
+       FROM cancelled
+       RETURNING id
+     )
+     SELECT cancelled.id,
+       (SELECT count(*) FROM recipients) AS recipients_cancelled,
+       (SELECT count(*) FROM audited) AS audit_rows
+     FROM cancelled`,
+    [id, actor.staffId],
   );
   if (!rows[0]) return { ok: false, error: "Not found" };
-  await queryRows(
-    "UPDATE whatsapp_campaign_recipients SET status = 'cancelled' WHERE campaign_id = $1 AND status = 'queued'",
-    [id],
-  );
-  await writeAudit(actor.staffId, "campaign.cancel", "campaign", id);
   return { ok: true };
 }
+// The same shape Zod's uuid() accepted before C-15, so an id that used to pass still does.
+const WEBSITE_INQUIRY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function createWebsiteInquiry(input: {
+  submissionId: string;
   name: string;
   phone: string;
   email?: string | null;
   message?: string | null;
   listingNo?: string | null;
   property_id?: string | null;
+  /** The correspondent agent the visitor picked on the listing page. Only honoured when
+   * the staff member really is a correspondent agent of that property (checked in SQL). */
+  agentId?: string | null;
   shared_agent_id?: string | null;
+  /** Estate the visitor asked about, when the form/link carried one. Resolved against
+   * estate-registry and the manager rotation; an unknown slug is dropped. */
+  estateSlug?: string | null;
   consentWhatsapp?: boolean;
+  suspectedBot?: boolean;
 }) {
-  // Public, untrusted path: the only agent-shaped input accepted is the share-link
-  // attribution, and persistWebsiteInquiry re-validates it against active +
-  // publicly listed agents before any lead is routed to it.
+  // Public, untrusted path: an agent choice is only ever honoured after property_agents
+  // confirms the staff member corresponds to this listing, so it can never assign a lead to
+  // an arbitrary colleague.
   const normalizedPhone = normalizeAdminPhone(input.phone);
   const email = input.email ? input.email : null;
   const message = input.message ? input.message : null;
   const optInWhatsapp = input.consentWhatsapp === true;
-  const requestedPropertyId = input.property_id ?? null;
-  const requestedListingNo = input.listingNo?.trim() || null;
-  const sharedAgentId = input.shared_agent_id?.trim() || null;
-  const persistenceInput = {
-    name: input.name,
-    phone: input.phone,
-    normalizedPhone,
-    email,
-    message,
-    listingNo: requestedListingNo,
-    propertyId: requestedPropertyId,
-    consentWhatsapp: optInWhatsapp,
-    sharedAgentId,
-  };
-
-  try {
-    return await persistWebsiteInquiry(queryRows, persistenceInput);
-  } catch (error) {
-    // Deploy-order fallback: if the share-attribution migration has not been applied
-    // yet, the enquiry must still reach the CRM. Record it without the attribution
-    // and say loudly that the migration is pending, rather than 500-ing the public
-    // contact form.
-    if (!isMissingShareAttributionColumnError(error)) throw error;
-    console.warn(
-      "[website-inquiry] share_agent_id column is missing; recording the enquiry without " +
-        "share attribution. Run `npm run neon:migrate`.",
-    );
-    return persistWebsiteInquiry(queryRows, persistenceInput, { includeShareAgentColumn: false });
+  // C-15: a listing reference never fails the enquiry. A malformed one is dropped (and logged
+  // by field name only, never its value) and the enquiry is saved without it.
+  const rawListingNo = typeof input.listingNo === "string" ? input.listingNo.trim() : "";
+  const requestedListingNo = isValidWebsiteListingNo(rawListingNo) ? rawListingNo : null;
+  if (rawListingNo && !requestedListingNo)
+    console.warn("INQUIRY_LISTING_REF_DROPPED", { field: "listingNo" });
+  const rawPropertyId = typeof input.property_id === "string" ? input.property_id.trim() : "";
+  const requestedPropertyId = WEBSITE_INQUIRY_UUID.test(rawPropertyId) ? rawPropertyId : null;
+  if (rawPropertyId && !requestedPropertyId)
+    console.warn("INQUIRY_LISTING_REF_DROPPED", { field: "property_id" });
+  const rawAgentId = typeof input.agentId === "string" ? input.agentId.trim() : "";
+  const requestedAgentId = WEBSITE_INQUIRY_UUID.test(rawAgentId) ? rawAgentId : null;
+  if (rawAgentId && !requestedAgentId)
+    console.warn("INQUIRY_LISTING_REF_DROPPED", { field: "agentId" });
+  // Willy's 只講屋苑 case: an estate slug with no listing reference routes to that
+  // estate's manager from the rotation sheet, and the manager's staff id travels
+  // into the one intake statement. An unknown slug is dropped (logged by field
+  // name only) so a bad parameter can never fail the enquiry.
+  const rawEstateSlug = typeof input.estateSlug === "string" ? input.estateSlug.trim() : "";
+  const estateEntry =
+    rawEstateSlug === ""
+      ? null
+      : (estateRegistry.find((entry) => entry.slug === rawEstateSlug) ?? null);
+  const requestedEstateSlug = estateEntry?.slug ?? null;
+  if (rawEstateSlug && !requestedEstateSlug)
+    console.warn("INQUIRY_LISTING_REF_DROPPED", { field: "estateSlug" });
+  const estateManagerStaffId =
+    requestedEstateSlug === null
+      ? null
+      : (estateManagerContact(managerRotationForEstate({ slug: requestedEstateSlug }))?.staffId ??
+        null);
+  const result = await persistWebsiteInquiry(
+    queryRows,
+    {
+      submissionId: input.submissionId,
+      name: input.name,
+      phone: input.phone,
+      normalizedPhone,
+      email,
+      message,
+      listingNo: requestedListingNo,
+      propertyId: requestedPropertyId,
+      estateSlug: requestedEstateSlug,
+      propertyReferenceRequested: !!rawPropertyId || !!rawListingNo,
+      agentId: requestedAgentId,
+      sharedAgentId: input.shared_agent_id,
+      estateManagerStaffId,
+      consentWhatsapp: optInWhatsapp,
+      suspectedBot: input.suspectedBot === true,
+    },
+    { appId: process.env.WOZTELL_APP_ID, channelId: providerChannelId() },
+  );
+  // The alert job committed with the lead; wake only for a fresh insert, never a replay.
+  if (result.forwardingQueued || result.leadAlertQueued) {
+    try {
+      wakeAfterCommit(result.forwardingQueued ? "service" : "general");
+    } catch {
+      // The enquiry and its alert job are committed; the cron lane will pick the job up.
+      console.warn("[website-inquiry] lead_alert_wake_failed");
+    }
   }
+  return result;
 }
 
 const INQUIRY_STATUSES = ["new", "contacted", "qualified", "closed", "spam"] as const;
@@ -3265,22 +5079,97 @@ export async function updateInquiryStatus(id: string, status: string, actor: Sta
   // Same agent scoping every other lead/inquiry mutation applies. Without it an
   // agent could close or mark spam any inquiry in the agency, including ones
   // routed to a colleague.
+  // The audit row (before and after) is part of the same statement (C-16): a
+  // failed audit insert leaves the status unchanged.
   const scope = agentScope(actor);
   const rows = await queryRows(
-    `UPDATE inquiries
-        SET status = $1, updated_at = now()
-      WHERE id = $2${scope !== null ? " AND assigned_agent_id = $3" : ""}
-      RETURNING id`,
-    scope !== null ? [status, id, scope] : [status, id],
+    `WITH old AS (
+       SELECT id, status FROM inquiries
+        WHERE id = $2${scope !== null ? " AND assigned_agent_id = $4" : ""}
+        FOR UPDATE
+     ),
+     updated AS (
+       UPDATE inquiries i
+          SET status = $1, updated_at = now()
+         FROM old
+        WHERE i.id = old.id
+       RETURNING i.id, old.status AS before
+     ),
+     audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $3::uuid, 'inquiry.status', 'inquiry', updated.id,
+         jsonb_build_object('status', $1::text, 'before', updated.before, 'after', $1::text)
+       FROM updated
+       RETURNING id
+     )
+     SELECT id FROM updated`,
+    scope !== null ? [status, id, actor.staffId, scope] : [status, id, actor.staffId],
   );
   if (!rows[0]) throw new Response("Forbidden", { status: 403 });
 
-  await writeAudit(actor.staffId, "inquiry.status", "inquiry", id, { status });
   return { ok: true };
 }
 
-export async function queueCampaign(id: string, actor: StaffAccess) {
-  return queueAdminCampaign(id, actor);
+// Public, unauthenticated write path -- backs /listings' zero-results
+// notify-me form. Deliberately does NOT write into
+// crm_contacts/crm_leads/inquiries the way createWebsiteInquiry above does:
+// see neon/migrations/20260830120000_listing_alerts.sql for why this stays
+// its own table with its own consent columns.
+export async function createListingAlert(input: {
+  name: string;
+  phone: string;
+  email?: string | null;
+  filters?: Record<string, unknown>;
+  utm?: Record<string, string>;
+  suspectedBot?: boolean;
+}) {
+  const email = input.email ? input.email : null;
+  return persistListingAlert(queryRows, {
+    name: input.name,
+    phone: input.phone,
+    email,
+    filters: input.filters ?? {},
+    // Always the server's own constants, never a caller-supplied value --
+    // otherwise an unauthenticated caller could write arbitrary text into
+    // consent_text/consent_version and the column would no longer reliably
+    // answer "what did this person actually agree to."
+    consentText: LISTING_ALERT_CONSENT_TEXT,
+    consentVersion: LISTING_ALERT_CONSENT_VERSION,
+    consentedAt: new Date().toISOString(),
+    utm: input.utm ?? {},
+    suspectedBot: input.suspectedBot === true,
+  });
+}
+
+export async function createValuationLead(input: {
+  name: string;
+  phone: string;
+  email?: string | null;
+  propertyAddress: string;
+  estateId?: string | null;
+  notes?: string | null;
+  utm?: Record<string, string>;
+  suspectedBot?: boolean;
+}) {
+  const email = input.email ? input.email : null;
+  const notes = input.notes ? input.notes : null;
+  return persistValuationLead(queryRows, {
+    name: input.name,
+    phone: input.phone,
+    email,
+    propertyAddress: input.propertyAddress,
+    estateId: input.estateId ?? null,
+    notes,
+    // Always the server's own constants, never a caller-supplied value --
+    // otherwise an unauthenticated caller could write arbitrary text into
+    // consent_text/consent_version and the column would no longer reliably
+    // answer "what did this person actually agree to."
+    consentText: VALUATION_CONSENT_TEXT,
+    consentVersion: VALUATION_CONSENT_VERSION,
+    consentedAt: new Date().toISOString(),
+    utm: input.utm ?? {},
+    suspectedBot: input.suspectedBot === true,
+  });
 }
 
 export async function writeAudit(
@@ -3304,4 +5193,45 @@ export async function writeAudit(
     `,
     params,
   );
+}
+
+import type { AdminLeadTranscriptMessage } from "./admin-data.types";
+
+/** The newest messages a lead's website-chat transcript returns; older ones are dropped. */
+const LEAD_TRANSCRIPT_LIMIT = 100;
+
+/**
+ * Read-only transcript of the website chat behind a lead, oldest message first.
+ *
+ * Scoped like fetchAdminLead: admins and managers read any lead, an agent only the leads
+ * assigned to them (403 otherwise). The ids break created_at ties, so rows that share a
+ * timestamp still come back in one stable order. The enum has only four directions; anything
+ * else would be shown as a system message rather than dropped.
+ */
+export async function fetchLeadLiveAgentTranscript(
+  input: { leadId: string },
+  actor: StaffAccess,
+): Promise<AdminLeadTranscriptMessage[]> {
+  await assertLeadInScope(input.leadId, actor);
+  const rows = await queryRows(
+    `SELECT t.direction, t.message_text, t.created_at
+       FROM (
+         SELECT m.id, m.direction, m.message_text, m.created_at
+           FROM live_agent_messages m
+           JOIN live_agent_sessions s ON s.id = m.session_id
+          WHERE s.lead_id = $1::uuid
+          ORDER BY m.created_at DESC, m.id DESC
+          LIMIT $2::int
+       ) t
+      ORDER BY t.created_at ASC, t.id ASC`,
+    [input.leadId, LEAD_TRANSCRIPT_LIMIT],
+  );
+  return rows.map((row) => ({
+    role:
+      row.direction === "visitor" || row.direction === "assistant" || row.direction === "staff"
+        ? row.direction
+        : "system",
+    text: stringOrEmpty(row.message_text),
+    created_at: rowDate(row.created_at),
+  }));
 }

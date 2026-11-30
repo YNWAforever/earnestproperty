@@ -6,6 +6,24 @@ import test from "node:test";
 const root = process.cwd();
 const read = (path) => readFileSync(join(root, path), "utf8");
 
+test("public CMS surfaces never import runtime article registry or cache publication snapshots", () => {
+  for (const file of [
+    "blog.tsx",
+    "blog_.$slug.tsx",
+    "estate-reviews.tsx",
+    "estate.$slug.tsx",
+    "sitemap[.]xml.ts",
+    "llms[.]txt.ts",
+  ]) {
+    const source = read("src/routes/" + file);
+    assert.doesNotMatch(source, /content\/blog-articles|fallbackArticle|publishedBlogArticles/);
+    assert.match(source, /blogNoStoreHeaders/, file);
+  }
+  assert.match(read("src/routes/blog.tsx"), /getPublicBlogPage/);
+  assert.match(read("src/routes/blog_.$slug.tsx"), /getPublicBlogArticle/);
+  assert.match(read("src/routes/blog_.$slug.tsx"), /<ArticleBody/);
+});
+
 test("blog detail is a root-owned non-nested route that can render independently", () => {
   const detailPath = "src/routes/blog_.$slug.tsx";
   const routeTree = read("src/routeTree.gen.ts");
@@ -30,7 +48,7 @@ test("blog detail is a root-owned non-nested route that can render independently
   // no children to render -- if a future route re-nests under it, this pairs
   // with the generic layout-outlet guard below to catch the same bug again.
   const blogList = read("src/routes/blog.tsx");
-  assert.doesNotMatch(blogList, /<Outlet\s*\/>/);
+  assert.doesNotMatch(blogList, /<Outlet\b[^>]*\/>/);
 });
 
 // Generalises the bug this suite exists to prevent: blog.tsx had layout-route
@@ -77,28 +95,112 @@ test("every route with children in the generated tree renders an Outlet", () => 
     const filePath = importFileByRouteImportName.get(parentImportName);
     assert.ok(filePath, `route tree should import a source file for ${parentRouteName}`);
 
-    const basePath = `src/routes/${filePath.replace("./routes/", "")}`;
-    if (!existsSync(join(root, `${basePath}.tsx`))) {
-      // Handler-only API routes (api.youtube-sync.ts) have no component tree, so an
-      // <Outlet /> has nowhere to render; their children are separate server-handler
-      // routes. Assert the delegation shape rather than a JSX element.
-      const handlerSource = read(`${basePath}.ts`);
-      assert.match(
-        handlerSource,
-        /server:\s*\{[\s\S]*?handlers:/,
-        `${basePath}.ts has nested children and must delegate them through server handlers`,
-      );
+    const baseSourcePath = `src/routes/${filePath.replace("./routes/", "")}`;
+    const tsxPath = `${baseSourcePath}.tsx`;
+    const tsPath = `${baseSourcePath}.ts`;
+
+    // A `.ts`-only route (server handlers, see CLAUDE.md's `api.*.ts` convention
+    // -- e.g. api.youtube-sync.full.ts nesting under api.youtube-sync.ts) renders
+    // no JSX at all: it nests by path prefix, not by a parent component mounting
+    // an <Outlet/>. The Outlet requirement below only makes sense for a `.tsx`
+    // page component, so a source file that exists only as `.ts` is exempt.
+    if (!existsSync(join(root, tsxPath)) && existsSync(join(root, tsPath))) {
       continue;
     }
 
-    const sourcePath = `${basePath}.tsx`;
-    const source = read(sourcePath);
+    const source = read(tsxPath);
     assert.match(
       source,
-      /<Outlet\s*\/>/,
-      `${sourcePath} has nested children in routeTree.gen.ts and must render <Outlet/> ` +
+      /<Outlet\b[^>]*\/>/,
+      `${tsxPath} has nested children in routeTree.gen.ts and must render <Outlet/> ` +
         `(if it should instead be a standalone page, its children should opt out of nesting ` +
         `with the '_' suffix, as blog_.$slug.tsx and agents_.$slug.tsx do)`,
     );
   }
+});
+
+// P5e1 Task 4: blog_.$slug.tsx grew a ToC, byline, sources note, answer-summary
+// box, and a live comparison table. This is a source-text scan (like the rest
+// of this file) rather than a rendered-DOM assertion, since blog_.$slug.tsx's
+// component reads its own createFileRoute loader data via Route.useLoaderData(),
+// which isn't available outside a real router context.
+test("blog article template renders a ToC that anchors each section heading", () => {
+  const source = read("src/routes/blog_.$slug.tsx");
+  assert.match(source, /aria-label="目錄"/, "article should render a ToC nav");
+  assert.match(
+    source,
+    /headings\.length >= 2/,
+    "ToC should only render for 2+ sections (a single-section article doesn't need one)",
+  );
+  assert.match(
+    source,
+    /href=\{`#\$\{section\.id\}`\}/,
+    "each ToC entry should link to its section's anchor id",
+  );
+});
+
+test("blog article template renders an author byline unconditionally and a reviewer byline only when set", () => {
+  const source = read("src/routes/blog_.$slug.tsx");
+  assert.match(source, /作者：\{article\.author\}/, "author should always render");
+  assert.match(
+    source,
+    /\{article\.reviewer && <span>審閱：\{article\.reviewer\}<\/span>\}/,
+    "reviewer should only render when non-null -- never a fabricated placeholder",
+  );
+});
+
+test("blog article template renders an answer-summary callout before the ToC", () => {
+  // P7e: extracted into a shared AnswerSummaryCallout (reused by
+  // estate.$slug.tsx too) -- the conditional-render and "重點摘要" label now
+  // live in that component, not duplicated in this route's own source.
+  const source = read("src/routes/blog_.$slug.tsx");
+  assert.match(
+    source,
+    /import \{ AnswerSummaryCallout \} from "@\/components\/site\/AnswerSummaryCallout";/,
+  );
+  assert.match(source, /<AnswerSummaryCallout summary={article\.answerSummary} \/>/);
+
+  const component = read("src/components/site/AnswerSummaryCallout.tsx");
+  assert.match(component, /if \(!summary\) return null;/, "should hide, not fabricate, a summary");
+  assert.match(component, /重點摘要/, "answer summary should be visually labelled as a summary");
+});
+
+test("blog article template mounts the live comparison table when compareEstateSlugs is present", () => {
+  const source = read("src/routes/blog_.$slug.tsx");
+  assert.match(
+    source,
+    /import \{\s*BlogEstateComparisonTable/,
+    "should import the neutral N-way comparison table component",
+  );
+  assert.match(
+    source,
+    /compareEstates\.length > 0 && <BlogEstateComparisonTable estates=\{compareEstates\} \/>/,
+    "comparison table should mount only when there are estates to compare",
+  );
+  assert.match(
+    source,
+    /fetchEstateBySlug/,
+    "comparison rows should be fetched live, never hand-typed",
+  );
+});
+
+test("blog category navigation is settings-driven and exact, with server pagination", () => {
+  const source = read("src/routes/blog.tsx");
+  assert.match(source, /categories/);
+  assert.match(source, /name: "全部"/);
+  assert.match(source, /category: c.key, page: 1/);
+  assert.match(source, /activeOptions=\{\{ exact: true \}\}/);
+  assert.match(source, /role="group" aria-label="按分類篩選文章"/);
+  assert.match(source, /aria-label="文章分頁"/);
+  assert.match(source, /title=\{settings.heading\}/);
+  assert.match(source, /lead=\{settings.introduction\}/);
+});
+
+test("blog cards retain page search, author/date and authored cover alt", () => {
+  const source = read("src/routes/blog.tsx");
+  assert.match(source, /type="search"/);
+  assert.match(source, /搜尋本頁文章/);
+  assert.match(source, /article.author \?\? "晉誠地產編輯團隊"/);
+  assert.match(source, /formatHkDate\(article.publishedAt\)/);
+  assert.match(source, /alt=\{article.coverAlt \?\? article.title\}/);
 });

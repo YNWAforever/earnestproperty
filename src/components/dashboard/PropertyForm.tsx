@@ -1,4 +1,6 @@
+import { useWorkspaceCurrent } from "@/hooks/use-workspace-current";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { z } from "zod";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,7 @@ import {
   saveAdminProperty,
 } from "@/lib/neon/admin-data";
 import type { AdminAgentRow, AdminPropertyInput } from "@/lib/neon/admin-data.types";
+import { PROPERTY_STATUS_LABELS } from "@/lib/admin/glossary";
 
 type Property = Partial<AdminPropertyInput> & { id?: string };
 type Estate = { id: string; name_zh: string; district_slug: string };
@@ -63,7 +66,7 @@ const schema = z.object({
   title_en: z.string().trim().max(200, "英文標題最多 200 個字").optional().or(z.literal("")),
   deal_type: z.enum(["sale", "rent"], { message: "請選擇售盤或租盤" }),
   estate_id: z.string().uuid("請重新選擇屋苑").optional().or(z.literal("")),
-  district_slug: z.string().trim().min(1, "請輸入地區 slug").max(60, "地區 slug 最多 60 個字"),
+  district_slug: z.string().trim().min(1, "請輸入地區代碼").max(60, "地區代碼最多 60 個字"),
   address: z.string().trim().max(300, "地址最多 300 個字").optional().or(z.literal("")),
   price: optionalNumber,
   rent: optionalNumber,
@@ -131,16 +134,23 @@ function mapPropertySaveError(error: string): { message: string; field?: keyof F
 type Props = {
   property?: Property;
   onSaved: (id: string) => void;
+  isWorkspaceCurrent?: () => boolean;
 };
 
-export function PropertyForm({ property, onSaved }: Props) {
+export function PropertyForm({ property, onSaved, isWorkspaceCurrent }: Props) {
+  const isCurrent = useWorkspaceCurrent(isWorkspaceCurrent);
   const formRef = useRef<HTMLFormElement>(null);
   const [estates, setEstates] = useState<Estate[]>([]);
+  const [optionsError, setOptionsError] = useState(false);
+  const [optionsLoading, setOptionsLoading] = useState(false);
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState(() => createInitialForm(property));
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof FormState, string>>>({});
   const [images, setImages] = useState<string[]>(property?.images ?? []);
+  const [imagePending, setImagePending] = useState(false);
+  const pendingImage = useRef(false);
   const [saved, setSaved] = useState(false);
 
   // The 20-field listing form had no guard at all: a sidebar click, the browser
@@ -160,7 +170,7 @@ export function PropertyForm({ property, onSaved }: Props) {
     return formChanged || imagesChanged;
   }, [form, images, property, saved]);
 
-  const { dialog: leaveGuardDialog } = useRouteLeaveGuard(isDirty);
+  const { dialog: leaveGuardDialog } = useRouteLeaveGuard(isDirty || imagePending);
 
   function focusField(field: string) {
     if (!field) return;
@@ -169,13 +179,26 @@ export function PropertyForm({ property, onSaved }: Props) {
   }
 
   useEffect(() => {
+    if (!isCurrent()) return;
+    let cancelled = false;
+    setOptionsLoading(true);
     Promise.all([fetchAdminEstateOptions(), fetchAdminAgents()])
       .then(([estateData, agentData]) => {
+        if (cancelled || !isCurrent()) return;
         setEstates(estateData as Estate[]);
         setAgents(agentData as Agent[]);
+        setOptionsError(false);
       })
-      .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
-  }, []);
+      .catch(() => {
+        if (!cancelled && isCurrent()) setOptionsError(true);
+      })
+      .finally(() => {
+        if (!cancelled && isCurrent()) setOptionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isCurrent, optionsAttempt]);
 
   // Editing a field (by hand or via the copilot) has to drop its stale inline
   // error, otherwise the message from the last failed submit stays under a value
@@ -210,6 +233,7 @@ export function PropertyForm({ property, onSaved }: Props) {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!isCurrent() || submitting || pendingImage.current) return;
     const parsed = schema.safeParse(form);
     if (!parsed.success) {
       const nextErrors: Partial<Record<keyof FormState, string>> = {};
@@ -258,10 +282,11 @@ export function PropertyForm({ property, onSaved }: Props) {
     };
 
     setSubmitting(true);
-    const result = await saveAdminProperty({ data: payload }).catch((err) => ({
+    const result = await saveAdminProperty({ data: payload }, isCurrent).catch((err) => ({
       error: err instanceof Error ? err.message : String(err),
       id: null,
     }));
+    if (!isCurrent()) return;
     setSubmitting(false);
 
     if ("error" in result && result.error) {
@@ -279,9 +304,10 @@ export function PropertyForm({ property, onSaved }: Props) {
       toast.error(mapped.message);
       return;
     }
-    // Must precede onSaved(): that navigates, and the leave guard would
-    // otherwise fire on a clean save.
-    setSaved(true);
+    // Render the saved state NOW: onSaved() navigates, the router reads the
+    // blocker registered by the last committed render, and an ordinary state
+    // update after an await would still show the form as dirty (尚未儲存).
+    flushSync(() => setSaved(true));
     toast.success(property ? "已更新" : "已新增");
     if (result.id) onSaved(result.id);
   }
@@ -289,6 +315,20 @@ export function PropertyForm({ property, onSaved }: Props) {
   return (
     <form ref={formRef} onSubmit={handleSubmit} className="space-y-6" noValidate>
       {leaveGuardDialog}
+      {optionsError ? (
+        <div role="alert" className="space-y-2 rounded-md border p-3 text-sm">
+          <p>未能載入屋苑及代理選項。已輸入內容會保留，請重試或核對存取權限。</p>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={optionsLoading}
+            onClick={() => setOptionsAttempt((value) => value + 1)}
+          >
+            重新載入選項
+          </Button>
+        </div>
+      ) : null}
+
       <Section title="基本資料">
         <Field label="放盤編號 *" htmlFor="listing_no" error={fieldErrors.listing_no}>
           <Input
@@ -330,11 +370,11 @@ export function PropertyForm({ property, onSaved }: Props) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="draft">草稿</SelectItem>
-              <SelectItem value="active">在售/在租</SelectItem>
-              <SelectItem value="sold">已售出</SelectItem>
-              <SelectItem value="rented">已租出</SelectItem>
-              <SelectItem value="offline">下架</SelectItem>
+              {(["draft", "active", "sold", "rented", "offline"] as const).map((status) => (
+                <SelectItem key={status} value={status}>
+                  {PROPERTY_STATUS_LABELS[status]}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </Field>
@@ -383,7 +423,11 @@ export function PropertyForm({ property, onSaved }: Props) {
             </SelectContent>
           </Select>
         </Field>
-        <Field label="地區 slug *" htmlFor="district_slug" error={fieldErrors.district_slug}>
+        <Field
+          label="地區代碼 *（選擇屋苑後自動填寫）"
+          htmlFor="district_slug"
+          error={fieldErrors.district_slug}
+        >
           <Input
             id="district_slug"
             {...fieldProps("district_slug")}
@@ -490,7 +534,7 @@ export function PropertyForm({ property, onSaved }: Props) {
             placeholder="https://www.youtube.com/watch?v=..."
           />
         </Field>
-        <Field label="English title" htmlFor="title_en" error={fieldErrors.title_en} full>
+        <Field label="英文標題" htmlFor="title_en" error={fieldErrors.title_en} full>
           <Input
             id="title_en"
             {...fieldProps("title_en")}
@@ -499,7 +543,7 @@ export function PropertyForm({ property, onSaved }: Props) {
             maxLength={200}
           />
         </Field>
-        <Field label="Features (one per line)" htmlFor="features" error={fieldErrors.features} full>
+        <Field label="特色（每行一項）" htmlFor="features" error={fieldErrors.features} full>
           <Textarea
             id="features"
             {...fieldProps("features")}
@@ -532,10 +576,16 @@ export function PropertyForm({ property, onSaved }: Props) {
             points there -- clicking the label opens the file picker. */}
         <Field label="相片" htmlFor="property_images" full>
           <ImageUploader
+            isWorkspaceCurrent={isCurrent}
             inputId="property_images"
             ownerType="property"
             value={images}
+            disabled={submitting}
             onChange={setImages}
+            onUploadingChange={(pending) => {
+              pendingImage.current = pending;
+              setImagePending(pending);
+            }}
           />
         </Field>
         <Field label="精選" htmlFor="featured" error={fieldErrors.featured}>
@@ -565,12 +615,13 @@ export function PropertyForm({ property, onSaved }: Props) {
           seo_description: form.seo_description,
         })}
         onApply={(patch) => {
+          if (!isCurrent()) return;
           setForm((current) => applyPropertyContentCopilotPatch(current, patch));
           clearErrors(Object.keys(patch));
         }}
       />
       <div className="flex justify-end gap-2 border-t pt-4">
-        <Button type="submit" disabled={submitting}>
+        <Button type="submit" disabled={submitting || imagePending}>
           {submitting ? "儲存中…" : property ? "更新放盤" : "建立放盤"}
         </Button>
       </div>

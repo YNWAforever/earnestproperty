@@ -3,20 +3,21 @@ export const SITE_BRANCHES = [
     id: "lido",
     name: "麗都分行",
     address: "深井麗都花園地下5A舖",
+    // The locality is the place name the address itself starts with.
+    addressLocality: "深井",
     phone: "26882988",
     // TODO(client): confirm this branch's WhatsApp-capable mobile. The phone
     // above is a landline and cannot receive WhatsApp messages.
     whatsapp: null,
     estateSlugs: ["bellagio", "sea-crest-villa", "lido-garden"],
     districtSlugs: ["sham-tseng"],
-    // TODO(client): 麗都舖轉相 (docx p40) — the replacement shopfront photo has not
-    // been supplied, so the original ships until it arrives.
-    photo: "/branches/lido.jpg",
+    // Client-supplied shopfront photograph, September 2026.
+    photo: "/branches/lido-2026-09.jpeg",
     // Intrinsic pixel size of the file above. The shopfront photos are not all the
     // same orientation, so a single hardcoded width/height in the cards reserved an
     // inverted box for the two portrait ones before the stylesheet landed.
-    photoWidth: 1600,
-    photoHeight: 1200,
+    photoWidth: 1100,
+    photoHeight: 848,
     // TODO: confirm opening hours with client (`hours`).
     // TODO: confirm Google Maps link with client (`mapUrl`).
   },
@@ -24,6 +25,7 @@ export const SITE_BRANCHES = [
     id: "rhine",
     name: "海韻分行",
     address: "深井海韻花園地下G3舖",
+    addressLocality: "深井",
     phone: "26886996",
     // TODO(client): confirm this branch's WhatsApp-capable mobile. The phone
     // above is a landline and cannot receive WhatsApp messages.
@@ -40,6 +42,7 @@ export const SITE_BRANCHES = [
     id: "hong-kong-garden",
     name: "青山公路豪景分行",
     address: "青龍頭村11號地下",
+    addressLocality: "青龍頭",
     phone: "26882883",
     // TODO(client): confirm this branch's WhatsApp-capable mobile. The phone
     // above is a landline and cannot receive WhatsApp messages.

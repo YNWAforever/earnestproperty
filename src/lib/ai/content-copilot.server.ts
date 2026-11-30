@@ -13,6 +13,7 @@ import {
   type ContentCopilotTone,
 } from "./content-copilot.ts";
 import type { StaffAccess } from "../neon/auth.server.ts";
+import { ungroundedNumbers } from "./number-grounding.js";
 import type { LoadedContentContext } from "./content-copilot-context.server.ts";
 
 type GenerationResult = {
@@ -69,6 +70,7 @@ export type ContentCopilotServiceDeps = {
     prompt: string;
     context: LoadedContentContext;
     evidence: ContentCopilotEvidence[];
+    sessionId?: string;
   }) => Promise<GenerationResult>;
   startProposal?: (input: Record<string, unknown>) => Promise<ProposalRecord>;
   completeProposal?: (input: Record<string, unknown>) => Promise<ProposalRecord>;
@@ -110,6 +112,9 @@ export function createContentCopilotService(deps: ContentCopilotServiceDeps = {}
       try {
         proposalRecord = await startProposal({
           staffId: actor.staffId,
+          authUserId: actor.authUserId,
+          sourceDbRevision: context.sourceDbRevision,
+          knowledgeDependencies: context.knowledgeDependencies,
           request: normalized,
           sourceFingerprint,
           promptVersion: "content-copilot-v1",
@@ -129,6 +134,9 @@ export function createContentCopilotService(deps: ContentCopilotServiceDeps = {}
           prompt: buildUserPrompt(normalized, context, evidence),
           context,
           evidence,
+          // One conversation per proposal: the provider uses this for routing and
+          // prompt caching, and rejects requests that omit it.
+          sessionId: proposalRecord.id,
         });
         if (!generated.ok || !generated.value) {
           await failProposal({
@@ -175,6 +183,7 @@ export function createContentCopilotService(deps: ContentCopilotServiceDeps = {}
         };
         const completed = await completeProposal({
           staffId: actor.staffId,
+          authUserId: actor.authUserId,
           proposalId: proposalRecord.id,
           resourceType: normalized.resourceType,
           resourceId: normalized.resourceId,
@@ -287,6 +296,7 @@ export function createContentCopilotService(deps: ContentCopilotServiceDeps = {}
       try {
         const decided = await decideProposal({
           staffId: actor.staffId,
+          authUserId: actor.authUserId,
           proposalId: record.id,
           acceptedFields,
         });
@@ -345,7 +355,34 @@ function validateGeneratedProposal(
     if (JSON.stringify(resource[patch.field] ?? null) !== JSON.stringify(patch.before))
       return { ok: false as const, value: null, error: "COPILOT_PATCH_CONFLICT" };
   }
-  return result;
+  const evidenceById = new Map(trustedEvidence.map((item) => [item.id, item]));
+  const patches = result.value.patches.map((patch) => {
+    // A number may only come from the field's old value or the evidence the patch cites; any
+    // other number is flagged, and a flagged patch cannot be applied.
+    const facts = [copilotValueText(patch.before)];
+    for (const id of patch.evidenceIds) {
+      const item = evidenceById.get(id);
+      if (item) facts.push(item.title, item.excerpt);
+    }
+    const ungrounded = ungroundedNumbers(copilotValueText(patch.after), facts, {
+      chineseNumerals: true,
+    });
+    if (ungrounded.length === 0) return patch;
+    // The number flags go first so the schema's 20-claim cap never drops them.
+    const unsupportedClaims = [
+      ...new Set([
+        ...ungrounded.map((raw) => `數字未有來源：${raw.slice(0, 40)}`),
+        ...patch.unsupportedClaims,
+      ]),
+    ].slice(0, 20);
+    return { ...patch, unsupportedClaims };
+  });
+  return { ...result, value: { ...result.value, patches } };
+}
+
+function copilotValueText(value: ContentCopilotProposal["patches"][number]["after"]) {
+  if (value === null || value === undefined) return "";
+  return Array.isArray(value) ? value.join("、") : String(value);
 }
 
 function buildSystemPrompt(request: ContentCopilotRequest) {
@@ -447,7 +484,7 @@ async function defaultResearch(input: { query: string; maxResults: number }) {
   const module = await import("./tavily-research.server.ts");
   return module.createTavilyResearchClient({ apiKey: config }).search(input);
 }
-async function defaultGenerate(input: { system: string; prompt: string }) {
+async function defaultGenerate(input: { system: string; prompt: string; sessionId?: string }) {
   const configModule = await import("./content-copilot-config.server.ts");
   const module = await import("./opencode-go.server.ts");
   return module

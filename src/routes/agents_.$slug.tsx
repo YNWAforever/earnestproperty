@@ -1,35 +1,80 @@
+import { AgentContactMedia } from "@/components/site/AgentContactMedia";
+import {
+  publicPropertyNo,
+  propertyPriceSummary,
+  propertyDealLabel,
+  publicPropertyTitle,
+} from "@/lib/property-public";
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
-import { ArrowLeft, Bed, Building2, MessageCircle, Phone, UserRound } from "lucide-react";
+import { Bed, Building2, MessageCircle, Phone, UserRound } from "lucide-react";
 
+import { Container } from "@/components/layout/Container";
+import { AppImage } from "@/components/media/AppImage";
+import { Breadcrumbs } from "@/components/site/Breadcrumbs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { SITE_NAME, SITE_URL, canonicalLink } from "@/content/seo";
-import { fetchNeonPublicAgentProfileBySlug } from "@/lib/neon/public-data";
-import type { NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
-import { agentContactNote, resolveAgentContact } from "@/lib/agent-directory";
+import { estateRegistry } from "@/content/estate-registry";
+import { SITE_URL, canonicalLink } from "@/content/seo";
+import { agentSeo } from "@/lib/agent-seo";
+import { fetchNeonBranches, fetchNeonPublicAgentProfileBySlug } from "@/lib/neon/public-data";
+import type { NeonBranchRecord, NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
+import { agentBranchName, agentContactNote, resolveAgentContact } from "@/lib/agent-directory";
 import { toTelHref, toWhatsAppHref } from "@/lib/contact-links";
 import { fetchListingsForAgent, type ListingRow } from "@/lib/queries";
 import { agentPersonSchema, jsonLdScript } from "@/lib/schema";
+import { buildContext, track, useTrackPageView } from "@/lib/analytics/events";
 
 export const Route = createFileRoute("/agents_/$slug")({
   loader: async ({ params }) => {
     const profile = await fetchNeonPublicAgentProfileBySlug({ data: { slug: params.slug } });
     if (!profile) throw notFound();
-    const listings = await fetchListingsForAgent(profile.id, 6).catch(() => []);
-    return { profile: profile as NeonPublicAgentProfile, listings };
+    const [listings, branches] = await Promise.all([
+      fetchListingsForAgent(profile.id, 6).catch(() => []),
+      // Non-essential: a Neon blip here shouldn't 404/error the whole
+      // profile -- it degrades to the free-text `branch` fallback, exactly
+      // like today, rather than failing the page.
+      fetchNeonBranches().catch(() => [] as NeonBranchRecord[]),
+    ]);
+    return { profile: profile as NeonPublicAgentProfile, listings, branches };
   },
   head: ({ loaderData }) => {
     const profile = loaderData?.profile;
-    const name = profile?.name_zh || profile?.name_en || "專業代理";
+    // Was the agent name plus the full site name, then a name + job-title
+    // stencil with an identical tail on every profile; `job_title ?? "…"` let a blank
+    // column win and leave a stray space. The branch, licence, specialties and
+    // served estates the loader already holds now reach the head too --
+    // see src/lib/agent-seo.ts.
+    const { title, description } = agentSeo({
+      name_zh: profile?.name_zh,
+      name_en: profile?.name_en,
+      job_title: profile?.job_title,
+      licence_no: profile?.licence_no,
+      branch_name: profile ? agentBranchName(profile, loaderData?.branches ?? []) : null,
+      specialties: profile?.specialties,
+      served_estate_slugs: profile?.served_estate_slugs,
+    });
     return {
       meta: [
-        { title: `${name}｜${SITE_NAME}` },
-        {
-          name: "description",
-          content: `${name} ${profile?.job_title ?? "晉誠地產專業代理"}，直接聯絡了解放盤、買樓及租樓服務。`,
-        },
+        { title },
+        { name: "description", content: description },
+        { property: "og:title", content: title },
+        { property: "og:description", content: description },
+        { name: "twitter:title", content: title },
+        { name: "twitter:description", content: description },
+        ...(profile?.avatar_url
+          ? [
+              { property: "og:image", content: profile.avatar_url },
+              { name: "twitter:image", content: profile.avatar_url },
+            ]
+          : []),
       ],
-      links: profile?.public_slug ? [canonicalLink(`/agents/${profile.public_slug}`)] : [],
+      // Never omit the canonical: a profile without a public_slug still
+      // resolves at the URL it was requested on.
+      links: [
+        profile?.public_slug
+          ? canonicalLink(`/agents/${profile.public_slug}`)
+          : canonicalLink("/agents"),
+      ],
     };
   },
   errorComponent: AgentProfileError,
@@ -38,12 +83,14 @@ export const Route = createFileRoute("/agents_/$slug")({
 });
 
 function AgentProfilePage() {
-  const { profile, listings } = Route.useLoaderData();
+  const { profile, listings, branches } = Route.useLoaderData();
   const name = profile.name_zh || profile.name_en || "晉誠地產代理";
   // See agents.tsx: defaulting to the first configured branch printed 麗都分行 on
   // agents based elsewhere. A missing branch renders nothing rather than a wrong one.
-  const branch = profile.branch;
-  const contact = resolveAgentContact(profile);
+  // agentBranchName prefers a branch_id match against `branches` over the
+  // free-text `branch` string, and null if neither resolves.
+  const branch = agentBranchName(profile, branches);
+  const contact = resolveAgentContact(profile, branches);
   const note = agentContactNote(contact);
   const phoneHref = toTelHref(contact.phone);
   const whatsappHref = toWhatsAppHref(contact.whatsapp);
@@ -53,42 +100,53 @@ function AgentProfilePage() {
     telephone: contact.phone,
     image: profile.avatar_url,
     url: profile.public_slug ? `${SITE_URL}/agents/${profile.public_slug}` : SITE_URL,
+    licenceNo: profile.licence_no,
   });
+  const agentSlug = profile.public_slug ?? profile.id;
+  useTrackPageView(
+    () => ({
+      event: { name: "agent_view", payload: { agentSlug } },
+      context: buildContext({ agentSlug }),
+    }),
+    [agentSlug],
+  );
+  function handleWhatsAppClick() {
+    track({ name: "agent_whatsapp_click", payload: { agentSlug } }, buildContext({ agentSlug }));
+  }
 
   return (
-    <main className="bg-background">
+    <div className="bg-background">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
           __html: jsonLdScript({ "@context": "https://schema.org", ...personSchema }),
         }}
       />
-      <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
-        <Link
-          to="/agents"
-          className="inline-flex items-center gap-2 text-sm font-semibold text-primary"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          返回代理團隊
-        </Link>
+      <Container className="py-8">
+        <Breadcrumbs
+          items={[
+            { label: "首頁", href: "/" },
+            { label: "代理團隊", href: "/agents" },
+            { label: name },
+          ]}
+          className="mb-6"
+        />
 
-        <section className="mt-7 grid gap-8 border-y py-8 md:grid-cols-[minmax(0,1fr)_240px]">
+        <section className="grid gap-8 border-y py-8 md:grid-cols-[minmax(0,1fr)_240px]">
           <div className="flex min-w-0 flex-col gap-6 sm:flex-row">
             <div className="h-32 w-32 shrink-0 overflow-hidden rounded-lg bg-muted">
-              {profile.avatar_url ? (
-                <img
-                  src={profile.avatar_url}
-                  alt={`${name} 個人相片`}
-                  loading="lazy"
-                  width={128}
-                  height={128}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-                  <UserRound className="h-10 w-10" aria-hidden="true" />
-                </div>
-              )}
+              <AppImage
+                src={profile.avatar_url}
+                alt={`${name} 個人相片`}
+                width={128}
+                height={128}
+                className="h-full w-full object-cover"
+                fallback={
+                  <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+                    <UserRound className="h-10 w-10" aria-hidden="true" />
+                  </div>
+                }
+              />
             </div>
             <div className="min-w-0">
               <p className="text-sm font-semibold text-primary">晉誠專業代理</p>
@@ -100,6 +158,9 @@ function AgentProfilePage() {
                 {profile.job_title ? <span>{profile.job_title}</span> : null}
                 {branch ? <span>{branch}</span> : null}
                 {profile.licence_no ? <span>牌照：{profile.licence_no}</span> : null}
+                {profile.languages.length > 0 ? (
+                  <span>語言：{profile.languages.join("、")}</span>
+                ) : null}
               </div>
               {profile.bio ? (
                 <p className="mt-5 max-w-2xl leading-7 text-muted-foreground">{profile.bio}</p>
@@ -116,16 +177,20 @@ function AgentProfilePage() {
               {profile.served_estate_slugs.length > 0 ? (
                 <div className="mt-3 flex flex-wrap gap-2 text-sm">
                   <span className="text-muted-foreground">熟悉屋苑：</span>
-                  {profile.served_estate_slugs.map((slug) => (
-                    <Link
-                      key={slug}
-                      to="/estate/$slug"
-                      params={{ slug }}
-                      className="text-primary underline underline-offset-2"
-                    >
-                      {slug}
-                    </Link>
-                  ))}
+                  {profile.served_estate_slugs.map((slug) => {
+                    const entry = estateRegistry.find((e) => e.slug === slug);
+                    const label = entry?.nameZh ?? slug;
+                    return (
+                      <Link
+                        key={slug}
+                        to="/estate/$slug"
+                        params={{ slug }}
+                        className="text-primary underline underline-offset-2"
+                      >
+                        {label}
+                      </Link>
+                    );
+                  })}
                 </div>
               ) : null}
             </div>
@@ -133,7 +198,7 @@ function AgentProfilePage() {
 
           <aside className="border-t pt-6 md:border-l md:border-t-0 md:pl-6 md:pt-0">
             <h2 className="text-base font-semibold">直接聯絡</h2>
-            {note ? <p className="mt-2 text-xs leading-5 text-muted-foreground">{note}</p> : null}
+            {note ? <p className="mt-2 text-sm leading-5 text-muted-foreground">{note}</p> : null}
             <div className="mt-4 grid gap-2">
               {phoneHref ? (
                 <Button asChild variant="outline" className="w-full justify-start">
@@ -145,7 +210,12 @@ function AgentProfilePage() {
               ) : null}
               {whatsappHref ? (
                 <Button asChild variant="brand" className="w-full justify-start">
-                  <a href={whatsappHref} target="_blank" rel="noopener noreferrer">
+                  <a
+                    href={whatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={handleWhatsAppClick}
+                  >
                     <MessageCircle className="mr-2 h-4 w-4" />
                     WhatsApp 聯絡
                   </a>
@@ -159,6 +229,8 @@ function AgentProfilePage() {
             </div>
           </aside>
         </section>
+
+        <AgentContactMedia slug={profile.public_slug} onWhatsAppClick={handleWhatsAppClick} />
 
         {listings.length > 0 ? (
           <section className="py-8">
@@ -180,47 +252,44 @@ function AgentProfilePage() {
               </p>
             </div>
             <Button asChild>
-              <Link to="/listings">
+              {/* agent threads to /listings' Zod search schema, which passes
+                  it as agentId into the ALREADY-WORKING p.agent_id filter
+                  (listingWhere in public-data.server.ts) -- this used to
+                  link to a bare, unscoped /listings despite the button's
+                  own label promising this agent's listings specifically. */}
+              <Link to="/listings" search={{ deal: "all", page: 1, agent: profile.id }}>
                 <Building2 className="mr-2 h-4 w-4" />
                 查看代理放盤
               </Link>
             </Button>
           </div>
         </section>
-      </div>
-    </main>
+      </Container>
+    </div>
   );
 }
 
 function AgentListingCard({ listing }: { listing: ListingRow }) {
   const img = listing.images?.[0] ?? "https://placehold.co/600x400/e5e7eb/64748b?text=No+Image";
-  const isRent = listing.deal_type === "rent";
-  const price = isRent
-    ? listing.rent
-      ? `$${Number(listing.rent).toLocaleString()} / 月`
-      : "—"
-    : listing.price
-      ? `$${(Number(listing.price) / 1_000_000).toFixed(2)}M`
-      : "—";
-
+  const price = propertyPriceSummary(listing);
   return (
     <Link
       to="/property/$listingNo"
-      params={{ listingNo: listing.listing_no }}
+      params={{ listingNo: publicPropertyNo(listing) }}
+      search={{ deal: listing.deal_type === "rent" ? "rent" : "sale" }}
       className="group block overflow-hidden rounded-lg border transition-shadow hover:shadow-md"
     >
       <div className="aspect-[4/3] overflow-hidden bg-muted">
-        <img
+        <AppImage
           src={img}
-          alt={listing.title_zh}
-          loading="lazy"
+          alt={publicPropertyTitle(listing)}
           width={400}
           height={300}
           className="h-full w-full object-cover transition-transform group-hover:scale-105"
         />
       </div>
       <div className="p-3">
-        <p className="line-clamp-1 text-sm font-medium">{listing.title_zh}</p>
+        <p className="line-clamp-1 text-sm font-medium">{publicPropertyTitle(listing)}</p>
         <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
           {listing.bedrooms !== null ? (
             <>
@@ -238,7 +307,7 @@ function AgentListingCard({ listing }: { listing: ListingRow }) {
 
 function AgentProfileError() {
   return (
-    <main className="mx-auto max-w-md px-4 py-24 text-center">
+    <div className="mx-auto max-w-md px-4 py-24 text-center">
       <div role="alert" aria-live="polite">
         <h1 className="text-2xl font-semibold">暫時未能載入代理資料</h1>
         <p className="mt-3 text-sm leading-6 text-muted-foreground">
@@ -249,22 +318,26 @@ function AgentProfileError() {
             <Link to="/contact">聯絡晉誠地產</Link>
           </Button>
           <Button asChild variant="outline">
-            <Link to="/agents">返回代理團隊</Link>
+            <Link to="/agents" activeOptions={{ exact: true }}>
+              返回代理團隊
+            </Link>
           </Button>
         </div>
       </div>
-    </main>
+    </div>
   );
 }
 
 function AgentNotFound() {
   return (
-    <main className="mx-auto max-w-md px-4 py-24 text-center">
+    <div className="mx-auto max-w-md px-4 py-24 text-center">
       <h1 className="text-2xl font-semibold">找不到代理資料</h1>
       <p className="mt-3 text-sm text-muted-foreground">此代理資料可能尚未公開，或連結已更新。</p>
       <Button asChild className="mt-6">
-        <Link to="/agents">返回代理團隊</Link>
+        <Link to="/agents" activeOptions={{ exact: true }}>
+          返回代理團隊
+        </Link>
       </Button>
-    </main>
+    </div>
   );
 }

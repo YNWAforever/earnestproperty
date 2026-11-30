@@ -59,14 +59,19 @@ test("root metadata no longer references lovable preview assets", () => {
 });
 
 test("seo content registry contains required full-content routes", () => {
-  const source = read("src/content/seo.ts");
+  const seo = read("src/content/seo.ts");
+  for (const slug of ["bellagio", "rhine-garden"]) {
+    assert.match(seo, new RegExp(slug));
+  }
+
+  // The two flagship blog articles moved out of seo.ts into their own content
+  // model (P5e1) -- their slugs live in blog-articles.ts now, not seo.ts.
+  const blogArticles = read("src/content/blog-articles.ts");
   for (const slug of [
-    "bellagio",
-    "rhine-garden",
     "sham-tseng-buying-guide-2026",
     "bellagio-vs-sea-crest-villa-vs-hong-kong-garden",
   ]) {
-    assert.match(source, new RegExp(slug));
+    assert.match(blogArticles, new RegExp(slug));
   }
 });
 
@@ -77,7 +82,8 @@ test("blog routes render real indexed articles", () => {
 
   assert.match(queries, /fetchPublishedArticles/);
   assert.match(queries, /fetchArticleBySlug/);
-  assert.match(blog, /深井買樓全攻略 2026/);
+  assert.match(blog, /getPublicBlogPage/);
+  assert.match(blog, /settings.heading/);
   assert.match(detail, /Article/);
   assert.match(detail, /BreadcrumbList/);
 });
@@ -108,12 +114,15 @@ test("estate pages use seo registry and latest listing sections", () => {
   assert.match(queries, /fetchListingsForEstate/);
 });
 
-test("listings page supports district and imported listing freshness", () => {
+test("listing districts and imported detail freshness remain available without card stamps", () => {
   const listings = read("src/routes/listings.tsx");
   const queries = read("src/lib/queries.ts");
+  const detail = read("src/routes/property.$listingNo.tsx");
 
   assert.match(listings, /district/);
-  assert.match(listings, /最後更新/);
+  assert.doesNotMatch(listings, /FreshnessStamp/);
+  assert.match(detail, /<FreshnessStamp updatedAt=\{property\.updated_at\} \/>/);
+  assert.match(detail, /property\.updated_at \? \{ dateModified: property\.updated_at \} : \{\}/);
   assert.match(queries, /districtSlug/);
   assert.match(queries, /last_seen_at/);
 });
@@ -151,7 +160,8 @@ test("property detail pages expose real estate schema and legacy support", () =>
   const vercel = read("vercel.ts");
 
   assert.match(property, /RealEstateListing/);
-  assert.match(property, /Residence/);
+  // F-12: the Residence node is built by schema.ts residenceSchema().
+  assert.match(property, /residenceSchema\(\{/);
   assert.match(property, /BreadcrumbList/);
   assert.match(queries, /fetchPropertyByLegacyDetailId/);
   assert.match(vercel, /property-detail\/:oldId\.html/);
@@ -165,7 +175,10 @@ test("root and public trust pages use localized first-party metadata", () => {
 
   assert.match(root, /<html lang=["']zh-HK["']/);
   assert.match(root, /SITE_OG_IMAGE/);
-  assert.match(home, /RealEstateAgent/);
+  // P7a: Organization/RealEstateAgent JSON-LD moved sitewide into __root.tsx
+  // (organizationSchema()), so home no longer carries it directly.
+  assert.match(root, /organizationSchema/);
+  assert.doesNotMatch(home, /RealEstateAgent/);
   assert.match(contact, /聯絡晉誠地產/);
   assert.match(agents, /持牌/);
 });

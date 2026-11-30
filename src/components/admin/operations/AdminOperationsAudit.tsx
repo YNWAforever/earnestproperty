@@ -1,3 +1,4 @@
+import { useWorkspaceCurrent } from "@/hooks/use-workspace-current";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ChevronDown, LoaderCircle } from "lucide-react";
 
@@ -22,6 +23,7 @@ import {
 } from "@/components/ui/table";
 import { fetchOperationsAudit } from "@/lib/admin/operations/operations-client";
 import type { AuditRow } from "@/lib/admin/operations/operations-types";
+import { formatHkDateTime } from "@/lib/format";
 
 import {
   auditMetadataOmittedCount,
@@ -32,9 +34,9 @@ import {
 type AuditOutcome = AuditRow["outcome"];
 type AuditFilters = { outcome: "all" | AuditOutcome; action: string; requestId: string };
 
+// Hong Kong time whatever the staff browser's locale or time zone (H-05).
 function formatDate(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return formatHkDateTime(value) ?? value;
 }
 
 const AUDIT_OUTCOME_LABELS: Record<string, string> = {
@@ -52,7 +54,16 @@ function outcomeVariant(outcome: AuditOutcome) {
   return "default" as const;
 }
 
-export function AdminOperationsAudit({ active, revision }: { active: boolean; revision: number }) {
+export function AdminOperationsAudit({
+  active,
+  revision,
+  isWorkspaceCurrent,
+}: {
+  active: boolean;
+  revision: number;
+  isWorkspaceCurrent?: () => boolean;
+}) {
+  const isCurrent = useWorkspaceCurrent(isWorkspaceCurrent);
   const [outcomeDraft, setOutcomeDraft] = useState<AuditFilters["outcome"]>("all");
   const [actionDraft, setActionDraft] = useState("");
   const [requestIdDraft, setRequestIdDraft] = useState("");
@@ -72,34 +83,38 @@ export function AdminOperationsAudit({ active, revision }: { active: boolean; re
 
   const loadAudit = useCallback(
     async ({ append = false, cursor }: { append?: boolean; cursor?: string } = {}) => {
-      if (!active) return;
+      if (!active || !isCurrent()) return;
       const request = ++requestSequence.current;
       setLoading(true);
       setError(null);
       try {
-        const result = await fetchOperationsAudit({
-          outcome: filters.outcome === "all" ? undefined : filters.outcome,
-          action: filters.action || undefined,
-          requestId: filters.requestId || undefined,
-          cursor,
-          limit: 25,
-        });
-        if (request !== requestSequence.current) return;
+        const result = await fetchOperationsAudit(
+          {
+            outcome: filters.outcome === "all" ? undefined : filters.outcome,
+            action: filters.action || undefined,
+            requestId: filters.requestId || undefined,
+            cursor,
+            limit: 25,
+          },
+          isCurrent,
+        );
+        if (!isCurrent() || request !== requestSequence.current) return;
         setRows((current) => (append ? [...current, ...result.data.rows] : result.data.rows));
         setNextCursor(result.data.nextCursor);
       } catch {
-        if (request === requestSequence.current) setError("Unable to load audit events.");
+        if (isCurrent() && request === requestSequence.current)
+          setError("未能載入審計紀錄，請稍後再試。");
       } finally {
-        if (request === requestSequence.current) setLoading(false);
+        if (isCurrent() && request === requestSequence.current) setLoading(false);
       }
     },
-    [active, filters],
+    [active, filters, isCurrent],
   );
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !isCurrent()) return;
     void loadAudit();
-  }, [active, filterRevision, loadAudit, revision]);
+  }, [active, filterRevision, loadAudit, revision, isCurrent]);
 
   useEffect(
     () => () => {
@@ -192,7 +207,7 @@ export function AdminOperationsAudit({ active, revision }: { active: boolean; re
           />
         </label>
         <Button type="submit" variant="secondary" disabled={loading}>
-          Apply filters
+          套用篩選
         </Button>
       </form>
 

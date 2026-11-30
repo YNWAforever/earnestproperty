@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { AdminDetailPanel } from "@/components/admin/AdminDetailPanel";
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
+import { useStaffSession } from "@/components/admin/staff-session";
 import {
   AdminTeamDetailPanel,
   type TeamMemberAction,
@@ -14,11 +15,14 @@ import {
 import { AdminTeamDialogs, type PendingTeamDialog } from "@/components/admin/team/AdminTeamDialogs";
 import { AdminTeamFilters, type TeamFilters } from "@/components/admin/team/AdminTeamFilters";
 import { AdminTeamMemberCard } from "@/components/admin/team/AdminTeamMemberCard";
+import { teamRoleLabel } from "@/components/admin/team/AdminTeamStatusBadge";
 import { AdminTeamTable } from "@/components/admin/team/AdminTeamTable";
 import {
   createLatestRequestGuard,
+  dutyManagerMessage,
   mergeAdminTeamPages,
   resetAdminTeamPage,
+  serverErrorStatus,
   teamActionPayload,
   teamMutationFailure,
 } from "@/components/admin/team/admin-team-route-utils";
@@ -39,14 +43,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
 import {
   changeStaffActive,
+  changeStaffDutyManager,
   changeStaffRoles,
   getAdminTeamMember,
   inviteStaffMember,
+  linkStaffIdentity,
   listAdminTeam,
   resendStaffInvitation,
   sendStaffPasswordReset,
 } from "@/lib/neon/admin-team";
 import type { AdminTeamList, AdminTeamMemberDetail } from "@/lib/neon/admin-team.types";
+import { STAFF_ROLES } from "@/lib/control-plane/role-permissions";
 import type { StaffRole } from "@/lib/neon/auth.server";
 
 type TeamSearch = {
@@ -65,7 +72,7 @@ const emptyTeam: AdminTeamList = {
 function parseTeamSearch(search: Record<string, unknown>): TeamSearch {
   const result: TeamSearch = {};
   if (typeof search.q === "string" && search.q.trim()) result.q = search.q.trim();
-  if (["admin", "manager", "agent"].includes(String(search.role)))
+  if (["admin", "manager", "agent", "viewer"].includes(String(search.role)))
     result.role = search.role as StaffRole;
   if (["active", "suspended", "invited", "attention"].includes(String(search.state)))
     result.state = search.state as TeamSearch["state"];
@@ -86,22 +93,31 @@ export const Route = createFileRoute("/admin/team")({
   component: AdminTeam,
 });
 
-// The confirmation dialog also covers "invite", which is not a detail-panel
-// mutation action (that union deliberately excludes it), so type the parameter to
-// the dialog's own action union. Only "reset" needs specific 400 copy; everything
-// else falls through to the generic message.
+// `action` is the dialog's union, not TeamMemberAction: the invite dialog also
+// routes its failures through here, and "invite" is not a member action. Only
+// the 400 branch reads it, and only to single out "reset", so widening costs
+// nothing and stops the call site below from lying about what it can pass.
 function safeError(error: unknown, action?: PendingTeamDialog["action"]) {
-  if (error instanceof Response) {
-    if (error.status === 401) return "登入狀態已過期，請重新登入。";
-    if (error.status === 403) return "你沒有管理團隊成員的權限。";
-    if (error.status === 400)
-      return action === "reset"
-        ? "這項密碼重設不能套用於目前成員。請確認選取的是其他已連結帳戶的成員；如要重設自己的密碼，請在登入頁面使用「忘記密碼」。"
-        : "這項團隊操作未能執行，請重新載入資料後再試。";
-    if (error.status === 404) return "此成員已不存在，目錄已重新整理。";
-    if (error.status === 409) return "資料已被其他管理員更新，請重新確認。";
-    if (error.status === 429) return "操作正在冷卻中，請於可重試時間後再試。";
-  }
+  // Status comes from serverErrorStatus, not `error instanceof Response`: a
+  // server-thrown Response reaches the client as a plain Error carrying the
+  // response body, so an instanceof check here would never match and every
+  // failure -- expired login included -- would render the generic fallback.
+  const status = serverErrorStatus(error);
+  if (status === 401) return "登入狀態已過期，請重新登入。";
+  if (status === 403) return "你沒有管理團隊成員的權限。";
+  if (status === 400)
+    return action === "reset"
+      ? "這項密碼重設不能套用於目前成員。請確認選取的是其他已連結帳戶的成員；如要重設自己的密碼，請在登入頁面使用「忘記密碼」。"
+      : "這項團隊操作未能執行，請重新載入資料後再試。";
+  if (status === 404)
+    return action === "link"
+      ? "找不到以此電郵註冊的登入帳戶。請確認成員已在 /auth/sign-up 以相同電郵註冊，然後重新載入。"
+      : "此成員已不存在，目錄已重新整理。";
+  if (status === 409)
+    return action === "link"
+      ? "此登入帳戶已連結至其他成員，或此成員已完成連結，請重新載入資料。"
+      : "資料已被其他管理員更新，請重新確認。";
+  if (status === 429) return "操作正在冷卻中，請於可重試時間後再試。";
   return "暫時無法更新團隊資料，請稍後再試。";
 }
 
@@ -122,16 +138,24 @@ function AdminTeam() {
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
   const [forbidden, setForbidden] = useState(false);
-  const [canManage, setCanManage] = useState(false);
+  // Authoritative: the server's own resolution of the signed-in staff member.
+  // This used to be inferred by searching the directory for the auth email
+  // and reading the first hit's roles, so an admin whose staff email differed
+  // from their sign-in email (or whose row was still unbound) saw a read-only
+  // Team page with no explanation.
+  const { session: staffSession } = useStaffSession(user?.id ?? null);
+  const canManage = staffSession?.status === "ok" && staffSession.roles.includes("admin");
   const [pending, setPending] = useState<PendingTeamDialog | null>(null);
   const [pendingOptions, setPendingOptions] = useState<TeamMemberActionOptions>({});
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [confirmText, setConfirmText] = useState("");
   const [mutating, setMutating] = useState(false);
+  const [dutyBusy, setDutyBusy] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteName, setInviteName] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRoles, setInviteRoles] = useState<StaffRole[]>(["agent"]);
+  const [manualShareUrl, setManualShareUrl] = useState("");
   const requestRef = useRef(0);
   const teamRef = useRef<AdminTeamList | null>(null);
   const detailRef = useRef<AdminTeamMemberDetail | null>(null);
@@ -154,26 +178,20 @@ function AdminTeam() {
       requestRef.current = request;
       setLoading(true);
       try {
-        const [nextTeam, selfResult] = await Promise.all([
-          listAdminTeam({
-            data: { q: search.q, role: search.role, state: search.state, cursor },
-          }),
-          user.email
-            ? listAdminTeam({ data: { q: user.email, limit: 1 } })
-            : Promise.resolve(emptyTeam),
-        ]);
+        const nextTeam = await listAdminTeam({
+          data: { q: search.q, role: search.role, state: search.state, cursor },
+        });
         if (request !== requestRef.current) return;
         const resolvedTeam =
           cursor && teamRef.current ? mergeAdminTeamPages(teamRef.current, nextTeam) : nextTeam;
         setTeam(resolvedTeam);
         teamRef.current = resolvedTeam;
-        setCanManage(Boolean(selfResult.members[0]?.roles.includes("admin")));
         setError(null);
         setStale(false);
         setForbidden(false);
       } catch (reason) {
         if (request !== requestRef.current) return;
-        if (reason instanceof Response && reason.status === 403) {
+        if (serverErrorStatus(reason) === 403) {
           setForbidden(true);
           setTeam(null);
           teamRef.current = null;
@@ -230,7 +248,7 @@ function AdminTeam() {
         setError(null);
       } catch (reason) {
         if (!detailRequestRef.current.isCurrent(request)) return;
-        if (reason instanceof Response && reason.status === 404) {
+        if (serverErrorStatus(reason) === 404) {
           setSelectedMemberId(null);
           detailRef.current = null;
           setDetail(null);
@@ -302,6 +320,18 @@ function AdminTeam() {
     setInviteRoles((roles) =>
       roles.includes(role) ? roles.filter((item) => item !== role) : [...roles, role],
     );
+  async function copyRegistrationLink() {
+    const url = `${window.location.origin}/auth/sign-up`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setManualShareUrl("");
+      toast.success("已複製註冊連結；請由你親自分享給已核實的成員。");
+    } catch {
+      setManualShareUrl(url);
+      toast.error("未能自動複製，請從欄位手動複製註冊連結。");
+    }
+  }
+
   const beginInviteConfirmation = () => {
     if (!inviteEmail.trim() || !inviteRoles.length) {
       setConfirmError("請提供有效電郵並選擇至少一個角色。");
@@ -335,6 +365,28 @@ function AdminTeam() {
     setConfirmText("");
   };
 
+  // Reversible and audited server-side, so no confirm dialog: flip, toast, reload.
+  const changeDutyManager = async (next: boolean) => {
+    if (!detail || dutyBusy) return;
+    setDutyBusy(true);
+    try {
+      await changeStaffDutyManager({
+        data: {
+          staffId: detail.member.id,
+          isDutyManager: next,
+          expectedVersion: detail.version,
+        },
+      });
+      toast.success(dutyManagerMessage(next).text);
+    } catch (reason) {
+      toast.error(dutyManagerMessage(next, reason).text);
+    } finally {
+      setDutyBusy(false);
+    }
+    await loadDetail(detail.member.id);
+    await loadTeam(true);
+  };
+
   const confirm = async () => {
     if (!pending) return;
     const activeDetail = detailRef.current;
@@ -357,6 +409,8 @@ function AdminTeam() {
         result = await resendStaffInvitation({ data: { staffId: activeDetail.member.id } });
       else if (pending.action === "reset")
         result = await sendStaffPasswordReset({ data: { staffId: activeDetail.member.id } });
+      else if (pending.action === "link")
+        result = await linkStaffIdentity({ data: { staffId: activeDetail.member.id } });
       else if (pending.action === "roles")
         result = await changeStaffRoles({
           data: teamActionPayload({
@@ -391,11 +445,17 @@ function AdminTeam() {
         setInviteEmail("");
         setInviteRoles(["agent"]);
       }
-      toast.success("團隊資料已更新。");
+      toast.success(
+        pending.action === "invite" || pending.action === "resend"
+          ? "邀請記錄已更新；請人工分享註冊連結，系統沒有寄出邀請電郵。"
+          : "團隊資料已更新。",
+      );
       closeConfirmation(false);
       await refreshAll();
     } catch (reason) {
-      if (reason instanceof Response && reason.status === 409) {
+      // A link conflict is a decision for the admin (whose account is this?),
+      // not a stale-data retry, so it stays in the dialog with its own text.
+      if (serverErrorStatus(reason) === 409 && pending.action !== "link") {
         const conflictMessage = "資料已被其他管理員更新，已重新載入最新資料，請再次確認。";
         closeConfirmation(false);
         if (pending.memberId) await loadDetail(pending.memberId);
@@ -410,7 +470,7 @@ function AdminTeam() {
 
   if (forbidden)
     return (
-      <AdminShell title="團隊成員" description="管理 Earnest 後台存取權。">
+      <AdminShell contentWidth="standard" title="團隊成員" description="管理 Earnest 後台存取權。">
         <AdminError message="你沒有檢視團隊成員的權限。" />
       </AdminShell>
     );
@@ -418,6 +478,7 @@ function AdminTeam() {
 
   return (
     <AdminShell
+      contentWidth="standard"
       title="團隊成員"
       description="搜尋、檢視並安全管理帳戶存取權。"
       actions={
@@ -438,7 +499,9 @@ function AdminTeam() {
             <DialogContent>
               <DialogHeader>
                 <DialogTitle>邀請成員</DialogTitle>
-                <DialogDescription>邀請電郵會由帳戶服務安全發送。</DialogDescription>
+                <DialogDescription>
+                  系統不會自動發送邀請電郵；確認後請將註冊連結分享給此成員。
+                </DialogDescription>
               </DialogHeader>
               <div className="grid gap-3">
                 <div className="grid gap-1.5">
@@ -461,13 +524,13 @@ function AdminTeam() {
                 <fieldset>
                   <legend className="text-sm font-medium">角色</legend>
                   <div className="mt-2 flex flex-wrap gap-3">
-                    {(["admin", "manager", "agent"] as StaffRole[]).map((role) => (
+                    {STAFF_ROLES.map((role) => (
                       <Label className="flex items-center gap-2" key={role}>
                         <Checkbox
                           checked={inviteRoles.includes(role)}
                           onCheckedChange={() => toggleInviteRole(role)}
                         />
-                        {role === "admin" ? "管理員" : role === "manager" ? "主管" : "經紀"}
+                        {teamRoleLabel(role)}
                       </Label>
                     ))}
                   </div>
@@ -492,6 +555,25 @@ function AdminTeam() {
       }
     >
       <div className="space-y-4">
+        {canManage ? (
+          <div className="rounded-lg border bg-card p-3 text-sm">
+            <p>職員註冊連結由管理員人工分享；邀請記錄不代表電郵已寄出。</p>
+            <Button
+              className="mt-2"
+              variant="outline"
+              type="button"
+              onClick={() => void copyRegistrationLink()}
+            >
+              複製職員註冊連結
+            </Button>
+            {manualShareUrl ? (
+              <label className="mt-2 block">
+                手動複製連結
+                <Input readOnly value={manualShareUrl} onFocus={(event) => event.target.select()} />
+              </label>
+            ) : null}
+          </div>
+        ) : null}
         <AdminTeamFilters
           filters={filters}
           onChange={(change) => replaceSearch({ ...search, ...change, cursor: undefined })}
@@ -503,7 +585,7 @@ function AdminTeam() {
           {(
             [
               ["已啟用", directory.counts.active],
-              ["已邀請", directory.counts.invited],
+              ["待人工分享", directory.counts.invited],
               ["已停用", directory.counts.suspended],
               ["需要跟進", directory.counts.attention],
             ] as const
@@ -590,6 +672,8 @@ function AdminTeam() {
             currentUserEmail={user?.email ?? null}
             detail={detail}
             onAction={beginAction}
+            onDutyManagerChange={(next) => void changeDutyManager(next)}
+            pending={dutyBusy}
             successors={directory.members
               .filter((member) => member.id !== detail.member.id && member.accessState === "active")
               .map((member) => ({

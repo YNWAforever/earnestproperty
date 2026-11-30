@@ -50,8 +50,9 @@ test(
   { skip: !testDatabaseUrl },
   async () => {
     assert.ok(testDatabaseUrl);
+    // Verify target identity before migrations, application imports or cleanup.
 
-    migrateTestDatabase(testDatabaseUrl);
+    await migrateTestDatabase(testDatabaseUrl);
 
     const previousDatabaseUrl = process.env.DATABASE_URL;
     const previousDatabaseUrlUnpooled = process.env.DATABASE_URL_UNPOOLED;

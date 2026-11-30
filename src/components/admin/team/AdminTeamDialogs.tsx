@@ -8,7 +8,7 @@ import type { AdminTeamMember } from "@/lib/neon/admin-team.types";
 import type { StaffRole } from "@/lib/neon/auth.server";
 
 export type PendingTeamDialog = {
-  action: "invite" | "resend" | "roles" | "suspend" | "reactivate" | "reset";
+  action: "invite" | "resend" | "roles" | "suspend" | "reactivate" | "reset" | "link";
   member: Pick<AdminTeamMember, "name" | "email">;
   memberId: string | null;
   originalRoles?: StaffRole[];
@@ -24,14 +24,16 @@ export function maskTeamEmail(email: string | null) {
 
 const copy = {
   invite: {
-    title: "確認發送邀請",
-    description: "確認後會向此成員發送帳戶邀請電郵。",
-    label: "發送邀請",
+    title: "確認邀請成員",
+    description:
+      "系統不會自動發送邀請電郵。確認後請將本網站的註冊連結（/auth/sign-up）分享給此成員。成員以此電郵註冊並完成電郵驗證後，下次登入會自動連結；管理員亦可在驗證後於成員詳情按「連結帳戶」。",
+    label: "確認邀請",
   },
   resend: {
-    title: "重新發送邀請",
-    description: "確認後會再發送一封帳戶邀請電郵。",
-    label: "重新發送邀請",
+    title: "更新邀請",
+    description:
+      "此操作只會重新記錄邀請狀態，不會發送電郵。如成員尚未註冊，請再次分享註冊連結（/auth/sign-up）。",
+    label: "更新邀請",
   },
   roles: {
     title: "確認變更角色",
@@ -40,7 +42,8 @@ const copy = {
   },
   suspend: {
     title: "確認停用帳戶",
-    description: "停用會立即移除 Earnest 存取權；既有工作必須先安全交接。",
+    description:
+      "停用會立即移除 Earnest 存取權；既有工作必須先安全交接。WhatsApp 交接會先建立分派要求，請在收件匣核對 WOZTELL 確認結果。",
     label: "停用帳戶",
   },
   reactivate: {
@@ -53,6 +56,12 @@ const copy = {
     description: "使用者會收到一次性電郵；Earnest 不會看到密碼，也不會設定或顯示密碼。",
     label: "發送重設連結",
   },
+  link: {
+    title: "確認連結帳戶",
+    description:
+      "系統會把此成員的職員記錄連結至以相同電郵註冊及已驗證的登入帳戶；連結後，該帳戶即以此成員現有角色取得後台權限。請先確認該登入帳戶確實屬於此成員。",
+    label: "連結帳戶",
+  },
 } as const;
 
 export function teamDialogCopy(
@@ -62,7 +71,14 @@ export function teamDialogCopy(
 ) {
   const adminMembershipChanged =
     action === "roles" && originalRoles.includes("admin") !== proposedRoles.includes("admin");
-  return { ...copy[action], requiresConfirmation: action === "invite" || adminMembershipChanged };
+  // Linking hands the account whatever the record already carries, so a
+  // record that carries admin is a privilege grant and gets the same typed
+  // confirmation as promoting someone to admin.
+  const grantsAdminByLink = action === "link" && originalRoles.includes("admin");
+  return {
+    ...copy[action],
+    requiresConfirmation: action === "invite" || adminMembershipChanged || grantsAdminByLink,
+  };
 }
 
 export function AdminTeamDialogs({

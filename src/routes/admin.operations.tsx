@@ -1,3 +1,7 @@
+import { useStaffWorkspaceIdentity, useStaffWorkspaceCurrent } from "@/hooks/use-staff-workspace";
+import { useNeonAuth } from "@/hooks/use-neon-auth";
+import { useStaffSession } from "@/components/admin/staff-session";
+import { WhatsappServiceHealth } from "@/components/admin/operations/WhatsappServiceHealth";
 import { useCallback, useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
@@ -5,6 +9,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { AdminOperationsAudit } from "@/components/admin/operations/AdminOperationsAudit";
+import { AdminOperationsReceipts } from "@/components/admin/operations/AdminOperationsReceipts";
 import { AdminOperationsJobs } from "@/components/admin/operations/AdminOperationsJobs";
 import { AdminOperationsMigrations } from "@/components/admin/operations/AdminOperationsMigrations";
 import { AdminOperationsOverview } from "@/components/admin/operations/AdminOperationsOverview";
@@ -17,7 +22,6 @@ import {
   fetchOperationsMigrations,
 } from "@/lib/admin/operations/operations-client";
 import { useOperationsPulse } from "@/lib/admin/operations/operations-polling";
-import type { ControlPlanePermission } from "@/lib/control-plane/permissions";
 import {
   createOperationsHealthLoader,
   resolveOperationsRouteState,
@@ -29,6 +33,8 @@ import type {
   MigrationState,
   OperationTab,
 } from "@/lib/admin/operations/operations-types";
+import { HEALTH_STATUS_LABELS } from "@/lib/admin/glossary";
+import { formatHkDateTime } from "@/lib/format";
 
 const operationsMetadata = { robots: "noindex, nofollow" } as const;
 
@@ -54,29 +60,37 @@ const TAB_LABELS: Record<OperationTab, string> = {
   migrations: "資料庫遷移",
 };
 
-// Named so a blocked tab can say which permission unlocks it instead of just
-// disappearing, which left staff with no way to know the feature exists.
-//
-// Typed as ControlPlanePermission rather than string: the audit tab used to
-// name "system.audit.read", which does not exist in the permission list at all
-// (the real name is "audit.read"), so the tooltip told staff to request a
-// permission no admin could grant. The narrower type makes that a compile error.
-const TAB_PERMISSIONS: Record<OperationTab, ControlPlanePermission | null> = {
-  overview: null,
-  jobs: "system.jobs.read",
-  audit: "audit.read",
-  migrations: "system.migrations.plan",
+// The tooltip on a blocked tab names who may open it, not the permission behind it.
+const TAB_ROLE_HINTS: Record<OperationTab, string> = {
+  overview: "",
+  jobs: "只供經理或管理員使用",
+  audit: "只供經理或管理員使用",
+  migrations: "只供管理員使用",
 };
 
 const ALL_OPERATION_TABS: OperationTab[] = ["overview", "jobs", "audit", "migrations"];
 
-const HEALTH_STATUS_LABELS: Record<string, string> = {
-  healthy: "正常",
-  degraded: "降級",
-  failed: "故障",
-};
-
 function AdminOperations() {
+  const identity = useStaffWorkspaceIdentity();
+  if (!identity)
+    return (
+      <AdminShell
+        contentWidth="standard"
+        title="系統營運"
+        description="控制平面狀態，以及按權限開放的營運工具。"
+      >
+        {null}
+      </AdminShell>
+    );
+  return <AdminOperationsWorkspace key={identity} identity={identity} />;
+}
+function AdminOperationsWorkspace({ identity }: { identity: string }) {
+  const isWorkspaceCurrent = useStaffWorkspaceCurrent(identity);
+  const { user } = useNeonAuth();
+  const { session } = useStaffSession(user?.id ?? null);
+  const canReadServiceHealth =
+    session?.status === "ok" &&
+    session.roles.some((role) => role === "admin" || role === "manager");
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const { pulse, refreshNow } = useOperationsPulse();
@@ -96,41 +110,43 @@ function AdminOperations() {
     let fetchedHealth: HealthData | null = null;
     const loader = createOperationsHealthLoader({
       fetchHealth: async () => {
-        const result = await fetchOperationsHealth();
+        const result = await fetchOperationsHealth(isWorkspaceCurrent);
         fetchedHealth = result.data;
         return result;
       },
       setState: (updater) => {
-        if (!cancelled) setHealthState(updater);
+        if (!cancelled && isWorkspaceCurrent()) setHealthState(updater);
       },
     });
 
     async function loadOperationsOverview() {
+      if (!isWorkspaceCurrent()) return;
       await loader.load();
-      if (cancelled || !fetchedHealth) return;
+      if (cancelled || !isWorkspaceCurrent() || !fetchedHealth) return;
 
       const currentHealth = fetchedHealth as HealthData;
       const refreshedTab = resolveOperationsRouteState(search.tab, currentHealth).activeTab;
       if (refreshedTab !== "overview") return;
 
       // Deliberately NOT cleared to null first: doing so unmounted the job and
-      // migration sections on every 30s tick, guaranteeing a flash and a layout
+      // migration sections on every refresh, guaranteeing a flash and a layout
       // jump mid-read. The values are replaced in place once the fetch resolves.
       setOverviewError(null);
       const jobsPromise = currentHealth.capabilities.jobsRead
-        ? fetchOperationsJobs({ limit: 5 })
+        ? fetchOperationsJobs({ limit: 5 }, isWorkspaceCurrent)
         : Promise.resolve(null);
       const migrationsPromise = currentHealth.capabilities.migrationsPlan
-        ? fetchOperationsMigrations()
+        ? fetchOperationsMigrations(isWorkspaceCurrent)
         : Promise.resolve(null);
 
       try {
         const [jobsPage, migrationPage] = await Promise.all([jobsPromise, migrationsPromise]);
-        if (cancelled) return;
+        if (cancelled || !isWorkspaceCurrent()) return;
         setJobsSummary(jobsPage?.data.summary ?? null);
         setMigrations(migrationPage?.data ?? null);
       } catch (reason) {
-        if (!cancelled) setOverviewError(safeOperationsRefreshError(reason));
+        if (!cancelled && isWorkspaceCurrent())
+          setOverviewError(safeOperationsRefreshError(reason));
       }
     }
 
@@ -138,51 +154,70 @@ function AdminOperations() {
     return () => {
       cancelled = true;
     };
-  }, [pulse, search.tab]);
+  }, [pulse, search.tab, isWorkspaceCurrent]);
 
   const { allowedTabs, activeTab, correction } = resolveOperationsRouteState(search.tab, health);
 
   useEffect(() => {
-    if (!health || !correction) return;
+    if (!health || !correction || !isWorkspaceCurrent()) return;
     void navigate({ search: correction, replace: true });
-  }, [correction, health, navigate]);
+  }, [correction, health, navigate, isWorkspaceCurrent]);
 
   const handleTabChange = useCallback(
     (tab: string) => {
+      if (!isWorkspaceCurrent()) return;
       void navigate({ search: { tab: tab === "overview" ? undefined : tab } });
     },
-    [navigate],
+    [navigate, isWorkspaceCurrent],
   );
 
   const handleMutationComplete = useCallback(() => {
+    if (!isWorkspaceCurrent()) return;
     setMutationRevision((value) => value + 1);
     refreshNow();
-  }, [refreshNow]);
+  }, [refreshNow, isWorkspaceCurrent]);
 
   const handleMigrationApplied = useCallback(async () => {
+    if (!isWorkspaceCurrent()) return;
     setMutationRevision((value) => value + 1);
     refreshNow();
     if (!health) return;
 
     setOverviewError(null);
     const jobsPromise = health.capabilities.jobsRead
-      ? fetchOperationsJobs({ limit: 5 })
+      ? fetchOperationsJobs({ limit: 5 }, isWorkspaceCurrent)
       : Promise.resolve(null);
     const migrationsPromise = health.capabilities.migrationsPlan
-      ? fetchOperationsMigrations()
+      ? fetchOperationsMigrations(isWorkspaceCurrent)
       : Promise.resolve(null);
 
     try {
       const [jobsPage, migrationPage] = await Promise.all([jobsPromise, migrationsPromise]);
+      if (!isWorkspaceCurrent()) return;
       setJobsSummary(jobsPage?.data.summary ?? null);
       setMigrations(migrationPage?.data ?? null);
     } catch (reason) {
-      setOverviewError(safeOperationsRefreshError(reason));
+      if (isWorkspaceCurrent()) setOverviewError(safeOperationsRefreshError(reason));
     }
-  }, [health, refreshNow]);
+  }, [health, refreshNow, isWorkspaceCurrent]);
 
   return (
-    <AdminShell title="系統營運" description="控制平面狀態，以及按權限開放的營運工具。">
+    <AdminShell
+      contentWidth="standard"
+      title="系統營運"
+      description="控制平面狀態，以及按權限開放的營運工具。"
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          onClick={refreshNow}
+          aria-label="重新檢查控制平面狀態"
+        >
+          <RefreshCw className="h-4 w-4" />
+          重新整理
+        </Button>
+      }
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         {/* aria-live sits on the status badge only. It previously wrapped the
             timestamp too, so screen readers re-announced the whole region every
@@ -201,18 +236,11 @@ function AdminOperations() {
             {health ? (HEALTH_STATUS_LABELS[health.status] ?? health.status) : "載入中"}
           </Badge>
           {health ? (
-            <span className="text-sm text-muted-foreground">最後檢查：{health.checkedAt}</span>
+            <span className="text-sm text-muted-foreground">
+              最後檢查：{formatHkDateTime(health.checkedAt) ?? health.checkedAt}
+            </span>
           ) : null}
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={refreshNow}
-          aria-label="重新檢查控制平面狀態"
-        >
-          <RefreshCw className="h-4 w-4" />
-          重新整理
-        </Button>
       </div>
 
       {error ? (
@@ -224,6 +252,9 @@ function AdminOperations() {
       ) : null}
       {!health && !error ? <Skeleton className="mt-4 h-48 w-full" /> : null}
 
+      {health && canReadServiceHealth ? (
+        <WhatsappServiceHealth isWorkspaceCurrent={isWorkspaceCurrent} />
+      ) : null}
       {health ? (
         <Tabs.Root value={activeTab} onValueChange={handleTabChange} className="mt-4">
           {/* Every tab is rendered, not just the permitted ones. Omitting them
@@ -238,9 +269,7 @@ function AdminOperations() {
                   key={tab}
                   value={tab}
                   disabled={!permitted}
-                  title={
-                    permitted ? undefined : `需要 ${TAB_PERMISSIONS[tab]} 權限，請聯絡系統管理員`
-                  }
+                  title={permitted ? undefined : TAB_ROLE_HINTS[tab]}
                   className="min-h-11 border-b-2 border-transparent px-3 py-2 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-[state=active]:border-primary data-[state=active]:font-semibold lg:min-h-9"
                 >
                   {TAB_LABELS[tab]}
@@ -262,27 +291,40 @@ function AdminOperations() {
                   onOpenJobs={() => handleTabChange("jobs")}
                 />
               ) : tab === "jobs" && activeTab === "jobs" && health.capabilities.jobsRead ? (
-                <AdminOperationsJobs
-                  capabilities={health.capabilities}
-                  active
-                  pulse={pulse}
-                  onMutationComplete={handleMutationComplete}
-                />
+                <div className="space-y-8">
+                  <AdminOperationsJobs
+                    isWorkspaceCurrent={isWorkspaceCurrent}
+                    capabilities={health.capabilities}
+                    active
+                    pulse={pulse}
+                    onMutationComplete={handleMutationComplete}
+                  />
+                  <AdminOperationsReceipts
+                    isWorkspaceCurrent={isWorkspaceCurrent}
+                    capabilities={health.capabilities}
+                    active
+                    pulse={pulse}
+                    onMutationComplete={handleMutationComplete}
+                  />
+                </div>
               ) : tab === "audit" && activeTab === "audit" && health.capabilities.auditRead ? (
-                <AdminOperationsAudit active revision={mutationRevision} />
+                <AdminOperationsAudit
+                  isWorkspaceCurrent={isWorkspaceCurrent}
+                  active
+                  revision={mutationRevision}
+                />
               ) : tab === "migrations" &&
                 activeTab === "migrations" &&
                 health.capabilities.migrationsPlan ? (
                 <AdminOperationsMigrations
+                  isWorkspaceCurrent={isWorkspaceCurrent}
                   capabilities={health.capabilities}
                   active
                   onApplied={handleMigrationApplied}
                 />
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  你未有存取「{TAB_LABELS[tab]}」的權限
-                  {TAB_PERMISSIONS[tab] ? `（需要 ${TAB_PERMISSIONS[tab]}）` : ""}
-                  。請聯絡系統管理員開通。
+                  你未有存取「{TAB_LABELS[tab]}」的權限。如需要，請聯絡管理員。
                 </p>
               )}
             </Tabs.Content>
@@ -298,6 +340,6 @@ function safeOperationsRefreshError(error: unknown): string {
     typeof error === "object" &&
     "requestId" in error &&
     typeof error.requestId === "string"
-    ? `未能重新載入營運總覽，請稍後再試。（支援參考編號：${error.requestId}）`
+    ? `未能重新載入營運總覽，請稍後再試。（參考編號：${error.requestId}）`
     : "未能重新載入營運總覽，請稍後再試。";
 }

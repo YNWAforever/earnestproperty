@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { ADMIN_NAV_GROUPS } from "../components/admin/admin-navigation.ts";
 
 const root = process.cwd();
 
@@ -36,14 +37,22 @@ test("Team route delegates lifecycle mutations to the Task 4 server boundary", (
   }
   assert.doesNotMatch(
     source,
-    /localStorage|sessionStorage|window\.location|token|provider response/i,
+    /localStorage|sessionStorage|window\.location(?:\s*=|\.(?:href|assign|replace)\b)|token|provider response/i,
   );
 });
 
 test("Team route removes member data for forbidden callers and carries edited lifecycle input", () => {
   const source = read("src/routes/admin.team.tsx");
 
-  assert.match(source, /reason\.status === 403[\s\S]*setTeam\(null\)[\s\S]*setDetail\(null\)/);
+  // Status is read through serverErrorStatus rather than off the error object:
+  // a server-thrown Response arrives on the client as a plain Error carrying the
+  // body, so `reason.status` is undefined there and the forbidden branch would
+  // never run. The behaviour asserted here is unchanged -- a 403 still drops
+  // both the list and the open member -- only the way the status is obtained.
+  assert.match(
+    source,
+    /serverErrorStatus\(reason\) === 403[\s\S]*setTeam\(null\)[\s\S]*setDetail\(null\)/,
+  );
   assert.match(source, /if \(forbidden\)[\s\S]*AdminError/);
   assert.match(source, /teamActionPayload\(\{[\s\S]*proposedRoles: pending\.proposedRoles/);
   assert.match(source, /reassignToStaffId: pendingOptions\.reassignToStaffId/);
@@ -56,33 +65,67 @@ test("Team route removes member data for forbidden callers and carries edited li
 
 test("Team route prevents self-reset confusion and gives a safe 400 recovery message", () => {
   const source = read("src/routes/admin.team.tsx");
-  assert.match(source, /error\.status === 400/);
+  // Same move as the 403 branch above: safeError resolves the status once via
+  // serverErrorStatus and then branches on it.
+  assert.match(source, /const status = serverErrorStatus\(error\);/);
+  assert.match(source, /if \(status === 400\)/);
   assert.match(source, /safeError\(reason, pending\.action\)/);
   assert.match(source, /currentUserEmail=\{user\?\.email \?\? null\}/);
 });
 
 test("operations shell follows the approved navigation groups and exact Team state", () => {
-  const shell = read("src/components/admin/AdminShell.tsx");
+  const entries = ADMIN_NAV_GROUPS.flatMap((group) => group.items);
+  for (const [label, paths] of [
+    [
+      "日常工作",
+      [
+        "/admin",
+        "/admin/leads",
+        "/admin/whatsapp",
+        "/admin/leads/command-center",
+        "/admin/listings",
+        "/admin/transactions",
+      ],
+    ],
+    [
+      "管理與推廣",
+      [
+        "/admin/analytics",
+        "/admin/blasts",
+        "/admin/segments",
+        "/admin/cms",
+        "/admin/estates",
+        "/admin/whatsapp-links",
+      ],
+    ],
+    [
+      "設定與處理問題",
+      [
+        "/admin/team",
+        "/admin/agents",
+        "/admin/whatsapp-settings",
+        "/admin/property-sync",
+        "/admin/operations",
+      ],
+    ],
+  ])
+    assert.deepEqual(
+      ADMIN_NAV_GROUPS.find((group) => group.label === label)?.items.map((item) => item.to),
+      paths,
+    );
+  assert.equal(entries.find((item) => item.to === "/admin/team")?.activeExact, true);
+  assert.equal(entries.find((item) => item.to === "/admin/agents")?.activeExact, false);
+  assert.equal(entries.find((item) => item.to === "/admin/operations")?.activeExact, true);
+  assert.match(read("src/components/admin/AdminNavigation.tsx"), /includeSearch:\s*false/);
+});
 
-  for (const [heading, paths] of [
-    ["Workspace", ["/admin", "/admin/leads", "/admin/listings"]],
-    ["Growth", ["/admin/cms", "/admin/segments", "/admin/whatsapp", "/admin/blasts"]],
-    ["Administration", ["/admin/team", "/admin/agents", "/admin/operations"]],
-  ]) {
-    assert.match(shell, new RegExp(`heading: "${heading}"`));
-    for (const path of paths)
-      assert.match(shell, new RegExp(`to: "${path.replaceAll("/", "\\/")}"`));
-  }
-  assert.match(shell, /to: "\/admin\/team"[\s\S]{0,120}activeExact: true/);
-  assert.match(shell, /to: "\/admin\/agents"[\s\S]{0,120}activeExact: false/);
-  assert.doesNotMatch(shell, /to: "\/admin\/operations"[\s\S]{0,120}activeExact: false/);
-
-  // The Team directory persists filters and selected detail in its URL. Its
-  // navigation item must remain active for a route such as
-  // /admin/team?q=ann&role=agent&state=invited&cursor=next&member=staff-1.
-  const teamEntry = shell.match(/\{\s*to:\s*"\/admin\/team",[^}]*\}/)?.[0];
-  assert.ok(teamEntry, "/admin/team entry must exist in navGroups");
-  assert.match(teamEntry, /includeSearch:\s*false/);
+test("sidebar includes a 成交管理 entry linking to /admin/transactions", () => {
+  assert.equal(
+    ADMIN_NAV_GROUPS.flatMap((group) => group.items).find(
+      (item) => item.to === "/admin/transactions",
+    )?.label,
+    "成交管理",
+  );
 });
 
 test("Overview reads operational sources independently without polling", () => {
@@ -90,6 +133,7 @@ test("Overview reads operational sources independently without polling", () => {
 
   for (const source of [
     "fetchAdminOverview",
+    "fetchAdminTodayTasks",
     "listAdminTeam",
     "fetchOperationsHealth",
     "fetchOperationsAudit",
@@ -101,11 +145,17 @@ test("Overview reads operational sources independently without polling", () => {
     "待處理邀請",
     "開放查詢",
     "系統健康",
+    "今日待辦",
     "需要跟進",
     "最近職員活動",
   ]) {
     assert.match(overview, new RegExp(label));
   }
+  assert.match(overview, /aria-label=\{tileName\}/);
+  assert.match(
+    overview,
+    /isAdmin \?[\s\S]{0,40}<OperationalCard[\s\S]{0,40}id="overview-attention"/,
+  );
   assert.match(overview, /role="alert"/);
   assert.match(overview, /重新整理/);
   assert.match(overview, /entry\.action\.startsWith\("staff\."\)/);
@@ -143,7 +193,7 @@ test("admin route modules cover CMS, CRM, WhatsApp, and blasts", () => {
 
   const adminLayout = read("src/routes/admin.tsx");
   assert.match(adminLayout, /Outlet/);
-  assert.match(adminLayout, /<Outlet\s*\/>/);
+  assert.match(adminLayout, /<Outlet\b[^>]*\/>/);
   assert.doesNotMatch(adminLayout, /fetchAdminOverview/);
   // Regression guard: the /admin layout must stay a passthrough with NO server-side
   // beforeLoad auth check. This app authenticates server functions with a client-held
@@ -211,12 +261,16 @@ test("admin server functions recover from stale deployed hashes", () => {
     "fetchAdminEstateOptions",
     "fetchAdminProperty",
     "saveAdminProperty",
-    "deleteAdminProperty",
     "fetchAdminCms",
+    "deleteAdminFaq",
+    "restoreAdminFaq",
     "fetchAdminLeads",
     "fetchAdminConversations",
     "fetchAdminCampaigns",
     "updateAdminInquiryStatus",
+    "fetchAdminTransactionsFiltered",
+    "fetchAdminTransaction",
+    "saveAdminTransaction",
   ];
 
   for (const name of protectedFetches) {
@@ -229,6 +283,7 @@ test("Woztell API routes are present and server-only", () => {
   const files = [
     "src/routes/api.woztell.webhook.ts",
     "src/routes/api.admin.woztell.send.ts",
+    "src/routes/api.admin.woztell.send-template.ts",
     "src/routes/api.admin.campaigns.$id.queue.ts",
     "src/routes/api.admin.jobs.send-queue.ts",
   ];
@@ -243,7 +298,10 @@ test("Blob upload route avoids SDK imports to keep SSR boot clean", () => {
   const mediaUpload = read("src/routes/api.admin.media.upload.ts");
   assert.doesNotMatch(mediaUpload, /import\s+\{\s*put\s*\}\s+from\s+["']@vercel\/blob["']/);
   assert.doesNotMatch(mediaUpload, /@vercel\/blob/);
-  assert.match(mediaUpload, /https:\/\/vercel\.com\/api\/blob/);
+  assert.match(mediaUpload, /createVercelBlobStore/);
+  const adapter = read("src/lib/media/vercel-blob.mjs");
+  assert.doesNotMatch(adapter, /@vercel\/blob/);
+  assert.match(adapter, /https:\/\/vercel\.com\/api\/blob/);
   assert.match(mediaUpload, /BLOB_READ_WRITE_TOKEN/);
 });
 
@@ -257,7 +315,7 @@ test("admin lead CRM workflow guards async detail state and uses list assignment
     "panelOpenRef",
     "canApplyLeadDetail",
     "contact_id: detail.contact_id",
-    'aria-label="新增跟進 note"',
+    'aria-label="新增內部跟進紀錄"',
     "focus-visible:ring",
   ]) {
     assert.match(leadRoute, new RegExp(text));
@@ -316,6 +374,40 @@ test("admin WhatsApp reply delegates recipient identity to the server", () => {
   assert.match(whatsappRoute, /送出失敗/);
 });
 
+test("WhatsApp reply pre-flight check reuses the server's canReplyToConversation guard", () => {
+  const whatsappRoute = read("src/routes/admin.whatsapp.tsx");
+
+  // replyAvailability used to re-derive its own checks with their own reason
+  // strings, and those leaked raw values ("WOZTELL_ENABLED 未啟用", "缺少
+  // Woztell member ID") straight into the reply footer, in the same file that
+  // already had a proper Chinese label for the same failure on the real send
+  // path (replyErrorLabels, used when an actual send attempt fails).
+  assert.match(whatsappRoute, /canReplyToConversation,\s*conversationAttention/);
+  assert.match(whatsappRoute, /const guard = canReplyToConversation\(/);
+  assert.match(whatsappRoute, /formatReplyError\(guard\.reason\)/);
+  assert.doesNotMatch(whatsappRoute, /"WOZTELL_ENABLED 未啟用"/);
+  assert.doesNotMatch(whatsappRoute, /"正在確認 WOZTELL_ENABLED"/);
+  assert.doesNotMatch(whatsappRoute, /"缺少 Woztell member ID"/);
+  assert.doesNotMatch(whatsappRoute, /"客戶已 Opt-out WhatsApp"/);
+});
+
+test("WhatsApp AI assist values match the frontend's Chinese label maps", () => {
+  const adminData = read("src/lib/neon/admin-data.server.ts");
+  const whatsappRoute = read("src/routes/admin.whatsapp.tsx");
+
+  // "renter"/"active" used to be returned here and matched neither
+  // AI_INTENT_LABELS nor AI_URGENCY_LABELS below, so every rental inquiry and
+  // every conversation with 3+ messages showed raw English ("renter",
+  // "active") to a Cantonese-only agent instead of a translated label.
+  assert.doesNotMatch(
+    adminData,
+    /detectedIntent = \/租\|rent\/i\.test\(latestInboundText\)\s*\?\s*"renter"/,
+  );
+  assert.doesNotMatch(adminData, /urgency: messages\.length >= 3 \? "active"/);
+  assert.match(whatsappRoute, /tenant:\s*"租客"/);
+  assert.match(whatsappRoute, /high:\s*"高"/);
+});
+
 test("admin routes expose functional workflows, not only read-only tables", () => {
   for (const text of [
     "屋苑 SEO",
@@ -326,8 +418,8 @@ test("admin routes expose functional workflows, not only read-only tables", () =
     "貼上 FAQ",
     "FaqImportDialog",
     "媒體庫",
-    "saveAdminEstate",
-    "saveAdminArticle",
+    "saveAdminCmsDraft",
+    "publishAdminCmsRevision",
     "saveAdminFaq",
     "parseAdminFaqImport",
     "匯入並訓練 AI",
@@ -348,7 +440,7 @@ test("admin routes expose functional workflows, not only read-only tables", () =
   }
 
   const expectations = [
-    ["src/routes/admin.listings.tsx", ["updateAdminPropertyStatus", "fetchAdminAgents"]],
+    ["src/routes/admin.listings.tsx", ["fetchAdminPropertyGroups", "fetchAdminAgents"]],
     [
       "src/routes/admin.leads.tsx",
       ["fetchAdminLead", "updateAdminLead", "createAdminLeadActivity"],
@@ -368,18 +460,13 @@ test("admin routes expose functional workflows, not only read-only tables", () =
   }
 
   for (const text of [
-    "fetchAdminListingsFiltered",
-    "updateAdminPropertyStatus",
+    "fetchAdminPropertyGroups",
     "fetchAdminAgents",
+    "AdminPropertyTable",
+    "propertyStatusLabels",
+    "AdminPropertyBulkActions",
   ]) {
     assert.match(read("src/routes/admin.listings.tsx"), new RegExp(text));
-  }
-
-  // The table + row actions were extracted into AdminPropertyTable so each row
-  // can also offer the personal share link. The route still owns the data layer
-  // assertions above; the labels now live with the markup that renders them.
-  for (const text of ["公開預覽", "下架", "已售", "已租"]) {
-    assert.match(read("src/components/admin/AdminPropertyTable.tsx"), new RegExp(text));
   }
 
   for (const text of [
@@ -435,8 +522,7 @@ test("admin routes expose functional workflows, not only read-only tables", () =
     "clearRowPreviews: true",
     // Per-recipient outcome, so a mostly-failed blast cannot look clean.
     "CampaignDeliveryCell",
-    // scheduled_at is never read by any delivery path; the label must say so.
-    "僅作記錄",
+    // The schedule field itself is gone (FX-17a D-13); see the dedicated test below.
   ]) {
     assert.match(read("src/routes/admin.blasts.tsx"), new RegExp(text));
   }
@@ -508,10 +594,10 @@ test("admin routes expose functional workflows, not only read-only tables", () =
   const campaignDelivery = read("src/lib/woztell/campaign-delivery.server.ts");
   for (const text of [
     "claimCampaignRecipients",
-    "FOR UPDATE SKIP LOCKED",
+    "FOR UPDATE OF recipient SKIP LOCKED",
     "RETURNING",
     "status = 'sending'",
-    "queued_at = now()",
+    "queued_at\\s*=\\s*now",
     "isBlastRecipientAllowed",
     "opt_in_whatsapp",
     "opted_out_whatsapp",
@@ -544,13 +630,97 @@ test("admin routes expose functional workflows, not only read-only tables", () =
   const listingEditRoute = read("src/routes/admin.listings_.$id.tsx");
   assert.match(listingEditRoute, /let cancelled = false/);
   assert.match(listingEditRoute, /setProperty\(null\)/);
-  assert.match(listingEditRoute, /if \(cancelled\) return/);
+  // Every settled read path must belong to both this request and the current staff workspace.
+  for (const setter of ["setProperty", "setError", "setFetching"]) {
+    assert.match(
+      listingEditRoute,
+      new RegExp(`if \\(!cancelled && isWorkspaceCurrent\\(\\)\\)\\s*${setter}\\(`),
+      `${setter} should discard cancelled or obsolete workspace reads`,
+    );
+  }
   assert.match(listingEditRoute, /cancelled = true/);
 
   const listingRoute = read("src/routes/admin.listings.tsx");
   assert.match(listingRoute, /useRef/);
-  assert.match(listingRoute, /requestIdRef/);
-  assert.match(listingRoute, /overflow-x-auto/);
+  assert.match(listingRoute, /sequence.current === request/);
+  const listingTable = read("src/components/admin/AdminPropertyTable.tsx");
+  assert.match(listingRoute, /<AdminPropertyTable\s/);
+  assert.match(listingTable, /className="hidden [^"]*lg:block"/);
+  assert.match(listingTable, /<table\s/);
+  assert.match(listingTable, /className="[^"]*lg:hidden"/);
+  assert.match(listingTable, /<article\s/);
+  assert.match(listingRoute, /data.total/);
+  assert.match(listingEditRoute, /AdminPropertyWorkspace/);
+});
+
+test("跟進工作台 flags a remembered lead that left the board and blocks its reanalysis", () => {
+  // No browser fixture renders this route; rowForOpenPanel's offBoard decision is unit-tested in
+  // background-refresh.test.ts, and this pins the panel's wiring to it.
+  const commandCenter = read("src/routes/admin.leads_.command-center.tsx");
+  assert.match(commandCenter, /const offBoard = panel\?\.offBoard \?\? false;/);
+  assert.match(
+    commandCenter,
+    /\{offBoard \? \([\s\S]*?此查詢已不在跟進工作台，資料可能不是最新。[\s\S]*?\) : null\}/,
+  );
+  assert.match(commandCenter, /disabled=\{busy \|\| offBoard\}[\s\S]*?重新 AI 分析/);
+});
+
+test("跟進工作台 polls only for the roles its read accepts, and stops after a refusal", () => {
+  // The real route has owned browser coverage; retain this wiring check for the poll gate.
+  const commandCenter = read("src/routes/admin.leads_.command-center.tsx");
+  assert.match(commandCenter, /createBackgroundReadGate\(BACKGROUND_READ_ROLES\.commandCenter\)/);
+  // Roles come from the shared staff session the shell already loaded: no request of its own.
+  assert.match(commandCenter, /useStaffSession\(user\?\.id \?\? null\)/);
+  assert.match(
+    commandCenter,
+    /useVisibleInterval\(\(\) => \{\s*if \(!pollGate\.allows\(staffRoles\)[^)]*\) return undefined;[\s\S]*?background: true[\s\S]*?MIN_VISIBLE_INTERVAL_MS\)/,
+  );
+  assert.match(
+    commandCenter,
+    /catch \(err\) \{\s*if \(!isWorkspaceCurrent\(\)\) return;\s*pollGate\.backgroundFailed\(err\);/,
+  );
+  assert.match(
+    commandCenter,
+    /setData\(result\);\s*setError\(null\);\s*pollGate\.foregroundSucceeded\(\);/,
+  );
+});
+
+test("WhatsApp inbox polls only for roles its list read accepts and forgets the list error on success", () => {
+  const whatsapp = read("src/routes/admin.whatsapp.tsx");
+  assert.match(whatsapp, /createBackgroundReadGate\(BACKGROUND_READ_ROLES\.inboxList\)/);
+  assert.match(
+    whatsapp,
+    /useVisibleInterval\(\(\) => \{[\s\S]*?if \(!pollGate\.allows\(staffRoles\)\) return undefined;[\s\S]*?background: true[\s\S]*?MIN_VISIBLE_INTERVAL_MS\)/,
+  );
+  assert.match(whatsapp, /catch \(err\) \{\s*pollGate\.backgroundFailed\(err\);/);
+  // F4: a user list read that succeeds also forgets the list's earlier failure, so a poll can
+  // never clear a later banner from another read whose text happens to be identical.
+  assert.match(
+    whatsapp,
+    /\} else \{\s*listErrorRef\.current = null;\s*setError\(null\);\s*pollGate\.foregroundSucceeded\(\);\s*\}/,
+  );
+});
+
+test("WhatsApp inbox re-reads the nav counts after the user's own list reads, never after a poll", () => {
+  const whatsapp = read("src/routes/admin.whatsapp.tsx");
+  const shell = read("src/components/admin/AdminShell.tsx");
+  // The same identity the shell's badges use, so the refresh lands on the counts on screen.
+  assert.match(
+    shell,
+    /const identity = adminAttentionIdentity\(user\?\.id \?\? null, staffSession\);/,
+  );
+  assert.match(whatsapp, /adminAttentionIdentity\(user\?\.id \?\? null, staffSession\)/);
+  // Keyed on handoffRefreshKey, which only user-started list reads move (a poll's stamp is
+  // skipped), and outside saveConversationUpdate, which stays untouched.
+  assert.match(
+    whatsapp,
+    /useEffect\(\(\) => \{[\s\S]{0,400}?adminAttentionStore\.refresh\(attentionIdentity\)[\s\S]{0,40}?\}, \[handoffRefreshKey, attentionIdentity\]\);/,
+  );
+  const save = whatsapp.slice(
+    whatsapp.indexOf("async function saveConversationUpdate("),
+    whatsapp.indexOf("async function sendReply("),
+  );
+  assert.doesNotMatch(save, /adminAttentionStore/);
 });
 
 test("shared admin workflow components exist", () => {
@@ -629,6 +799,77 @@ test("admin segment editor guards selected segment and preview context", () => {
   assert.match(source, /disabled=\{!canMaterializeSegment \|\| materializing\}/);
 });
 
+// crm_segments and whatsapp_audiences previously shared no data path at all:
+// a segment built in 客戶分群 never appeared as something a blast could send
+// to. RECIPIENT_ELIGIBILITY_SQL is extended to carry the same filter
+// vocabulary fetchSegmentContacts (segments.server.ts) already validates, so
+// createAdminAudienceFromSegment can translate a segment's filters onto an
+// audience losslessly.
+test("audience eligibility SQL carries the same filter vocabulary segments already validate", () => {
+  const server = read("src/lib/neon/admin-data.server.ts");
+
+  assert.match(
+    server,
+    /RECIPIENT_ELIGIBILITY_SQL = `[\s\S]*?l\.preferred_estates && \$4::text\[\][\s\S]*?estate\.slug = ANY\(\$4::text\[\]\)[\s\S]*?p\.district_slug = \$5[\s\S]*?l\.budget_max >= \$6[\s\S]*?l\.budget_min <= \$7[\s\S]*?\$8::int IS NULL OR l\.updated_at >= now\(\)[\s\S]*?c\.opt_in_whatsapp = true/,
+  );
+
+  // An empty estates array must not silently defeat the filter: `[]` is not
+  // NULL, and `preferred_estates && ARRAY[]` is always false, which would
+  // exclude every contact instead of matching "any estate".
+  assert.match(
+    server,
+    /function normalizeAudienceFilters\([\s\S]{0,700}estates\.length \? estates : undefined/,
+  );
+});
+
+test("createAdminAudienceFromSegment bridges a saved segment into a WhatsApp audience, admin/manager only", () => {
+  const client = read("src/lib/neon/admin-data.ts");
+  const server = read("src/lib/neon/admin-data.server.ts");
+
+  const clientStart = client.indexOf("createAdminAudienceFromSegmentServer = createServerFn");
+  assert.notEqual(clientStart, -1, "client wrapper must exist");
+  assert.match(
+    client.slice(clientStart, clientStart + 400),
+    /requireStaff\(\["admin", "manager"\]\)/,
+  );
+
+  assert.match(server, /export async function createAdminAudienceFromSegment/);
+  assert.match(server, /getSegmentForAudience/);
+});
+
+// Verified live: the first version of this function always INSERTed, so one
+// click of 建立收件群組 -- a plain double-click, no special timing needed --
+// created two identical "audience from this segment" rows with no way to
+// tell them apart. Idempotent per segment via source_segment_id (see
+// neon/migrations/20260822120000_whatsapp_audience_segment_link.sql): a
+// second run must UPDATE the one linked audience, not INSERT another.
+test("createAdminAudienceFromSegment upserts by source_segment_id instead of always inserting", () => {
+  const server = read("src/lib/neon/admin-data.server.ts");
+  const migration = read("neon/migrations/20260822120000_whatsapp_audience_segment_link.sql");
+
+  const start = server.indexOf("export async function createAdminAudienceFromSegment");
+  assert.notEqual(start, -1);
+  const body = server.slice(start, start + 2000);
+
+  assert.match(body, /SELECT id FROM whatsapp_audiences WHERE source_segment_id = \$1/);
+  assert.match(body, /existingId\s*\?\s*[\s\S]*?UPDATE whatsapp_audiences/);
+  assert.match(body, /INSERT INTO whatsapp_audiences \([\s\S]*?source_segment_id/);
+
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS source_segment_id/);
+});
+
+test("segment list surfaces whether a WhatsApp audience already exists for it", () => {
+  const segmentsServer = read("src/lib/ai/segments.server.ts");
+  const segmentsRoute = read("src/routes/admin.segments.tsx");
+
+  assert.match(
+    segmentsServer,
+    /EXISTS \(\s*SELECT 1 FROM whatsapp_audiences a WHERE a\.source_segment_id = s\.id\s*\) AS has_audience/,
+  );
+  assert.match(segmentsRoute, /segment\.has_audience/);
+  assert.match(segmentsRoute, /更新收件群組/);
+});
+
 test("command center route is registered, noindex, and admin-guarded", () => {
   const route = read("src/routes/admin.leads_.command-center.tsx");
   assert.match(route, /createFileRoute\("\/admin\/leads_\/command-center"\)/);
@@ -649,13 +890,19 @@ test("Operations route is present in the generated route tree", () => {
 // sibling conversation path in admin-data.server.ts filters on
 // assigned_agent_id. The blast radius is a customer receiving a message from an
 // agent who is not allowed to read their thread.
-test("WhatsApp send route scopes the conversation lookup to the acting agent", () => {
-  const route = read("src/routes/api.admin.woztell.send.ts");
-
-  assert.match(route, /import \{ agentScope \} from "@\/lib\/neon\/admin-data\.server"/);
-  assert.match(route, /const scope = agentScope\(staff\)/);
-  assert.match(route, /AND \(\$2::uuid IS NULL OR wc\.assigned_agent_id = \$2::uuid\)/);
-  assert.match(route, /\[conversationId, scope\]/);
+test("both WhatsApp send routes preserve acting-agent scope in the durable repository", () => {
+  const intent = read("src/lib/woztell/outbound-intent.server.ts");
+  for (const name of ["send", "send-template"]) {
+    const route = read(`src/routes/api.admin.woztell.${name}.ts`);
+    assert.match(route, /requireStaffAccess/);
+    assert.match(
+      route,
+      /enqueueOutboundIntent\(\s*input,\s*staff.staffId,\s*agentScope\(staff\),?\s*\)/,
+    );
+  }
+  assert.match(intent, /wc.assigned_agent_id=\$7::uuid/);
+  assert.match(intent, /t.status LIKE 'active%'/);
+  assert.match(intent, /i.kind='text' AND wc.last_inbound_at/);
 });
 
 test("agentScope is exported once and not redefined per call site", () => {
@@ -669,20 +916,43 @@ test("agentScope is exported once and not redefined per call site", () => {
 
 // Roles and deactivation are privilege operations. Managers may edit an agent's
 // public profile, but must never be able to escalate anyone -- including
-// themselves -- so all three are admin-only at the server boundary.
-test("staff access management server functions are admin-only", () => {
+// themselves. The only browser-callable path is Team (admin-team.ts), whose
+// mutation boundary requires admin before the lifecycle service is loaded.
+test("staff roles and deactivation have no browser-callable path outside admin-team", () => {
   const client = read("src/lib/neon/admin-data.ts");
-
   for (const name of [
     "fetchStaffAccessSummaryServer",
     "updateStaffRolesServer",
     "setStaffActiveServer",
   ]) {
-    const start = client.indexOf(`const ${name} = createServerFn`);
-    assert.notEqual(start, -1, `${name} must exist`);
-    const body = client.slice(start, start + 900);
-    assert.match(body, /requireStaff\(\["admin"\]\)/, `${name} must require admin`);
+    assert.equal(client.includes(name), false, `admin-data.ts must not define ${name}`);
   }
+
+  const team = read("src/lib/neon/admin-team.ts");
+  assert.match(team, /export const changeStaffRoles = async/);
+  assert.match(team, /export const changeStaffActive = async/);
+  assert.match(
+    team,
+    /\.handler\(\(\{ data \}\) => boundary\.changeStaffRoles\(data, getRequest\(\)\)\)/,
+  );
+  assert.match(
+    team,
+    /\.handler\(\(\{ data \}\) => boundary\.changeStaffActive\(data, getRequest\(\)\)\)/,
+  );
+  const withRequest = team.slice(team.indexOf("async function withRequest"));
+  assert.match(
+    withRequest.slice(0, 600),
+    /requireAccess\(request, \["admin"\]\)/,
+    "Team mutations must require admin",
+  );
+  assert.match(
+    team,
+    /changeStaffRoles\(input: ChangeStaffRolesInput, request: Request\) \{\s*return withRequest\(/,
+  );
+  assert.match(
+    team,
+    /changeStaffActive\(input: ChangeStaffActiveInput, request: Request\) \{\s*return withRequest\(/,
+  );
 });
 
 test("deactivation reassigns and flips active in one transaction", () => {
@@ -808,65 +1078,183 @@ test("protected owner accounts are enforced server-side, not only hidden in the 
 // that named the wrong tab, while three of that screen's five tabs had no entry
 // at all. A duplicate destination is the shape of that bug.
 test("sidebar has no duplicate destinations and is fully grouped", () => {
-  const shell = read("src/components/admin/AdminShell.tsx");
-
-  const start = shell.indexOf("const navGroups = [");
-  assert.notEqual(start, -1, "navGroups must exist");
-  const block = shell.slice(start, shell.indexOf("] as const;", start));
-
-  const destinations = [...block.matchAll(/to:\s*"([^"]+)"/g)].map((match) => match[1]);
-  assert.equal(
-    new Set(destinations).size,
-    destinations.length,
-    `duplicate sidebar destination: ${destinations.join(", ")}`,
+  const entries = ADMIN_NAV_GROUPS.flatMap((group) => group.items);
+  const destinations = entries.map((item) => item.to);
+  assert.equal(new Set(destinations).size, 17);
+  assert.equal(destinations.length, 17);
+  assert.equal(entries.find((item) => item.to === "/admin/property-sync")?.label, "盤源同步");
+  assert.ok(
+    read("src/components/admin/admin-nav-roles.ts").includes(
+      '{ to: "/admin/property-sync", roles: EDITORS }',
+    ),
   );
-  assert.equal(destinations.length, 10);
-
-  for (const heading of ["Workspace", "Growth", "Administration"]) {
-    assert.match(block, new RegExp(`heading: "${heading}"`), `missing group ${heading}`);
-  }
-
-  // The old duplicate + its misleading labels must not come back.
-  assert.doesNotMatch(block, /search: \{ tab: "faqs" \}/);
-  assert.doesNotMatch(block, /"AI Agent"/);
-  assert.doesNotMatch(block, /"CMS \/ FAQ"/);
-  assert.match(block, /"團隊成員"/);
-
-  // Pinned on the entries themselves (not the whole block) so a future
-  // reorder of navGroups cannot silently invalidate this without failing
-  // here. See the comment above navGroups for why these two are exact.
-  const adminEntry = block.match(/\{\s*to:\s*"\/admin",[^}]*\}/)?.[0];
-  assert.ok(adminEntry, "/admin entry must exist in navGroups");
+  for (const path of ["/admin/whatsapp-links", "/admin/whatsapp-settings", "/admin/analytics"])
+    assert.ok(destinations.includes(path));
+  for (const path of ["/admin", "/admin/leads"])
+    assert.equal(entries.find((item) => item.to === path)?.activeExact, true);
+  const source = read("src/components/admin/AdminNavigation.tsx");
+  assert.match(source, /activeOptions=\{\{[\s\S]*?exact: item\.activeExact/);
+  assert.match(source, /includeSearch:\s*false/);
+  assert.match(source, /explicitUndefined:\s*true/);
   assert.doesNotMatch(
-    adminEntry,
-    /activeExact:\s*false/,
-    "/admin must stay exact (no activeExact: false) or it matches every admin page",
+    read("src/components/admin/admin-navigation.ts"),
+    /search: \{ tab: "faqs" \}|"AI Agent"|"CMS \/ FAQ"/,
   );
+});
 
-  const adminLeadsEntry = block.match(/\{\s*to:\s*"\/admin\/leads",[^}]*\}/)?.[0];
-  assert.ok(adminLeadsEntry, "/admin/leads entry must exist in navGroups");
-  assert.match(
-    adminLeadsEntry,
-    /activeExact:\s*false/,
-    "/admin/leads owns child routes and should use prefix matching",
-  );
+test("nav badges keep link names and come from the shared attention store", () => {
+  const shell = read("src/components/admin/AdminShell.tsx");
+  const nav = read("src/components/admin/AdminNavigation.tsx");
+  assert.match(shell, /useAdminAttention\(identity\)/);
+  assert.match(shell, /withAttentionTitle\(/);
+  assert.doesNotMatch(shell, /setInterval|setTimeout/, "the shell must poll only via the store");
+  assert.match(shell, /<AdminNavigation[\s\S]*?attention=\{attention\}/);
+  assert.match(nav, /aria-label=\{item\.label\}/);
+  assert.match(nav, /aria-describedby=/);
+  assert.match(nav, /aria-hidden="true"[\s\S]{0,80}data-attention-badge/);
+  const entries = ADMIN_NAV_GROUPS.flatMap((group) => group.items);
+  assert.equal(entries.find((item) => item.to === "/admin/leads")?.attention, "leads");
+  assert.equal(entries.find((item) => item.to === "/admin/whatsapp")?.attention, "inbox");
+});
 
-  // `activeOptions` is where each entry's activeExact/includeSearch above
-  // actually takes effect, and `explicitUndefined: true` is what makes an
-  // entry with no search params (like /admin) refuse to match a URL that
-  // carries extra search state it should not.
-  const navLinkOpening = shell.match(
-    /<Link\s+key=\{`\$\{item\.to\}-\$\{item\.label\}`\}[\s\S]*?>/,
-  )?.[0];
-  assert.ok(navLinkOpening, "admin nav Link opening tag should exist");
+test("Neon Auth UI is given the absolute site origin so password-reset links return to this app", () => {
+  // The auth server lives on Neon's domain, not ours. With the provider's
+  // baseURL left empty, the built-in 忘記密碼 form sends a RELATIVE
+  // redirectTo ("/auth/reset-password"), which the auth server can only
+  // resolve against its own origin -- so the emailed reset link never comes
+  // back to this app. Neon's own password-reset example passes
+  // `${window.location.origin}/reset-password`; the admin-side reset in
+  // staff-identity-provider.server.ts already builds an absolute URL the same
+  // way. SITE_URL is the canonical production origin, so preview deployments
+  // finish the reset on production, where the same Neon Auth token is valid.
+  const root = read("src/components/auth/PrivateAuthProvider.tsx");
+  assert.match(root, /import \{[^}]*\bSITE_URL\b[^}]*\} from "@\/content\/seo"/);
+  assert.match(root, /<NeonAuthUIProvider[^>]*baseURL=\{SITE_URL\}/);
+});
+
+test("property management mounts canonical management and public preview actions", () => {
+  const route = read("src/routes/admin.listings.tsx");
+  const table = read("src/components/admin/AdminPropertyTable.tsx");
   assert.match(
-    navLinkOpening,
-    /activeOptions=\{\{/,
-    "nav Link must pass activeOptions, or every entry's activeExact/includeSearch setting above is ignored and falls back to the Link's own defaults",
+    route,
+    /import \{ AdminPropertyTable \} from "@\/components\/admin\/AdminPropertyTable"/,
+  );
+  assert.match(route, /<AdminPropertyTable\s+rows=\{data\.rows\}/);
+  assert.match(
+    table,
+    /<Link to="\/admin\/listings\/\$id" params=\{\{ id: row\.propertyNo \}\}>\s*管理\s*<\/Link>/,
   );
   assert.match(
-    navLinkOpening,
-    /explicitUndefined:\s*true/,
-    "explicitUndefined must stay true, or an entry with no search params (like /admin) can match a URL carrying extra search state it should not",
+    table,
+    /<Link to="\/property\/\$listingNo" params=\{\{ listingNo: row\.propertyNo \}\}>\s*公開預覽\s*<\/Link>/,
   );
+});
+
+test("WhatsApp selected enquiry is sent for text and template with association-bound retry identity", () => {
+  const route = read("src/routes/admin.whatsapp.tsx");
+  assert.equal(
+    (route.match(/enquiryId: enquirySelections\[targetId\] \|\| undefined/g) ?? []).length,
+    2,
+  );
+  assert.match(route, /JSON\.stringify\(\[text,\s*enquirySelections\[targetId\]/);
+  assert.match(route, /JSON\.stringify\(\[templateId,\s*enquirySelections\[targetId\]/);
+  assert.match(route, /refreshKey=/);
+});
+
+test("campaign status and delivery job are committed in one transaction", () => {
+  const source = read("src/lib/neon/admin-data.server.ts");
+  const start = source.indexOf("\nasync function queueAdminCampaign(");
+  const end = source.indexOf("export async function ", start + 1);
+  assert.ok(start >= 0 && end > start);
+  const queue = source.slice(start, end);
+  assert.match(queue, /sql\.transaction\(/);
+  assert.match(queue, /WITH flipped AS[\s\S]*INSERT INTO ops_jobs/);
+  assert.match(queue, /INSERT INTO audit_logs/);
+  assert.doesNotMatch(queue, /await writeAudit\(/);
+  assert.match(queue, /wakeAfterCommit\("general"\)/);
+  assert.doesNotMatch(read("src/routes/api.admin.campaigns.$id.queue.ts"), /enqueueJob\(/);
+});
+
+test("WhatsApp settings screen has no build-time UI flag or save guard", () => {
+  const source = read("src/routes/admin.whatsapp-settings.tsx");
+  assert.doesNotMatch(source, /UiFlags|rollout/);
+  assert.doesNotMatch(source, /allowReviewedSave/);
+});
+
+// FX-17a D-13: nothing ever delivered on the schedule field, so it is gone. 已排期
+// is offered only to a campaign that already has it (so the Select is never
+// blank for such a row); a new campaign is 草稿 or 待審核 and is sent by 發送….
+test("the campaign form has no schedule field and shows 已排期 only for a scheduled row", () => {
+  const source = read("src/routes/admin.blasts.tsx");
+  assert.doesNotMatch(source, /計劃發送時間/);
+  assert.doesNotMatch(source, /系統不會自動發送。到時仍需人手按/);
+  // No column, no dialog description: 預定時間 is gone from the screen entirely.
+  assert.doesNotMatch(source, /預定時間/);
+  assert.doesNotMatch(source, /formatDate\(campaign\.scheduled_at\)/);
+  assert.doesNotMatch(source, /type="datetime-local"/);
+  // The draft's scheduled_at is passed through, never re-derived from an input.
+  assert.doesNotMatch(source, /scheduled_at:\s*nullIfBlank\(/);
+  assert.match(source, /campaignSavePayload\(campaignDraft\)/);
+
+  const dialog = source.slice(source.indexOf("function CampaignDialog("));
+  const select = dialog.slice(dialog.indexOf('<Field label="狀態">'));
+  const content = select.slice(0, select.indexOf("</SelectContent>"));
+  assert.match(content, /<SelectItem value="draft">草稿（不可發送）<\/SelectItem>/);
+  assert.match(content, /<SelectItem value="review">待審核<\/SelectItem>/);
+  assert.match(
+    content,
+    /\{allowScheduled \? <SelectItem value="scheduled">已排期<\/SelectItem> : null\}/,
+  );
+  assert.match(
+    source,
+    /allowScheduled=\{\s*campaignDraft\?\.status === "scheduled" \|\|\s*savedCampaignDraft\?\.status === "scheduled"\s*\}/,
+  );
+  // An existing 已排期 row can still be sent through 發送… (which re-materialises).
+  assert.match(source, /const queueableStatuses = new Set\(\["review", "scheduled"\]\)/);
+  // The label itself now lives in the one glossary (FX-17a G-12).
+  assert.match(read("src/lib/admin/glossary.ts"), /scheduled: "已排期"/);
+});
+
+test("every KPI tile links to a queue the page accepts", () => {
+  const commandCenter = read("src/routes/admin.leads_.command-center.tsx");
+  // Tiles are links to ?queue=<key>, marked current when active, with the hidden hint.
+  assert.match(commandCenter, /search=\{\{ queue: item\.queue \}\}/);
+  assert.match(commandCenter, /aria-current=\{active \? "page" : undefined\}/);
+  assert.match(commandCenter, /（按此查看名單）/);
+  // The queue each tile points at is one the search validation accepts.
+  const tileQueues = [...commandCenter.matchAll(/queue: "([a-z_]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(
+    [...new Set(tileQueues)].sort(),
+    ["high_score", "live_agent", "overdue", "unassigned", "whatsapp_blocked"].sort(),
+  );
+  assert.match(
+    commandCenter,
+    /COMMAND_CENTER_QUEUES\.find\(\(item\) => item\.key === search\.queue\)/,
+  );
+  for (const label of ["逾期跟進", "WhatsApp 受阻"]) {
+    assert.match(read("src/lib/admin/command-center-queues.js"), new RegExp(label));
+  }
+});
+
+test("property-sync siblings have distinct keys", () => {
+  const source = read("src/routes/admin.property-sync.tsx");
+  const keys = [...source.matchAll(/\bkey=\{([^}]*)\}/g)].map((match) => match[1]);
+  assert.ok(keys.length >= 2, "property-sync renders keyed sibling workspaces");
+  assert.equal(
+    new Set(keys).size,
+    keys.length,
+    `sibling keys must be distinct: ${keys.join(", ")}`,
+  );
+});
+
+test("PropertyForm has no English field labels", () => {
+  const source = read("src/components/dashboard/PropertyForm.tsx");
+  assert.doesNotMatch(source, /地區 slug/);
+  assert.doesNotMatch(source, /label="English title"/);
+  assert.doesNotMatch(source, /label="Features \(one per line\)"/);
+  assert.match(source, /label="地區代碼 \*（選擇屋苑後自動填寫）"/);
+  assert.match(source, /請輸入地區代碼/);
+  assert.match(source, /地區代碼最多 60 個字/);
+  assert.match(source, /label="英文標題"/);
+  assert.match(source, /label="特色（每行一項）"/);
 });

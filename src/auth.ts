@@ -11,11 +11,6 @@ type ServerFnCallOptions = {
   [key: string]: unknown;
 };
 
-type NeonAuthClientWithStaffToken = typeof authClient & {
-  getJWTToken?: () => Promise<string | null>;
-  getSession?: () => Promise<unknown>;
-};
-
 function asRecord(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -38,15 +33,48 @@ function sessionTokenFromValue(value: unknown): string | null {
   return stringToken(session?.token) ?? stringToken(session?.access_token);
 }
 
-async function readStaffAuthToken() {
+type StaffAuthSession = { actorId: string; token: string };
+
+function staffAuthUnavailable() {
+  return new Error("登入服務暫時無法使用，請稍後再試。");
+}
+
+async function readStaffAuthSession(): Promise<StaffAuthSession | null> {
   if (typeof window === "undefined") return null;
+  const authUrl = import.meta.env.VITE_NEON_AUTH_URL?.replace(/\/$/, "");
+  if (!authUrl) throw staffAuthUnavailable();
 
-  const client = authClient as NeonAuthClientWithStaffToken;
-  const jwt = await client.getJWTToken?.().catch(() => null);
-  if (jwt) return jwt;
+  // Neon Auth's SDK replaces getSession().data.session.token with a JWT from
+  // set-auth-jwt. Staff access requires the opaque token in neon_auth.session
+  // so revocation takes effect immediately. Read the unmodified response with
+  // the same cookie credentials used by the SDK.
+  const response = await fetch(`${authUrl}/get-session`, {
+    credentials: "include",
+    headers: { accept: "application/json" },
+    cache: "no-store",
+  }).catch(() => {
+    throw staffAuthUnavailable();
+  });
+  if (response.status === 401) return null;
+  if (!response.ok) throw staffAuthUnavailable();
 
-  const session = await client.getSession?.().catch(() => null);
-  return sessionTokenFromValue(session);
+  const raw = await response.json().catch(() => {
+    throw staffAuthUnavailable();
+  });
+  if (raw === null) return null;
+  const value = asRecord(raw);
+  if (!value) throw staffAuthUnavailable();
+
+  const data = asRecord(value.data) ?? value;
+  const actorId = stringToken(asRecord(data.user)?.id);
+  const token = sessionTokenFromValue(data);
+  if (!actorId && !token) return null;
+  if (!actorId || !token) throw staffAuthUnavailable();
+  return { actorId, token };
+}
+
+async function readStaffAuthToken() {
+  return (await readStaffAuthSession())?.token ?? null;
 }
 
 // Overloaded so the no-argument form resolves to exactly `{ headers: Headers }`.
@@ -72,4 +100,13 @@ export async function withStaffAuthHeaders(
     ...(options ?? {}),
     headers,
   };
+}
+
+/** Read identity and credential from one session snapshot for actor-scoped recovery. */
+export async function withStaffUploadIdentity(): Promise<{ actorId: string; headers: Headers }> {
+  const session = await readStaffAuthSession();
+  if (!session) throw new Error("請重新登入後再上載。");
+  const headers = new Headers();
+  headers.set("authorization", `Bearer ${session.token}`);
+  return { actorId: session.actorId, headers };
 }

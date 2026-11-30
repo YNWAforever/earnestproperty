@@ -1,6 +1,8 @@
 # Salesman-branded property share links (`?agent=<slug>`)
 
-Implemented. Public share links work with the existing agent profiles. Apply the share-attribution migration in §7 to persist the sharing agent on enquiries and CRM leads.
+The implementation details below describe the original feature branch. For grouped offerings, enquiry routing, analytics activation and current verification commands, see [the merged deployment guide](../deployment/property-conversion-suite.md).
+
+Public share links work with the existing agent profiles. Apply the share-attribution migration in §7 to persist the sharing agent on enquiries and CRM leads.
 Owner area: public property page (`src/routes/property.$listingNo.tsx`) + admin listings.
 
 ## 1. Problem

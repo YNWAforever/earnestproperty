@@ -1,194 +1,232 @@
-import { Link } from "@tanstack/react-router";
-import { ExternalLink, Pencil } from "lucide-react";
-
 import { AgentShareLinkButton } from "@/components/admin/AgentShareLinkButton";
-import { Badge } from "@/components/ui/badge";
+import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
+import type { AgentShareLinkContext } from "@/lib/neon/admin-data.types";
+import { Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
+import type { ManagedOffering, ManagedPropertySummary } from "@/lib/neon/admin-properties.types";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import type {
-  AdminListingRow,
-  AdminPropertyInput,
-  AgentShareLinkContext,
-} from "@/lib/neon/admin-data.types";
+  neutralPropertyTitle,
+  offeringPrice,
+  propertyStatusLabels,
+  existingOfferingDeals,
+  canSelectProperty,
+} from "@/lib/admin/property-management-ui";
 
-type ListingStatus = AdminPropertyInput["status"];
-
-export type AdminPropertyTableProps = {
-  rows: AdminListingRow[];
-  statusLabels: Record<string, string>;
-  mutatingId: string | null;
-  shareContext: AgentShareLinkContext | null;
-  /**
-   * `listing_no` -> canonical public listing number. Only offerings whose public
-   * number identifies a single active member appear here; everything else falls
-   * back to the listing's own number (which the public page would redirect anyway).
-   */
-  listingAliases?: Record<string, string>;
-  onStatusChange: (
-    listing: AdminListingRow,
-    status: AdminPropertyInput["status"],
-    successLabel: string,
-  ) => void;
-};
-
-/**
- * The listings table, extracted from the route so the row markup (and the per-row
- * personal share link) has one home. The route keeps filters, paging and the
- * destructive-action confirmation; this component only renders and reports the
- * action a row was asked to take.
- */
+function Offer({ offer }: { offer: ManagedOffering | null }) {
+  if (!offer)
+    return (
+      <span className="text-muted-foreground" aria-label="沒有此類放盤">
+        —
+      </span>
+    );
+  return (
+    <div className="space-y-1">
+      <p className="whitespace-nowrap font-semibold tabular-nums">{offeringPrice(offer)}</p>
+      <span
+        className={`inline-block rounded px-2 py-0.5 text-xs ${offer.status === "active" ? "bg-success-subtle text-success-foreground" : "bg-muted text-muted-foreground"}`}
+      >
+        {propertyStatusLabels[offer.status] ?? offer.status}
+      </span>
+      <p className="text-xs text-muted-foreground">{offer.agentName ?? "未指派代理"}</p>
+    </div>
+  );
+}
+function Identity({ row }: { row: ManagedPropertySummary }) {
+  return (
+    <div className="flex min-w-52 gap-3">
+      {row.image ? (
+        <img
+          src={row.image}
+          alt=""
+          loading="lazy"
+          className="h-16 w-20 shrink-0 rounded-md object-cover"
+        />
+      ) : (
+        <div className="flex h-16 w-20 shrink-0 items-center justify-center rounded-md bg-muted text-xs">
+          暫無相片
+        </div>
+      )}
+      <div>
+        <Link
+          className="font-semibold hover:underline"
+          to="/admin/listings/$id"
+          params={{ id: row.propertyNo }}
+        >
+          #{row.propertyNo}
+        </Link>
+        <p className="text-sm">{row.estateName ?? "未填屋苑"}</p>
+        <p className="line-clamp-2 max-w-72 text-xs text-muted-foreground">
+          {neutralPropertyTitle(row.title)}
+        </p>
+        {!row.estateName ? <p className="text-xs text-warning-foreground">屋苑待核實</p> : null}
+        {(row.reviewRequired || row.unlinked) && (
+          <p className="text-xs text-warning-foreground">
+            {row.unlinked ? "編號待核實" : "資料有差異，待核實"}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+function Actions({
+  row,
+  context,
+}: {
+  row: ManagedPropertySummary;
+  context: AgentShareLinkContext | null;
+}) {
+  const publicOffer = existingOfferingDeals(row.offerings).some(
+    (deal) => row.offerings[deal]?.status === "active",
+  );
+  return (
+    <div className="flex gap-1 lg:flex-col">
+      <Button asChild variant="outline">
+        <Link to="/admin/listings/$id" params={{ id: row.propertyNo }}>
+          管理
+        </Link>
+      </Button>
+      <AgentShareLinkButton
+        context={context}
+        listingNo={row.propertyNo}
+        status={publicOffer ? "active" : "offline"}
+      />
+      {publicOffer && (
+        <Button asChild variant="ghost">
+          <Link to="/property/$listingNo" params={{ listingNo: row.propertyNo }}>
+            公開預覽
+          </Link>
+        </Button>
+      )}
+    </div>
+  );
+}
+function updated(value: string | null) {
+  return value
+    ? new Date(value).toLocaleString("zh-HK", {
+        timeZone: "Asia/Hong_Kong",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      })
+    : "—";
+}
 export function AdminPropertyTable({
   rows,
-  statusLabels,
-  mutatingId,
-  shareContext,
-  listingAliases = {},
-  onStatusChange,
-}: AdminPropertyTableProps) {
-  return (
-    <Table className="min-w-[920px]">
-      <TableHeader>
-        <TableRow>
-          <TableHead className="w-[28%]">放盤</TableHead>
-          <TableHead>類型</TableHead>
-          <TableHead>屋苑</TableHead>
-          <TableHead>代理</TableHead>
-          <TableHead className="text-right">價格</TableHead>
-          <TableHead>狀態</TableHead>
-          <TableHead className="text-right">操作</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((listing) => (
-          <ListingRow
-            key={listing.id}
-            listing={listing}
-            publicListingNo={listingAliases[listing.listing_no] ?? null}
-            statusLabels={statusLabels}
-            mutatingId={mutatingId}
-            shareContext={shareContext}
-            onStatusChange={onStatusChange}
-          />
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
-
-function ListingRow({
-  listing,
-  publicListingNo,
-  statusLabels,
-  mutatingId,
-  shareContext,
-  onStatusChange,
+  selected,
+  disabled,
+  onToggle,
+  onToggleAll,
 }: {
-  listing: AdminListingRow;
-  publicListingNo: string | null;
-  statusLabels: Record<string, string>;
-  mutatingId: string | null;
-  shareContext: AgentShareLinkContext | null;
-  onStatusChange: (listing: AdminListingRow, status: ListingStatus, successLabel: string) => void;
+  rows: ManagedPropertySummary[];
+  selected: ReadonlySet<string>;
+  disabled: boolean;
+  onToggle: (no: string) => void;
+  onToggleAll: () => void;
 }) {
-  const terminalStatus: ListingStatus = listing.deal_type === "rent" ? "rented" : "sold";
-  const terminalLabel = listing.deal_type === "rent" ? "已租" : "已售";
-  const offlineMutation = `${listing.id}:offline`;
-  const terminalMutation = `${listing.id}:${terminalStatus}`;
-  const rowMutating = mutatingId?.startsWith(`${listing.id}:`) ?? false;
-  const publicPath = publicListingNo ?? listing.listing_no;
-
-  return (
-    <TableRow>
-      <TableCell>
-        <Link
-          to="/admin/listings/$id"
-          params={{ id: listing.id }}
-          className="line-clamp-2 font-medium hover:underline"
-        >
-          {listing.title_zh}
-        </Link>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-          <span>#{listing.listing_no}</span>
-          {listing.featured ? <Badge variant="outline">精選</Badge> : null}
-        </div>
-      </TableCell>
-      <TableCell>
-        <Badge variant={listing.deal_type === "rent" ? "secondary" : "default"}>
-          {listing.deal_type === "rent" ? "租" : "售"}
-        </Badge>
-      </TableCell>
-      <TableCell className="max-w-[11rem] truncate">{listing.estate_name_zh ?? "—"}</TableCell>
-      <TableCell className="max-w-[10rem] truncate">{listing.agent_name ?? "—"}</TableCell>
-      <TableCell className="whitespace-nowrap text-right">{formatPrice(listing)}</TableCell>
-      <TableCell>
-        <Badge variant={listing.status === "active" ? "default" : "outline"}>
-          {statusLabels[listing.status] ?? listing.status}
-        </Badge>
-      </TableCell>
-      <TableCell>
-        <div className="flex flex-wrap justify-end gap-1.5">
-          <Button asChild variant="outline" size="sm" className="h-11 px-2 lg:h-8">
-            <Link to="/admin/listings/$id" params={{ id: listing.id }}>
-              <Pencil className="mr-1 h-3.5 w-3.5" />
-              編輯
-            </Link>
-          </Button>
-          <Button asChild variant="outline" size="sm" className="h-11 px-2 lg:h-8">
-            <Link to="/property/$listingNo" params={{ listingNo: publicPath }}>
-              <ExternalLink className="mr-1 h-3.5 w-3.5" />
-              公開預覽
-            </Link>
-          </Button>
-          {/* A single-offering listing needs no `deal` -- the public page already
-              knows whether it is sale or rent. `deal` is reserved for a real
-              dual-offering listing. The public listing number is used when the
-              server could resolve one, so the copied URL matches the canonical URL. */}
-          <AgentShareLinkButton
-            size="sm"
-            listingNo={listing.listing_no}
-            publicListingNo={publicListingNo}
-            status={listing.status}
-            context={shareContext}
-            className="h-11 px-2 lg:h-8"
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-11 px-2 lg:h-8"
-            disabled={listing.status === "offline" || rowMutating || mutatingId === offlineMutation}
-            onClick={() => onStatusChange(listing, "offline", "已下架")}
-          >
-            下架
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-11 px-2 lg:h-8"
-            disabled={
-              listing.status === terminalStatus || rowMutating || mutatingId === terminalMutation
-            }
-            onClick={() => onStatusChange(listing, terminalStatus, `已標記為${terminalLabel}`)}
-          >
-            {terminalLabel}
-          </Button>
-        </div>
-      </TableCell>
-    </TableRow>
+  const { context } = useAgentShareContext();
+  const selectable = rows.filter(canSelectProperty);
+  const checked = selectable.length > 0 && selectable.every((row) => selected.has(row.propertyNo));
+  const any = selectable.some((row) => selected.has(row.propertyNo));
+  const check = (row: ManagedPropertySummary) => (
+    <input
+      type="checkbox"
+      aria-label={`選擇物業 ${row.propertyNo}`}
+      className="h-5 w-5 accent-primary"
+      checked={selected.has(row.propertyNo)}
+      disabled={disabled || !canSelectProperty(row)}
+      onChange={() => onToggle(row.propertyNo)}
+    />
   );
-}
-
-function formatPrice(listing: AdminListingRow) {
-  if (listing.deal_type === "rent") {
-    return listing.rent ? `$${Number(listing.rent).toLocaleString()}` : "—";
-  }
-  return listing.price ? `$${(Number(listing.price) / 1_000_000).toFixed(2)}M` : "—";
+  return (
+    <div aria-busy={disabled}>
+      <label className="mb-3 flex w-fit items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          aria-label="選擇本頁全部可管理物業"
+          className="h-5 w-5 accent-primary"
+          ref={(node) => {
+            if (node) node.indeterminate = any && !checked;
+          }}
+          checked={checked}
+          disabled={disabled || !selectable.length}
+          onChange={onToggleAll}
+        />
+        選擇本頁（{selectable.length} 個可管理物業）
+      </label>
+      <div
+        data-admin-table-region
+        role="region"
+        aria-label="物業列表"
+        tabIndex={0}
+        className="hidden min-w-0 overflow-x-auto rounded-xl border lg:block"
+      >
+        <table className="w-full text-left text-sm">
+          <caption className="sr-only">樓盤管理；每個樓編一行，售租價格與狀態分開顯示</caption>
+          <thead className="bg-muted/50">
+            <tr>
+              {["選擇", "物業", "出售", "出租", "實用面積", "更新時間", "操作"].map((text) => (
+                <th key={text} scope="col" className="whitespace-nowrap p-3 font-medium">
+                  {text}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr
+                key={row.propertyNo}
+                className={`border-t align-top ${selected.has(row.propertyNo) ? "bg-primary/5" : "hover:bg-muted/20"}`}
+              >
+                <td className="p-3">{check(row)}</td>
+                <td className="p-3">
+                  <Identity row={row} />
+                </td>
+                <td className="p-3">
+                  <Offer offer={row.offerings.sale} />
+                </td>
+                <td className="p-3">
+                  <Offer offer={row.offerings.rent} />
+                </td>
+                <td className="whitespace-nowrap p-3 tabular-nums">
+                  {row.saleableArea === null ? "—" : `${row.saleableArea} 呎`}
+                </td>
+                <td className="p-3 text-xs text-muted-foreground">{updated(row.updatedAt)}</td>
+                <td className="p-3">
+                  <Actions row={row} context={context} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="space-y-3 lg:hidden">
+        {rows.map((row) => (
+          <article key={row.propertyNo} className="space-y-3 rounded-xl border p-4">
+            <div className="flex items-start gap-3">
+              {check(row)}
+              <Identity row={row} />
+            </div>
+            <div className="flex flex-wrap gap-6">
+              {existingOfferingDeals(row.offerings).map((deal) => (
+                <div key={deal}>
+                  <p className="mb-1 text-xs text-muted-foreground">
+                    {deal === "sale" ? "出售" : "出租"}
+                  </p>
+                  <Offer offer={row.offerings[deal]} />
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {row.saleableArea === null ? "面積未填" : `${row.saleableArea} 實呎`} · 更新{" "}
+              {updated(row.updatedAt)}
+            </p>
+            <Actions row={row} context={context} />
+          </article>
+        ))}
+      </div>
+    </div>
+  );
 }

@@ -1,3 +1,6 @@
+import { AdminStaffWorkspace } from "@/components/admin/AdminStaffWorkspace";
+import { useStaffWorkspaceCurrent } from "@/hooks/use-staff-workspace";
+import { adminErrorMessage } from "@/components/admin/admin-error-text";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { Brain, RefreshCw, Save, Users } from "lucide-react";
@@ -31,6 +34,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
 import {
+  createAdminAudienceFromSegment,
   fetchAdminCrmSegments,
   materializeAdminCrmSegment,
   previewAdminCrmSegment,
@@ -56,14 +60,28 @@ const defaultPrompt = "深井買家，預算 800-1000 萬，最近 90 日查詢�
 // discarding work that did not exist.
 const defaultSegmentName = "深井買家 WhatsApp Segment";
 
+const SEGMENT_STATUS_LABELS: Record<string, string> = {
+  draft: "草稿",
+  active: "使用中",
+  archived: "已封存",
+};
+
 export const Route = createFileRoute("/admin/segments")({
   head: () => ({
     meta: [{ title: "Segments｜Earnest Admin" }, { name: "robots", content: "noindex" }],
   }),
-  component: AdminSegments,
+  component: () => (
+    <AdminStaffWorkspace
+      component={AdminSegments}
+      title="客戶分群"
+      roles={["admin", "manager"]}
+      contentWidth="standard"
+    />
+  ),
 });
 
-function AdminSegments() {
+function AdminSegments({ identity }: { identity: string }) {
+  const isWorkspaceCurrent = useStaffWorkspaceCurrent(identity);
   const { user } = useNeonAuth();
   const [segments, setSegments] = useState<AdminCrmSegmentRow[] | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState("");
@@ -73,8 +91,11 @@ function AdminSegments() {
   const [previewState, setPreviewState] = useState<AdminCrmSegmentPreviewState | null>(null);
   const [loading, setLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [materializing, setMaterializing] = useState(false);
+  const [creatingAudienceSegmentId, setCreatingAudienceSegmentId] = useState<string | null>(null);
+  const creatingAudienceSegmentIdRef = useRef<string | null>(null);
   const [materializeOpen, setMaterializeOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const previewRequestRef = useRef(0);
@@ -88,10 +109,13 @@ function AdminSegments() {
 
   const refreshSegments = useCallback(
     async (preferredSegmentId?: string) => {
-      if (!user) return;
+      if (!user || !isWorkspaceCurrent()) return;
       setLoading(true);
       try {
+        if (!isWorkspaceCurrent()) return;
         const rows = (await fetchAdminCrmSegments()) as AdminCrmSegmentRow[];
+        if (!isWorkspaceCurrent()) return;
+
         const preferredSegment = preferredSegmentId
           ? rows.find((segment) => segment.id === preferredSegmentId)
           : null;
@@ -109,12 +133,16 @@ function AdminSegments() {
         }
         setError(null);
       } catch (err) {
+        if (!isWorkspaceCurrent()) return;
+
         setError(errorText(err));
       } finally {
-        setLoading(false);
+        if (isWorkspaceCurrent()) {
+          setLoading(false);
+        }
       }
     },
-    [clearPreviewState, user],
+    [clearPreviewState, user, isWorkspaceCurrent],
   );
 
   useEffect(() => {
@@ -147,7 +175,7 @@ function AdminSegments() {
   );
 
   const previewSummary = useMemo(() => {
-    if (!preview) return "No preview";
+    if (!preview) return "未有預覽";
     return `${preview.total} 位符合條件，其中 ${preview.eligible} 位可接收訊息`;
   }, [preview]);
 
@@ -155,13 +183,16 @@ function AdminSegments() {
     // Gate EVERY path that overwrites the editor, including 新增 segment --
     // which resets name/status/prompt just as destructively as loading another
     // segment, but sat above the confirm and so discarded unsaved work silently.
-    if (
-      hasUnsavedSegmentEdits &&
-      !window.confirm("你尚未儲存目前的分群描述，切換後會遺失。確定要切換嗎？")
-    ) {
+    // Asked through the shared AdminConfirmDialog rather than window.confirm,
+    // which was the one native browser dialog left in the admin.
+    if (hasUnsavedSegmentEdits) {
+      setPendingSwitchId(segmentId);
       return;
     }
+    applySegmentSelection(segmentId);
+  }
 
+  function applySegmentSelection(segmentId: string) {
     if (segmentId === "new") {
       setSelectedSegmentId("");
       setName(defaultSegmentName);
@@ -204,9 +235,12 @@ function AdminSegments() {
     setPreviewState(null);
     setPreviewLoading(true);
     try {
+      if (!isWorkspaceCurrent()) return;
       const result = (await previewAdminCrmSegment({
         data: { prompt: previewPrompt },
       })) as AdminCrmSegmentPreview;
+      if (!isWorkspaceCurrent()) return;
+
       if (!isCurrentPreview(requestId, previewPrompt, previewSegmentId)) return;
       setPreviewState({
         result,
@@ -215,9 +249,13 @@ function AdminSegments() {
       });
       toast.success("Segment preview ready");
     } catch (err) {
+      if (!isWorkspaceCurrent()) return;
+
       if (requestId === previewRequestRef.current) toast.error(errorText(err));
     } finally {
-      if (requestId === previewRequestRef.current) setPreviewLoading(false);
+      if (isWorkspaceCurrent()) {
+        if (requestId === previewRequestRef.current) setPreviewLoading(false);
+      }
     }
   }
 
@@ -245,6 +283,7 @@ function AdminSegments() {
 
     setSaving(true);
     try {
+      if (!isWorkspaceCurrent()) return;
       const id = await saveAdminCrmSegment({
         data: {
           id: selectedSegmentId || undefined,
@@ -255,13 +294,23 @@ function AdminSegments() {
           status,
         },
       });
+      if (!isWorkspaceCurrent()) return;
+
       setSelectedSegmentId(String(id));
+
+      if (!isWorkspaceCurrent()) return;
       await refreshSegments(String(id));
+      if (!isWorkspaceCurrent()) return;
+
       toast.success("Segment 已儲存");
     } catch (err) {
+      if (!isWorkspaceCurrent()) return;
+
       toast.error(errorText(err));
     } finally {
-      setSaving(false);
+      if (isWorkspaceCurrent()) {
+        setSaving(false);
+      }
     }
   }
 
@@ -273,10 +322,16 @@ function AdminSegments() {
 
     setMaterializing(true);
     try {
+      if (!isWorkspaceCurrent()) return;
       const result = (await materializeAdminCrmSegment({
         data: { segmentId: selectedSegmentId },
       })) as SegmentMutationResult;
+      if (!isWorkspaceCurrent()) return;
+
+      if (!isWorkspaceCurrent()) return;
       await refreshSegments();
+      if (!isWorkspaceCurrent()) return;
+
       setMaterializeOpen(false);
       // The old copy counted every contact enrolled, including those who cannot
       // be messaged, so a segment reported far more reach than it had.
@@ -285,16 +340,69 @@ function AdminSegments() {
           (typeof result.eligible === "number" ? `，其中 ${result.eligible} 位合資格接收訊息` : ""),
       );
     } catch (err) {
+      if (!isWorkspaceCurrent()) return;
+
       toast.error(errorText(err));
     } finally {
-      setMaterializing(false);
+      if (isWorkspaceCurrent()) {
+        setMaterializing(false);
+      }
+    }
+  }
+
+  // Segments and 推廣活動 audiences previously shared no data path at all: a
+  // segment built here never showed up as something a blast could send to, so
+  // this is the one bridge between the two features.
+  //
+  // creatingAudienceSegmentIdRef guards the actual double-request race (state
+  // updates are not visible synchronously to a second click fired before
+  // React re-renders the disabled button), on top of the server's own
+  // upsert-by-segment idempotency -- verified live that without either guard,
+  // one click could produce two identical audiences.
+  async function createAudienceFromSegment(
+    segmentId: string,
+    segmentName: string,
+    hadAudience: boolean,
+  ) {
+    if (creatingAudienceSegmentIdRef.current) return;
+    creatingAudienceSegmentIdRef.current = segmentId;
+    setCreatingAudienceSegmentId(segmentId);
+    try {
+      if (!isWorkspaceCurrent()) return;
+      const result = (await createAdminAudienceFromSegment({ data: { segmentId } })) as {
+        id?: string;
+        error?: string;
+      };
+      if (!isWorkspaceCurrent()) return;
+
+      if (result.error || !result.id) throw new Error(result.error || "建立收件群組失敗");
+
+      if (!isWorkspaceCurrent()) return;
+      await refreshSegments(selectedSegmentId || undefined);
+      if (!isWorkspaceCurrent()) return;
+
+      toast.success(
+        hadAudience
+          ? `已更新推廣活動的收件群組「${segmentName}」。`
+          : `已在推廣活動建立收件群組「${segmentName}」，可在 WhatsApp 群發選用。`,
+      );
+    } catch (err) {
+      if (!isWorkspaceCurrent()) return;
+
+      toast.error(errorText(err));
+    } finally {
+      if (isWorkspaceCurrent()) {
+        creatingAudienceSegmentIdRef.current = null;
+        setCreatingAudienceSegmentId(null);
+      }
     }
   }
 
   return (
     <AdminShell
-      title="AI 客戶分群"
-      description="用自然語言描述條件，建立可供 WhatsApp 群發使用的客戶名單。"
+      contentWidth="standard"
+      title="客戶分群"
+      description="AI 分群：用自然語言描述條件，建立可供 WhatsApp 群發使用的客戶名單。"
     >
       {error ? <AdminError message={error} /> : null}
 
@@ -362,34 +470,34 @@ function AdminSegments() {
           <CardContent className="space-y-4">
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_180px]">
               <div className="space-y-2">
-                <Label htmlFor="segment-name">Name</Label>
+                <Label htmlFor="segment-name">分群名稱</Label>
                 <Input
                   id="segment-name"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
-                  aria-label="Segment name"
+                  aria-label="分群名稱"
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="segment-status">Status</Label>
+                <Label htmlFor="segment-status">狀態</Label>
                 <Select
                   value={status}
                   onValueChange={(value) => setStatus(value as AdminCrmSegmentRow["status"])}
                 >
-                  <SelectTrigger id="segment-status" aria-label="Segment status">
+                  <SelectTrigger id="segment-status" aria-label="分群狀態">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="draft">Draft</SelectItem>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="archived">Archived</SelectItem>
+                    <SelectItem value="draft">草稿</SelectItem>
+                    <SelectItem value="active">使用中</SelectItem>
+                    <SelectItem value="archived">已封存</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="segment-prompt">Prompt</Label>
+              <Label htmlFor="segment-prompt">客戶條件描述</Label>
               <Textarea
                 id="segment-prompt"
                 value={prompt}
@@ -397,12 +505,21 @@ function AdminSegments() {
                   setPrompt(event.target.value);
                   clearPreviewState();
                 }}
-                aria-label="Segment prompt"
+                aria-label="客戶條件描述"
                 rows={4}
               />
             </div>
 
-            {preview ? (
+            {previewLoading && !preview ? (
+              // A slow preview used to render the "no preview" empty state
+              // until the answer arrived, so it looked like zero matches.
+              <div role="status" aria-live="polite" className="space-y-3 rounded-md border p-4">
+                <p className="text-sm text-muted-foreground">正在預覽符合條件的客戶…</p>
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-2/3" />
+              </div>
+            ) : preview ? (
               <div className="rounded-md border">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
                   <div>
@@ -414,7 +531,7 @@ function AdminSegments() {
                   <EligibilityBadge status="eligible" label={`${preview.eligible} 位合資格`} />
                 </div>
                 <div className="max-h-[420px] overflow-auto">
-                  <Table>
+                  <Table containerLabel="分群預覽客戶">
                     <TableHeader>
                       <TableRow>
                         <TableHead>客戶</TableHead>
@@ -445,8 +562,18 @@ function AdminSegments() {
               </div>
             ) : (
               <AdminEmptyState
-                title="No segment preview"
-                description="Enter an audience prompt and preview matched contacts."
+                title="未有預覽結果"
+                description="輸入客戶條件描述後按「預覽」，即可查看符合條件及可接收訊息的客戶。"
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void runPreview()}
+                    disabled={previewLoading || !prompt.trim()}
+                  >
+                    預覽名單
+                  </Button>
+                }
               />
             )}
           </CardContent>
@@ -454,35 +581,61 @@ function AdminSegments() {
 
         <Card className="h-fit">
           <CardHeader>
-            <CardTitle className="text-base">Saved segments</CardTitle>
-            <CardDescription>{segments?.length ?? 0} CRM segments</CardDescription>
+            <CardTitle as="h2" className="text-base">
+              已儲存的分群
+            </CardTitle>
+            <CardDescription>{segments?.length ?? 0} 個 CRM 分群</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {segments?.length ? (
               segments.map((segment) => (
-                <button
+                <div
                   key={segment.id}
-                  type="button"
-                  className="w-full rounded-md border p-3 text-left transition hover:bg-accent"
-                  onClick={() => selectSegment(segment.id)}
+                  className={`w-full rounded-md border p-3 ${
+                    segment.id === selectedSegmentId ? "border-primary bg-primary/5" : ""
+                  }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{segment.name}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {segment.members} 位客戶，其中 {segment.eligible_members} 位合資格
-                      </p>
+                  <button
+                    type="button"
+                    className="-m-1 w-[calc(100%+0.5rem)] rounded p-1 text-left transition hover:bg-accent"
+                    aria-current={segment.id === selectedSegmentId ? "true" : undefined}
+                    onClick={() => selectSegment(segment.id)}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{segment.name}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {segment.members} 位客戶，其中 {segment.eligible_members} 位合資格
+                        </p>
+                      </div>
+                      <Badge variant={segment.status === "active" ? "default" : "secondary"}>
+                        {SEGMENT_STATUS_LABELS[segment.status] ?? segment.status}
+                      </Badge>
                     </div>
-                    <Badge variant={segment.status === "active" ? "default" : "secondary"}>
-                      {segment.status}
-                    </Badge>
-                  </div>
-                </button>
+                  </button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-2 w-full"
+                    disabled={creatingAudienceSegmentId === segment.id}
+                    onClick={() =>
+                      void createAudienceFromSegment(segment.id, segment.name, segment.has_audience)
+                    }
+                  >
+                    <Users />
+                    {creatingAudienceSegmentId === segment.id
+                      ? "同步中…"
+                      : segment.has_audience
+                        ? "更新收件群組"
+                        : "建立收件群組"}
+                  </Button>
+                </div>
               ))
             ) : (
               <AdminEmptyState
-                title="No saved segments"
-                description="Save a previewed segment before materializing an audience."
+                title="未有已儲存的分群"
+                description="先預覽並儲存一個分群，之後才可以建立推廣活動的收件群組。"
               />
             )}
           </CardContent>
@@ -527,6 +680,21 @@ function AdminSegments() {
           <SegmentFilterSummary filters={preview?.filters} />
         </div>
       </AdminConfirmDialog>
+      <AdminConfirmDialog
+        open={pendingSwitchId !== null}
+        title="尚未儲存"
+        description="你尚未儲存目前的分群描述，切換後會遺失。確定要切換嗎？"
+        confirmLabel="切換並放棄修改"
+        confirmVariant="destructive"
+        onOpenChange={(open) => {
+          if (!open) setPendingSwitchId(null);
+        }}
+        onConfirm={() => {
+          const next = pendingSwitchId;
+          setPendingSwitchId(null);
+          if (next !== null) applySegmentSelection(next);
+        }}
+      />
     </AdminShell>
   );
 }
@@ -599,7 +767,5 @@ function EligibilityBadge({
 }
 
 function errorText(error: unknown) {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return "Action failed";
+  return adminErrorMessage(error);
 }

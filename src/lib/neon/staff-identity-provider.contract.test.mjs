@@ -44,7 +44,11 @@ function createProvider(responses, options = {}) {
 const authorizedRequest = new Request("https://earnest.example.test/admin/team", {
   headers: {
     cookie: "better-auth.session_token=provider-secret",
-    authorization: "Bearer access-secret",
+    // This app's own JWT. The adapter must NOT forward it: no credential this
+    // server holds is accepted by Neon Auth's authenticated endpoints (its
+    // docs make admin operations cookie-session only), and the calls left on
+    // this adapter are public.
+    authorization: "Bearer this-apps-own-jwt",
   },
 });
 
@@ -57,7 +61,7 @@ test("password-reset redirects are derived from the current request origin", () 
   );
 });
 
-test("provider adapter uses the configured base URL, forwards only auth headers, and never sends app roles", async () => {
+test("provider adapter uses the configured base URL, forwards no credential, and never sends app roles", async () => {
   const { provider, requests } = createProvider([
     response({
       data: {
@@ -81,14 +85,81 @@ test("provider adapter uses the configured base URL, forwards only auth headers,
       path: "/admin/get-user?id=auth-1",
       headers: {
         accept: "application/json",
-        authorization: "Bearer access-secret",
         "content-type": "application/json",
-        cookie: "better-auth.session_token=provider-secret",
       },
       body: null,
     },
   ]);
   assert.equal(requests[0].body, null);
+});
+
+test("provider adapter never forwards this app's own authorization header to Neon Auth", async () => {
+  const { provider, requests } = createProvider([
+    response({ data: { user: { id: "auth-1", email: null, name: null } } }),
+  ]);
+  const requestWithOnlyAppAuth = new Request("https://earnest.example.test/admin/team", {
+    headers: { authorization: "Bearer this-apps-own-jwt" },
+  });
+
+  await provider.resolveUser({ authUserId: "auth-1", request: requestWithOnlyAppAuth });
+
+  assert.equal("authorization" in requests[0].headers, false);
+});
+
+test("password reset sends no visitor cookie", async () => {
+  const { provider, requests } = createProvider([response({ data: {} })]);
+
+  await provider.requestPasswordReset({
+    email: "agent@example.test",
+    redirectTo: "https://earnest.example.test/auth/reset-password",
+    request: authorizedRequest,
+  });
+
+  assert.equal(requests[0].path, "/request-password-reset");
+  assert.equal("cookie" in requests[0].headers, false);
+  assert.equal("authorization" in requests[0].headers, false);
+});
+
+test("a base URL with a path prefix keeps that prefix on every provider call", async () => {
+  // Production's Neon Auth base URL is not a bare origin -- it carries a path,
+  // e.g. https://<endpoint>.neonauth.<region>.aws.neon.tech/neondb/auth. Joining a
+  // leading-slash path against it makes the reference root-relative and silently
+  // DROPS "/neondb/auth", so every provider call 404s. Every fixture above uses a
+  // path-less base, where the bug is invisible -- hence this case.
+  const fixture = createFetchFixture([
+    response({ data: { user: { id: "auth-1", email: "agent@example.test", name: null } } }),
+    response({ data: {} }),
+    response({ data: { invitation: { status: "sent", expiresAt: null } } }),
+    response({ data: {} }),
+  ]);
+  const provider = createStaffIdentityProvider({
+    fetchImpl: fixture.fetchImpl,
+    authBaseUrl: "https://auth.example.test/neondb/auth",
+    organizationId: "org-earnest",
+  });
+
+  await provider.resolveUser({ authUserId: "auth-1", request: authorizedRequest });
+  await provider.requestPasswordReset({
+    email: "agent@example.test",
+    redirectTo: "https://earnest.example.test/auth/reset-password",
+    request: authorizedRequest,
+  });
+  await provider.sendInvitation({
+    email: "new@example.test",
+    organizationId: "org-earnest",
+    request: authorizedRequest,
+  });
+  await provider.revokeUserSessions({ userId: "auth-1", request: authorizedRequest });
+
+  assert.deepEqual(
+    fixture.requests.map((entry) => entry.path),
+    [
+      "/neondb/auth/admin/get-user?id=auth-1",
+      "/neondb/auth/request-password-reset",
+      "/neondb/auth/organization/invite-member",
+      "/neondb/auth/admin/revoke-user-sessions",
+    ],
+  );
 });
 
 test("empty server auth URL falls back to the configured VITE auth URL", async () => {
@@ -226,6 +297,18 @@ test("provider adapter requests reset and session revocation without exposing pr
       { method: "POST", path: "/admin/revoke-user-sessions", body: { userId: "auth-1" } },
     ],
   );
+});
+
+test("provider error logs exclude response content", async (t) => {
+  const logs = [];
+  t.mock.method(console, "error", (...args) => logs.push(args));
+  const { provider } = createProvider([response({ detail: "provider-private-marker" }, 401)]);
+  await assert.rejects(
+    provider.resolveUser({ authUserId: "auth-1", request: authorizedRequest }),
+    (error) => error instanceof StaffIdentityProviderError && error.status === 401,
+  );
+  assert.ok(logs.length > 0);
+  assert.doesNotMatch(JSON.stringify(logs), /provider-private-marker/);
 });
 
 test("provider statuses and network errors map to safe stable codes", async (t) => {

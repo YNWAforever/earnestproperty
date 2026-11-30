@@ -2,64 +2,84 @@ import type { ReactNode } from "react";
 import { createFileRoute, Link, notFound, useRouter } from "@tanstack/react-router";
 import { ArrowRight, Building2, MapPinned, School, TrainFront } from "lucide-react";
 
+import { Container } from "@/components/layout/Container";
+import { AnswerSummaryCallout } from "@/components/site/AnswerSummaryCallout";
+import { Breadcrumbs } from "@/components/site/Breadcrumbs";
 import { CorridorInventory } from "@/components/site/CorridorInventory";
+import { PageHero } from "@/components/site/PageHero";
+import { SiteLink } from "@/components/site/SiteLink";
 import { Button } from "@/components/ui/button";
 import {
   castlePeakRoadHub,
   getCastlePeakRoadSegment,
   type CorridorSegment,
 } from "@/content/castle-peak-road";
-import { SITE_URL } from "@/content/seo";
+import { seo, SITE_URL } from "@/content/seo";
 import { whatsappUrl } from "@/config/site";
 import {
+  emptyCorridorInventory,
   fetchCorridorInventoryForAliases,
   type CorridorInventory as CorridorInventoryData,
 } from "@/lib/queries";
 import { renderableFaqs } from "@/lib/faq";
+import { sanitizeListingText } from "@/lib/format";
 import { jsonLdScript } from "@/lib/schema";
+import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
 
 type SegmentLoaderData = {
   segment: CorridorSegment;
   inventory: CorridorInventoryData;
+  nearbyInventory: CorridorInventoryData;
 };
-
-type ListingsDeal = "all" | "sale" | "rent";
 
 export const Route = createFileRoute("/castle-peak-road/$segment")({
   loader: async ({ params }): Promise<SegmentLoaderData> => {
     const segment = getCastlePeakRoadSegment(params.segment);
     if (!segment) throw notFound();
 
-    const inventory = await fetchCorridorInventoryForAliases({
-      districtSlugs: segment.districtSlugs,
-      estateSlugs: segment.estateSlugs,
-      textAliases: segment.textAliases,
-      limit: 6,
-    });
+    const [inventory, nearbyInventory] = await Promise.all([
+      fetchCorridorInventoryForAliases({
+        districtSlugs: segment.districtSlugs,
+        estateSlugs: segment.estateSlugs,
+        textAliases: segment.textAliases,
+        limit: 6,
+      }),
+      // The nearby block is bonus content, already guarded by a `length > 0`
+      // check where it renders -- isolate its failure so a problem fetching
+      // "附近選擇" doesn't take down the primary strict inventory, breadcrumbs,
+      // intro and FAQs with it. Same pattern as fetchCmsVideos().catch(() => [])
+      // in src/routes/index.tsx.
+      fetchCorridorInventoryForAliases({
+        districtSlugs: segment.nearbyDistrictSlugs,
+        estateSlugs: segment.nearbyEstateSlugs,
+        textAliases: segment.nearbyTextAliases,
+        limit: 6,
+      }).catch(() => emptyCorridorInventory()),
+    ]);
 
-    return { segment, inventory };
+    return { segment, inventory, nearbyInventory };
   },
-  head: ({ loaderData }) => ({
-    meta: [
-      { title: loaderData?.segment.title ?? castlePeakRoadHub.title },
-      {
-        name: "description",
-        content: loaderData?.segment.description ?? castlePeakRoadHub.description,
-      },
-      { property: "og:title", content: loaderData?.segment.title ?? castlePeakRoadHub.title },
-      {
-        property: "og:description",
-        content: loaderData?.segment.description ?? castlePeakRoadHub.description,
-      },
-    ],
-    links: [
-      {
-        rel: "canonical",
-        href: `${SITE_URL}${loaderData?.segment.path ?? castlePeakRoadHub.path}`,
-      },
-    ],
-  }),
+  head: ({ params, loaderData }) => {
+    // Resolved from `params` as well, not just loaderData. head() still runs
+    // when the loader throws -- an unknown slug (notFound above) or a failure
+    // of the un-caught primary inventory fetch -- and the old
+    // `?? castlePeakRoadHub.*` fallback then emitted the HUB's title, the
+    // hub's description AND `canonicalLink("/castle-peak-road")` on a segment
+    // URL: a real segment advertising itself as a duplicate of its own parent.
+    const segment = loaderData?.segment ?? getCastlePeakRoadSegment(params.segment);
+    if (!segment) {
+      return seo({
+        title: "找不到青山公路分段｜晉誠地產",
+        description:
+          "這個青山公路分段頁面不存在或已合併。可返回青山公路總覽，比較汀九、深井、青龍頭三個生活圈嘅放盤、交通同校網。晉誠地產 C-018613。",
+        path: castlePeakRoadHub.path,
+        noindex: true,
+      });
+    }
+    return seo({ title: segment.title, description: segment.description, path: segment.path });
+  },
   errorComponent: CastlePeakRoadSegmentError,
+  headers: publicPageCacheHeaders,
   component: CastlePeakRoadSegmentPage,
 });
 
@@ -74,99 +94,12 @@ function getSegmentListingsHref(segment: CorridorSegment) {
   const districtSlug = segment.districtSlugs.find(
     (slug) => slug !== "castle-peak-road" && supportedListingDistrictSlugs.has(slug),
   );
-  if (districtSlug) return `/listings?deal=all&district=${districtSlug}&page=1`;
+  if (districtSlug) return `/listings?district=${districtSlug}`;
 
   const estateSlug = segment.estateSlugs[0];
-  if (estateSlug) return `/listings?deal=all&estate=${estateSlug}&page=1`;
+  if (estateSlug) return `/listings?estate=${estateSlug}`;
 
-  return "/listings?deal=all&district=castle-peak-road&page=1";
-}
-
-function parseListingsSearch(href: string) {
-  const [, query = ""] = href.split("?");
-  const params = new URLSearchParams(query);
-  const dealParam = params.get("deal");
-  const deal: ListingsDeal = dealParam === "sale" || dealParam === "rent" ? dealParam : "all";
-  const pageParam = Number(params.get("page") ?? 1);
-  const page = Number.isFinite(pageParam) && pageParam > 0 ? pageParam : 1;
-  const district = params.get("district") ?? undefined;
-  const estate = params.get("estate") ?? undefined;
-
-  return {
-    deal,
-    page,
-    ...(district ? { district } : {}),
-    ...(estate ? { estate } : {}),
-  };
-}
-
-function CorridorRelatedLink({
-  href,
-  children,
-  className,
-}: {
-  href: string;
-  children: ReactNode;
-  className: string;
-}) {
-  const corridorMatch = href.match(/^\/castle-peak-road\/([^/?#]+)$/);
-  if (href === "/castle-peak-road") {
-    return (
-      <Link to="/castle-peak-road" className={className}>
-        {children}
-      </Link>
-    );
-  }
-  if (corridorMatch) {
-    return (
-      <Link
-        to="/castle-peak-road/$segment"
-        params={{ segment: corridorMatch[1] }}
-        className={className}
-      >
-        {children}
-      </Link>
-    );
-  }
-
-  if (href === "/district/sham-tseng") {
-    return (
-      <Link to="/district/sham-tseng" className={className}>
-        {children}
-      </Link>
-    );
-  }
-  if (href === "/district/ting-kau") {
-    // Legacy URL — resolve straight to the canonical corridor page so content
-    // referencing it doesn't send readers through the 301.
-    return (
-      <Link to="/castle-peak-road/$segment" params={{ segment: "ting-kau" }} className={className}>
-        {children}
-      </Link>
-    );
-  }
-  const estateMatch = href.match(/^\/estate\/([^/?#]+)$/);
-  if (estateMatch) {
-    return (
-      <Link to="/estate/$slug" params={{ slug: estateMatch[1] }} className={className}>
-        {children}
-      </Link>
-    );
-  }
-
-  if (href.startsWith("/listings?")) {
-    return (
-      <Link to="/listings" search={parseListingsSearch(href)} className={className}>
-        {children}
-      </Link>
-    );
-  }
-
-  return (
-    <a href={href} className={className}>
-      {children}
-    </a>
-  );
+  return "/listings?district=castle-peak-road";
 }
 
 function CastlePeakRoadSegmentError({ error }: { error: unknown }) {
@@ -180,13 +113,15 @@ function CastlePeakRoadSegmentError({ error }: { error: unknown }) {
         <p className="mt-3 text-sm leading-7 text-muted-foreground">
           這個分段的即時放盤或內容暫時未能載入。可先返回青山公路總覽，或重新整理資料再試一次。
         </p>
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-2 text-sm text-muted-foreground">
           {error instanceof Error ? error.message : "暫時未能載入資料，請稍後再試。"}
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-3">
           <Button onClick={() => router.invalidate()}>重新載入</Button>
           <Button asChild variant="outline">
-            <Link to="/castle-peak-road">返回青山公路總覽</Link>
+            <Link to="/castle-peak-road" activeOptions={{ exact: true }}>
+              返回青山公路總覽
+            </Link>
           </Button>
         </div>
       </div>
@@ -207,7 +142,7 @@ function InfoCard({ icon, title, text }: { icon: ReactNode; title: string; text:
 }
 
 function CastlePeakRoadSegmentPage() {
-  const { segment, inventory } = Route.useLoaderData() as SegmentLoaderData;
+  const { segment, inventory, nearbyInventory } = Route.useLoaderData() as SegmentLoaderData;
   const allListings = [...inventory.saleRows, ...inventory.rentRows];
   const breadcrumbJsonLd = {
     "@context": "https://schema.org",
@@ -232,6 +167,10 @@ function CastlePeakRoadSegmentPage() {
   const faqJsonLd = {
     "@context": "https://schema.org",
     "@type": "FAQPage",
+    inLanguage: "zh-HK",
+    name: segment.nameZh,
+    alternateName: segment.nameEn,
+    url: `${SITE_URL}${segment.path}`,
     mainEntity: faqs.map((faq) => ({
       "@type": "Question",
       name: faq.question,
@@ -245,7 +184,7 @@ function CastlePeakRoadSegmentPage() {
       "@type": "ListItem",
       position: index + 1,
       url: `${SITE_URL}/property/${listing.listing_no}`,
-      name: listing.title_zh,
+      name: sanitizeListingText(listing.title_zh) ?? listing.title_zh,
     })),
   };
 
@@ -268,23 +207,21 @@ function CastlePeakRoadSegmentPage() {
         />
       )}
 
-      <section className="border-b bg-muted/30">
-        <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
-          <nav className="text-sm text-muted-foreground">
-            <Link to="/castle-peak-road" className="hover:text-primary">
-              青山公路
-            </Link>
-            <span className="mx-2">/</span>
-            <span>{segment.nameZh}</span>
-          </nav>
-          <p className="mt-5 text-sm font-semibold text-coral">{segment.eyebrow}</p>
-          <h1 className="mt-3 max-w-4xl text-3xl font-bold tracking-tight text-primary sm:text-5xl">
-            {segment.h1}
-          </h1>
-          <p className="mt-5 max-w-3xl text-base leading-8 text-muted-foreground">
-            {segment.description}
-          </p>
-          <div className="mt-6 flex flex-wrap gap-3">
+      <PageHero
+        breadcrumb={
+          <Breadcrumbs
+            items={[
+              { label: "首頁", href: "/" },
+              { label: "青山公路區買樓租樓", href: "/castle-peak-road" },
+              { label: segment.nameZh },
+            ]}
+          />
+        }
+        eyebrow={segment.eyebrow}
+        title={segment.h1}
+        lead={segment.description}
+        actions={
+          <>
             <Button asChild className="bg-coral text-coral-foreground hover:bg-primary-hover">
               <a
                 href={whatsappUrl(`你好，我想查詢${segment.nameZh}樓盤`)}
@@ -295,16 +232,20 @@ function CastlePeakRoadSegmentPage() {
               </a>
             </Button>
             <Button asChild variant="outline">
-              <Link to="/castle-peak-road">
+              <Link to="/castle-peak-road" activeOptions={{ exact: true }}>
                 返回青山公路總覽
                 <ArrowRight className="h-4 w-4" />
               </Link>
             </Button>
-          </div>
-        </div>
-      </section>
+          </>
+        }
+      />
 
-      <section className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
+      <Container className="pt-6">
+        <AnswerSummaryCallout summary={segment.answerSummary} />
+      </Container>
+
+      <Container className="py-12">
         <div className="grid gap-8 lg:grid-cols-[1.2fr_0.8fr]">
           <article className="space-y-4 text-base leading-8 text-muted-foreground">
             {segment.intro.map((paragraph) => (
@@ -322,9 +263,9 @@ function CastlePeakRoadSegmentPage() {
             </ul>
           </div>
         </div>
-      </section>
+      </Container>
 
-      <section className="mx-auto grid max-w-7xl gap-5 px-4 pb-12 sm:px-6 md:grid-cols-2 lg:grid-cols-4 lg:px-8">
+      <Container className="grid gap-5 pb-12 md:grid-cols-2 lg:grid-cols-4">
         <InfoCard
           icon={<Building2 className="h-5 w-5" />}
           title="住宅類型"
@@ -341,18 +282,31 @@ function CastlePeakRoadSegmentPage() {
           title="校網"
           text={segment.schoolNet ?? "按實際地址核實校網資料。"}
         />
-      </section>
+      </Container>
 
-      <section className="mx-auto max-w-7xl px-4 pb-12 sm:px-6 lg:px-8">
+      <Container className="pb-12">
         <CorridorInventory
           inventory={inventory}
           inquiryText={`你好，我想查詢${segment.nameZh}樓盤`}
           listingsHref={getSegmentListingsHref(segment)}
         />
-      </section>
+      </Container>
+
+      {(nearbyInventory.saleRows.length > 0 || nearbyInventory.rentRows.length > 0) && (
+        <Container className="pb-12">
+          <CorridorInventory
+            inventory={nearbyInventory}
+            inquiryText={`你好，我想查詢${segment.nameZh}附近盤源`}
+            listingsHref={getSegmentListingsHref(segment)}
+            eyebrow="附近地段"
+            heading="附近選擇"
+            description="呢啲放盤鄰近呢個分段，但唔屬於呢個分段嘅核心範圍，可 WhatsApp 查詢實際位置。"
+          />
+        </Container>
+      )}
 
       <section className="border-y bg-card">
-        <div className="mx-auto grid max-w-7xl gap-8 px-4 py-12 sm:px-6 lg:grid-cols-[1fr_0.8fr] lg:px-8">
+        <Container className="grid gap-8 py-12 lg:grid-cols-[1fr_0.8fr]">
           {faqs.length > 0 && (
             <div>
               <h2 className="text-2xl font-bold text-primary">{segment.nameZh} FAQ</h2>
@@ -370,18 +324,18 @@ function CastlePeakRoadSegmentPage() {
             <h2 className="text-2xl font-bold text-primary">相關連結</h2>
             <div className="mt-5 grid gap-3">
               {segment.links.map((link) => (
-                <CorridorRelatedLink
+                <SiteLink
                   key={link.href}
                   href={link.href}
                   className="flex items-center justify-between rounded-lg border bg-background px-4 py-3 text-sm font-semibold text-primary hover:border-primary"
                 >
                   {link.label}
                   <ArrowRight className="h-4 w-4" />
-                </CorridorRelatedLink>
+                </SiteLink>
               ))}
             </div>
           </div>
-        </div>
+        </Container>
       </section>
     </div>
   );

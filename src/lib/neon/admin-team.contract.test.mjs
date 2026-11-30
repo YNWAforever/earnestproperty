@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createAdminTeamReadModel, decodeAdminTeamCursor } from "./admin-team.server.ts";
-import { createAdminTeamServerBoundary } from "./admin-team.ts";
+import {
+  changeStaffDutyManagerSchema,
+  changeStaffRolesSchema,
+  createAdminTeamServerBoundary,
+  inviteStaffMemberSchema,
+  linkStaffIdentitySchema,
+} from "./admin-team.ts";
 
 const actor = {
   staffId: "11111111-1111-4111-8111-111111111111",
@@ -15,11 +21,14 @@ const actor = {
 };
 
 const staffId = "22222222-2222-4222-8222-222222222222";
-// Invitation expiry is compared against the clock, so a hardcoded date turns this
-// suite red as soon as it passes. Keep the fixture a day in the future.
-const futureInvitationExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
-function fixture() {
+// invitationState() (admin-team.server.ts) compares this against a live
+// Date.now(), with no injectable clock -- a fixed calendar date here goes
+// stale and silently flips "sent" to "expired" once real time passes it.
+// Computed relative to test-run time so it never does.
+const FUTURE_INVITATION_EXPIRY = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+function fixture({ detailRow = {} } = {}) {
   const queries = [];
   const model = createAdminTeamReadModel({
     queryRows: async (statement, params = []) => {
@@ -30,15 +39,20 @@ function fixture() {
             id: staffId,
             name: "  Ada Lovelace  ",
             email: "Ada@Example.Test",
+            auth_user_id: "auth-ada",
+            neon_auth_user_id: "auth-ada",
+            neon_auth_email_verified: true,
+            branch_id: null,
             roles: ["admin", "manager"],
             active: true,
+            is_duty_manager: true,
             created_at: "2026-08-16T00:00:00.123Z",
             updated_at: "2026-08-16T01:00:00.456Z",
             created_at_cursor: "2026-08-16T00:00:00.123456Z",
             latest_action: "invite",
             latest_action_state: "succeeded",
             latest_retry_after: null,
-            latest_provider_expires_at: futureInvitationExpiry,
+            latest_provider_expires_at: FUTURE_INVITATION_EXPIRY,
             active_count: 7,
             invited_count: 2,
             suspended_count: 1,
@@ -64,31 +78,32 @@ function fixture() {
           },
         ];
       }
-      return [
-        {
-          id: staffId,
-          name: "Ada Lovelace",
-          email: "ada@example.test",
-          auth_user_id: "auth-ada",
-          roles: ["admin"],
-          active: true,
-          created_at: "2026-08-16T00:00:00.123Z",
-          updated_at: "2026-08-16T01:00:00.456Z",
-          latest_action: "invite",
-          latest_action_state: "retryable_failure",
-          latest_safe_error_code: "PROVIDER_UNAVAILABLE",
-          latest_retry_after: "2026-08-16T02:00:00.000Z",
-          latest_provider_expires_at: futureInvitationExpiry,
-          activity: [
-            {
-              id: "33333333-3333-4333-8333-333333333333",
-              action: "staff.invited",
-              outcome: "success",
-              createdAt: "2026-08-16T00:00:00.000Z",
-            },
-          ],
-        },
-      ];
+      const defaultDetailRow = {
+        id: staffId,
+        name: "Ada Lovelace",
+        email: "ada@example.test",
+        auth_user_id: "auth-ada",
+        neon_auth_user_id: "auth-ada",
+        neon_auth_email_verified: true,
+        roles: ["admin"],
+        active: true,
+        created_at: "2026-08-16T00:00:00.123Z",
+        updated_at: "2026-08-16T01:00:00.456Z",
+        latest_action: "invite",
+        latest_action_state: "retryable_failure",
+        latest_safe_error_code: "PROVIDER_UNAVAILABLE",
+        latest_retry_after: "2026-08-16T02:00:00.000Z",
+        latest_provider_expires_at: "2026-08-17T00:00:00.000Z",
+        activity: [
+          {
+            id: "33333333-3333-4333-8333-333333333333",
+            action: "staff.invited",
+            outcome: "success",
+            createdAt: "2026-08-16T00:00:00.000Z",
+          },
+        ],
+      };
+      return [{ ...defaultDetailRow, ...detailRow }];
     },
     fetchStaffAccessSummary: async () => ({
       staffId,
@@ -126,12 +141,26 @@ test("listAdminTeam projects safe filtered members, counts, and a keyset cursor"
     email: "Ada@Example.Test",
     roles: ["admin", "manager"],
     accessState: "active",
+    isDutyManager: true,
     invitationState: "sent",
     invitationRetryAfter: null,
-    invitationExpiresAt: futureInvitationExpiry,
+    invitationExpiresAt: FUTURE_INVITATION_EXPIRY,
     createdAt: "2026-08-16T00:00:00.123Z",
     updatedAt: "2026-08-16T01:00:00.456Z",
     needsAttention: false,
+    onboarding: {
+      steps: {
+        staffActive: "ready",
+        invitation: "not_required",
+        emailVerified: "ready",
+        identityBound: "ready",
+        roleBranch: "ready",
+        inboxAssignment: "not_required",
+        inboxPrivateNote: "not_required",
+        staffPhone: "not_required",
+      },
+      attentionReasons: [],
+    },
   });
   assert.deepEqual(decodeAdminTeamCursor(result.nextCursor), {
     createdAt: "2026-08-16T00:00:00.123456Z",
@@ -302,4 +331,180 @@ test("manager and agent mutation attempts fail before the lifecycle service is l
     );
     assert.equal(lifecycleLoaded, false, `${role} must not load lifecycle service`);
   }
+});
+
+test("invite and change-roles schemas accept the viewer role", () => {
+  const invite = inviteStaffMemberSchema.safeParse({
+    email: "viewer@example.test",
+    name: "Reviewer",
+    roles: ["viewer"],
+  });
+  assert.equal(invite.success, true);
+
+  const changeRoles = changeStaffRolesSchema.safeParse({ staffId, roles: ["viewer"] });
+  assert.equal(changeRoles.success, true);
+});
+
+test("invite and change-roles schemas accept all four roles at once (max bound tracks StaffRole's size)", () => {
+  const roles = ["admin", "manager", "agent", "viewer"];
+  assert.equal(inviteStaffMemberSchema.safeParse({ email: "a@example.test", roles }).success, true);
+  assert.equal(changeStaffRolesSchema.safeParse({ staffId, roles }).success, true);
+});
+
+test("getAdminTeamMember reports whether an unlinked member has registered a Neon Auth account", async () => {
+  // Neon Auth does not verify emails unless the project enables it, so an
+  // invited member who signs up sits at emailVerified=false and auth.server.ts
+  // never binds them. The admin previously saw only 尚未連結帳戶身份 and had no
+  // way to tell "never signed up" from "signed up, blocked by verification".
+  const cases = [
+    {
+      row: {
+        auth_user_id: "auth-ada",
+        neon_auth_user_id: "auth-ada",
+        neon_auth_email_verified: true,
+      },
+      linked: true,
+      account: "linked",
+    },
+    {
+      row: { auth_user_id: null, neon_auth_user_id: null, neon_auth_email_verified: null },
+      linked: false,
+      account: "unregistered",
+    },
+    {
+      row: { auth_user_id: null, neon_auth_user_id: "auth-ada", neon_auth_email_verified: false },
+      linked: false,
+      account: "unverified",
+    },
+    {
+      row: { auth_user_id: null, neon_auth_user_id: "auth-ada", neon_auth_email_verified: true },
+      linked: false,
+      account: "verified",
+    },
+  ];
+  for (const { row, linked, account } of cases) {
+    const { model, queries } = fixture({ detailRow: row });
+    const result = await model.getAdminTeamMember({ staffId }, actor);
+    assert.equal(result.identity.authUserLinked, linked, account);
+    assert.equal(result.identity.account, account);
+    assert.match(queries[0].statement, /neon_auth\."user"/);
+    assert.match(queries[0].statement, /lower\([^)]*email\)/);
+  }
+
+  const { model } = fixture({
+    detailRow: { auth_user_id: null, neon_auth_user_id: "auth-secret" },
+  });
+  const projection = JSON.stringify(await model.getAdminTeamMember({ staffId }, actor));
+  assert.doesNotMatch(projection, /auth-secret/, "the Neon Auth user id never reaches the client");
+});
+
+test("the viewer role survives the Team projection and is an accepted role filter", async () => {
+  // admin-team.ts and the detail panel already offer viewer (P6a), but the
+  // read model's role allowlist was never widened: a member given viewer showed
+  // no roles at all, and ?role=viewer was rejected as an invalid Team query.
+  const { model, queries } = fixture({ detailRow: { roles: ["viewer"] } });
+  const detail = await model.getAdminTeamMember({ staffId }, actor);
+  assert.deepEqual(detail.member.roles, ["viewer"]);
+
+  await model.listAdminTeam({ role: "viewer" }, actor);
+  assert.equal(queries.at(-1).params[1], "viewer");
+});
+
+test("linkStaffIdentity is admin-only and runs through the lifecycle boundary", async () => {
+  const request = new Request("https://earnest.test/admin/team");
+  const calls = [];
+  const boundary = createAdminTeamServerBoundary({
+    requireStaffAccess: async (_request, roles) => {
+      calls.push({ kind: "auth", roles });
+      return actor;
+    },
+    loadLifecycleService: async () => ({
+      linkStaffIdentity: async (input, receivedActor) => {
+        calls.push({ kind: "link", input, receivedActor });
+        return { ok: true, emailVerified: false, requestId: "request-1" };
+      },
+    }),
+  });
+
+  const result = await boundary.linkStaffIdentity({ staffId }, request);
+
+  assert.deepEqual(calls[0], { kind: "auth", roles: ["admin"] });
+  assert.deepEqual(calls[1].input, { staffId });
+  assert.equal(calls[1].receivedActor, actor);
+  assert.equal(result.ok, true);
+  assert.equal(linkStaffIdentitySchema.safeParse({ staffId: "not-a-uuid" }).success, false);
+  assert.equal(linkStaffIdentitySchema.safeParse({ staffId, extra: true }).success, false);
+});
+
+test("changeStaffDutyManager requires admin and a strict payload", async () => {
+  const request = new Request("https://earnest.test/admin/team");
+  const version = "2026-08-16T01:00:00.456Z";
+  let lifecycleLoaded = false;
+  const denied = createAdminTeamServerBoundary({
+    requireStaffAccess: async (_request, allowedRoles) => {
+      assert.deepEqual(allowedRoles, ["admin"]);
+      throw new Response("Forbidden", { status: 403 });
+    },
+    loadLifecycleService: async () => {
+      lifecycleLoaded = true;
+      return assert.fail("lifecycle service must not load for a non-admin");
+    },
+  });
+  await assert.rejects(
+    () =>
+      denied.changeStaffDutyManager(
+        { staffId, isDutyManager: true, expectedVersion: version },
+        request,
+      ),
+    (error) => error instanceof Response && error.status === 403,
+  );
+  assert.equal(lifecycleLoaded, false);
+
+  const calls = [];
+  const allowed = createAdminTeamServerBoundary({
+    requireStaffAccess: async () => actor,
+    loadLifecycleService: async () => ({
+      changeStaffDutyManager: async (input, who) => {
+        calls.push({ input, who });
+        return { isDutyManager: input.isDutyManager, requestId: "r-1" };
+      },
+    }),
+  });
+  const input = { staffId, isDutyManager: true, expectedVersion: version };
+  assert.deepEqual(await allowed.changeStaffDutyManager(input, request), {
+    isDutyManager: true,
+    requestId: "r-1",
+  });
+  assert.equal(calls[0].who, actor);
+
+  assert.equal(changeStaffDutyManagerSchema.safeParse(input).success, true);
+  assert.equal(changeStaffDutyManagerSchema.safeParse({ ...input, extra: 1 }).success, false);
+  assert.equal(
+    changeStaffDutyManagerSchema.safeParse({ ...input, staffId: "nope" }).success,
+    false,
+  );
+  assert.equal(
+    changeStaffDutyManagerSchema.safeParse({ ...input, isDutyManager: "yes" }).success,
+    false,
+  );
+  assert.equal(
+    changeStaffDutyManagerSchema.safeParse({ ...input, expectedVersion: "yesterday" }).success,
+    false,
+  );
+});
+
+test("member detail keeps millisecond precision when the driver returns timestamptz as a Date", async () => {
+  const updated = new Date("2026-08-16T01:00:00.456Z");
+  const { model } = fixture({ detailRow: { updated_at: updated, created_at: updated } });
+  const detail = await model.getAdminTeamMember({ staffId }, actor);
+  assert.equal(detail.version, "2026-08-16T01:00:00.456Z");
+  assert.equal(detail.member.updatedAt, "2026-08-16T01:00:00.456Z");
+  // The SQL-emitted exact string is preferred over any JS Date handling.
+  const exact = fixture({
+    detailRow: { updated_at: updated, version: "2026-08-16T01:00:00.789Z" },
+  });
+  assert.equal(
+    (await exact.model.getAdminTeamMember({ staffId }, actor)).version,
+    "2026-08-16T01:00:00.789Z",
+  );
 });

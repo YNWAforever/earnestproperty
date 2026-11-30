@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { aiResultPresentation } from "@/lib/admin/ai-result-presentation";
 import {
   Check,
   ExternalLink,
@@ -51,6 +52,9 @@ type PanelState =
 type ReviewProposal = ContentCopilotProposal & {
   id: string;
   selectedFields: string[];
+  createdAt?: string;
+  promptVersion?: string;
+  usageMetadata?: { costAmount?: string | null; costCurrency?: string | null };
 };
 
 const actionOptions: Array<{ value: ContentCopilotAction; label: string }> = [
@@ -106,6 +110,10 @@ const errorMessages: Record<string, string> = {
   COPILOT_RESOURCE_NOT_FOUND: "找不到這筆資料，可能已被刪除，請重新載入頁面。",
   COPILOT_RESEARCH_UNAVAILABLE: "網頁研究服務暫時無法使用，可改用「只用內部資料」產生建議。",
   COPILOT_CONTENT_TOO_LONG: "內容過長，AI 未能處理。請先縮短描述後再試。",
+  OPENCODE_GO_TIMEOUT: "AI 服務未能在 30 秒內完成。請減少選擇欄位後重試；如持續失敗可先手動編輯。",
+  OPENCODE_GO_HTTP_ERROR: "AI 服務暫時未能接受請求，請稍後再試。",
+  OPENCODE_GO_UNAUTHORIZED: "AI 服務的 API 金鑰已失效或未獲授權，請聯絡管理員更新 AI 金鑰。",
+  OPENCODE_GO_RESPONSE_INVALID: "AI 回覆格式不正確，請重新產生建議。",
   COPILOT_TIMEOUT: "AI 回應逾時。請重試一次；如持續逾時請減少選擇的欄位。",
   VALIDATION_ERROR: "提交的資料不正確，請重新載入頁面後再試。",
 };
@@ -131,7 +139,7 @@ function copilotWarningText(warning: string) {
 const fallbackErrorMessage = "AI 內容助手未能完成，請稍後再試；如持續失敗請通知技術同事。";
 
 /** Tooltips never open on touch, so this also sits permanently in the intro. */
-const blastRadiusNote = "只會處理可編輯的內容欄位，不會修改售價、狀態或已發佈資料。";
+const blastRadiusNote = "只會處理可編輯的內容欄位，不會修改售價、狀態或已發布資料。";
 
 const fieldLabels: Record<string, string> = {
   name_zh: "中文名稱",
@@ -154,19 +162,35 @@ export function AdminContentCopilot({
   resourceId,
   values,
   fingerprintValues,
+  disabled = false,
+  renderFieldValue,
   onApply,
 }: {
   resourceType: ContentCopilotResourceType;
   resourceId: string | null;
   values: Record<string, ContentCopilotValue>;
   fingerprintValues?: Record<string, unknown>;
-  onApply: (patch: Record<string, ContentCopilotValue>) => void;
+  disabled?: boolean;
+  renderFieldValue?: (field: string, value: ContentCopilotValue) => React.ReactNode;
+  onApply: (
+    patch: Record<string, ContentCopilotValue>,
+  ) => Record<string, ContentCopilotValue> | void;
 }) {
   const valueFieldKey = Object.keys(values).sort().join("|");
   const availableFields = useMemo(() => {
     const valueFields = new Set(valueFieldKey ? valueFieldKey.split("|") : []);
     return allowedContentCopilotFields(resourceType).filter((field) => valueFields.has(field));
   }, [resourceType, valueFieldKey]);
+  const latest = useRef({ values, fingerprintValues, disabled, onApply });
+  latest.current = { values, fingerprintValues, disabled, onApply };
+  const lifetime = useRef(0);
+  useEffect(() => {
+    const tracker = lifetime;
+    const epoch = ++tracker.current;
+    return () => {
+      if (tracker.current === epoch) tracker.current++;
+    };
+  }, [resourceId]);
   const [state, setState] = useState<PanelState>(resourceId ? "ready" : "disabled-unsaved");
   const [action, setAction] = useState<ContentCopilotAction>("improve");
   const [selectedFields, setSelectedFields] = useState<string[]>(() => availableFields.slice(0, 6));
@@ -247,7 +271,8 @@ export function AdminContentCopilot({
   }
 
   async function generate() {
-    if (!resourceId || selectedFields.length === 0) return;
+    if (!resourceId || disabled || selectedFields.length === 0) return;
+    const epoch = lifetime.current;
     setState("generating");
     setError(null);
     setProposal(null);
@@ -269,6 +294,7 @@ export function AdminContentCopilot({
           researchMode,
         },
       });
+      if (epoch !== lifetime.current) return;
       if (!result.ok || !isReviewProposal(result.proposal)) {
         setError(result.error || "COPILOT_GENERATION_FAILED");
         setState("failed");
@@ -281,13 +307,20 @@ export function AdminContentCopilot({
       setAcceptedFields([]);
       setState("review");
     } catch {
+      if (epoch !== lifetime.current) return;
       setError("COPILOT_GENERATION_FAILED");
       setState("failed");
     }
   }
 
   async function apply() {
-    if (!proposal || !proposalClientFingerprint || applying) return;
+    if (!proposal || !proposalClientFingerprint || applying || disabled) return;
+    const epoch = lifetime.current;
+    const snapshot = JSON.stringify(fingerprintValues ?? values);
+    const unchanged = () =>
+      epoch === lifetime.current &&
+      !latest.current.disabled &&
+      snapshot === JSON.stringify(latest.current.fingerprintValues ?? latest.current.values);
     setError(null);
     setApplying(true);
     try {
@@ -302,10 +335,25 @@ export function AdminContentCopilot({
         return;
       }
 
+      if (!unchanged()) {
+        if (epoch === lifetime.current) {
+          setError("COPILOT_STALE_PROPOSAL");
+          setState("stale");
+        }
+        return;
+      }
       const { decideAdminContentProposal } = await import("@/lib/ai/content-copilot-admin");
       const decision = await decideAdminContentProposal({
         data: { proposalId: proposal.id, decision: "apply", acceptedFields },
       });
+      // The decision call may outlive typing, saving, reloading or closing the editor.
+      if (!unchanged()) {
+        if (epoch === lifetime.current) {
+          setError("COPILOT_STALE_PROPOSAL");
+          setState("stale");
+        }
+        return;
+      }
       if (!decision.ok) {
         setError(decision.error || "COPILOT_DECISION_FAILED");
         // Only a stale proposal is unrecoverable. Anything else keeps the review
@@ -318,17 +366,20 @@ export function AdminContentCopilot({
       // the patched value meant 復原為套用前內容 rewound edits the user made after
       // the apply -- a hand-fixed 標題 and a rewritten 特色 both silently reverted
       // even though neither came from the AI.
+      const applied = latest.current.onApply(
+        Object.fromEntries(acceptedFields.map((field) => [field, patchResult.value[field]])),
+      );
       setUndoValues(
         Object.fromEntries(acceptedFields.map((field) => [field, values[field] ?? null])),
       );
-      appliedValuesRef.current = { ...values, ...patchResult.value };
-      onApply(patchResult.value);
+      appliedValuesRef.current = applied ?? patchResult.value;
       setState("applied");
     } catch {
+      if (epoch !== lifetime.current) return;
       setError("COPILOT_DECISION_FAILED");
       setState("review");
     } finally {
-      setApplying(false);
+      if (epoch === lifetime.current) setApplying(false);
     }
   }
 
@@ -356,7 +407,7 @@ export function AdminContentCopilot({
   }, [fingerprintValues, proposal, proposalClientFingerprint, state, values]);
 
   function undoApply() {
-    if (!undoValues) return;
+    if (!undoValues || disabled) return;
     onApply(undoValues);
     setUndoValues(null);
     setState("ready");
@@ -386,7 +437,7 @@ export function AdminContentCopilot({
             <h3 className="text-sm font-semibold">AI 內容助手</h3>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            建議只會套用到目前表單，仍需由你儲存或發佈。
+            建議只會套用到目前表單，仍需由你儲存或發布。
           </p>
           <p className="mt-1 text-xs text-muted-foreground">{blastRadiusNote}</p>
         </div>
@@ -418,7 +469,9 @@ export function AdminContentCopilot({
         <div className="space-y-2" aria-live="polite">
           {/* The live region needs text: skeletons alone announced nothing for
               the 10s+ the LLM call takes. */}
-          <p className="text-sm text-muted-foreground">AI 正在產生建議，通常需要十多秒…</p>
+          <p className="text-sm text-muted-foreground">
+            AI 正在產生建議；內容生成最多等候 30 秒，網頁研究可能需要額外時間…
+          </p>
           <Skeleton className="h-16 w-full" aria-hidden="true" />
           <Skeleton className="h-16 w-full" aria-hidden="true" />
         </div>
@@ -485,7 +538,7 @@ export function AdminContentCopilot({
                   <Checkbox
                     checked={selectedFields.includes(field)}
                     onCheckedChange={() => toggleField(field)}
-                    aria-label={fieldLabels[field] ?? field}
+                    aria-label={`選擇${fieldLabels[field] ?? field}欄位`}
                   />
                   {fieldLabels[field] ?? field}
                 </span>
@@ -558,6 +611,7 @@ export function AdminContentCopilot({
       ) : null}
       {displayState === "review" && proposal ? (
         <Review
+          renderFieldValue={renderFieldValue}
           proposal={proposal}
           acceptedFields={acceptedFields}
           applying={applying}
@@ -583,6 +637,7 @@ function Control({ label, children }: { label: string; children: React.ReactNode
 }
 
 function Review({
+  renderFieldValue,
   proposal,
   acceptedFields,
   applying,
@@ -593,6 +648,7 @@ function Review({
   onRegenerate,
   onApply,
 }: {
+  renderFieldValue?: (field: string, value: ContentCopilotValue) => React.ReactNode;
   proposal: ReviewProposal;
   acceptedFields: string[];
   applying: boolean;
@@ -620,13 +676,28 @@ function Review({
             variant="outline"
             size="sm"
             onClick={onAcceptAll}
-            disabled={allAccepted}
+            disabled={applying || allAccepted}
           >
             全選
           </Button>
           <Badge variant="outline">請先覆核</Badge>
         </div>
       </div>
+      <p className="text-xs text-muted-foreground">
+        模型建議 · 來源時間：{proposal.createdAt ?? "未提供"} · 版本：
+        {proposal.promptVersion ?? "未提供"} · 費用：
+        {
+          aiResultPresentation({
+            costAmount: proposal.usageMetadata?.costAmount,
+            costCurrency: proposal.usageMetadata?.costCurrency,
+          }).cost
+        }
+      </p>
+      <p className="text-xs text-muted-foreground">
+        可套用欄位：
+        {acceptableFields.map((field) => fieldLabels[field] ?? field).join("、") || "無"}
+        。只修改目前草稿，仍需手動儲存；放棄不會發布或傳送。
+      </p>
 
       {/* proposal.warnings was fetched and never rendered. A staff member who
           chose 內部資料及網頁研究 specifically for externally-sourced facts would
@@ -635,7 +706,7 @@ function Review({
       {proposal.warnings?.length ? (
         <div
           role="status"
-          className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
+          className="rounded-md border border-warning-strong/40 bg-warning-strong/10 p-3 text-sm"
         >
           <p className="font-medium">產生時有以下警告：</p>
           <ul className="mt-1 list-inside list-disc">
@@ -649,7 +720,7 @@ function Review({
       {stale ? (
         <div
           role="status"
-          className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
+          className="rounded-md border border-warning-strong/40 bg-warning-strong/10 p-3 text-sm"
         >
           <p className="font-medium">表單已改動，此建議已過時。</p>
           <p className="mt-1">套用會被拒絕。請按「重新產生」以目前的表單內容取得新建議。</p>
@@ -676,7 +747,7 @@ function Review({
                 <div className="flex items-start gap-2">
                   <Checkbox
                     checked={selection.checked}
-                    disabled={selection.disabled}
+                    disabled={applying || selection.disabled}
                     onCheckedChange={() => onTogglePatch(patch)}
                     aria-label={`套用 ${fieldLabels[patch.field] ?? patch.field}`}
                   />
@@ -684,7 +755,7 @@ function Review({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <strong className="text-sm">{fieldLabels[patch.field] ?? patch.field}</strong>
                       <Badge variant={patch.confidence === "high" ? "default" : "secondary"}>
-                        信心：{confidenceLabels[patch.confidence] ?? patch.confidence}
+                        模型自評（未校準）：{confidenceLabels[patch.confidence] ?? patch.confidence}
                       </Badge>
                     </div>
                     {/* Both sides, always: staff could not previously see what
@@ -692,15 +763,19 @@ function Review({
                     <div className="mt-2 grid gap-2 sm:grid-cols-2">
                       <div className="rounded-md bg-muted/40 p-2">
                         <p className="text-xs font-medium text-muted-foreground">目前內容</p>
-                        <p className="mt-1 whitespace-pre-wrap text-sm">
-                          {formatValue(patch.before)}
-                        </p>
+                        <div className="mt-1 whitespace-pre-wrap text-sm">
+                          {renderFieldValue
+                            ? renderFieldValue(patch.field, patch.before)
+                            : formatValue(patch.before)}
+                        </div>
                       </div>
                       <div className="rounded-md border border-primary/30 bg-primary/5 p-2">
                         <p className="text-xs font-medium text-muted-foreground">建議內容</p>
-                        <p className="mt-1 whitespace-pre-wrap text-sm">
-                          {formatValue(patch.after)}
-                        </p>
+                        <div className="mt-1 whitespace-pre-wrap text-sm">
+                          {renderFieldValue
+                            ? renderFieldValue(patch.field, patch.after)
+                            : formatValue(patch.after)}
+                        </div>
                       </div>
                     </div>
                     <p className="mt-2 text-xs text-muted-foreground">{patch.reason}</p>

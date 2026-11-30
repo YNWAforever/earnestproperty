@@ -1,3 +1,5 @@
+import { ADMIN_ERROR_CODES, adminErrorMessage } from "@/components/admin/admin-error-text";
+import { useStaffWorkspaceIdentity, useStaffWorkspaceCurrent } from "@/hooks/use-staff-workspace";
 import {
   type FormEvent,
   type ReactNode,
@@ -8,16 +10,29 @@ import {
   useState,
 } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { Eye, Plus, RefreshCw, Save, Send, Users, XCircle } from "lucide-react";
+import {
+  CircleCheck,
+  Eye,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Send,
+  Users,
+  XCircle,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { AdminConfirmDialog } from "@/components/admin/AdminConfirmDialog";
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { AdminToolbar } from "@/components/admin/AdminToolbar";
+import { serverErrorStatus } from "@/components/admin/team/admin-team-route-utils";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -44,14 +59,19 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useDirtyCloseGuard } from "@/hooks/use-unsaved-changes-guard";
+import { useDirtyCloseGuard, useRouteLeaveGuard } from "@/hooks/use-unsaved-changes-guard";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
 import { describeTemplateParameters } from "@/lib/woztell/template-preview";
+import { campaignSavePayload, isCampaignDraftDirty } from "@/lib/admin/blast-review";
 import {
   cancelAdminCampaign,
   fetchAdminBlastOptions,
   fetchAdminCampaigns,
+  fetchCampaignRetryPreview,
+  fetchCampaignSendPreview,
+  finishCampaignWithoutSending,
   previewAdminAudience,
+  requeueFailedCampaignRecipients,
   sendAdminCampaignQueue,
   deleteAdminAudience,
   saveAdminAudience,
@@ -61,9 +81,14 @@ import type {
   AdminAudienceInput,
   AdminAudiencePreview,
   AdminBlastOptions,
+  AdminCampaignFinishResult,
   AdminCampaignInput,
+  AdminCampaignRequeueResult,
+  AdminCampaignRetryPreview,
   AdminCampaignRow,
+  AdminCampaignSendPreview,
 } from "@/lib/neon/admin-data.types";
+import { CAMPAIGN_STATUS_LABELS } from "@/lib/admin/glossary";
 
 type PreviewInput = { audience_id?: string; filters?: AdminAudienceInput["filters"] };
 type PreviewContext = { data: PreviewInput; label: string; debounce: boolean };
@@ -83,6 +108,11 @@ type PendingSend = {
   audienceLabel: string;
   eligible: number;
   template: AdminBlastOptions["templates"][number] | null;
+  checkedAt: number;
+  /** FX-10b: some recipient may already have been reached, so this send only
+   * reaches the rows still waiting, never new audience matches. */
+  deliveryStarted: boolean;
+  sent: number;
 };
 
 // `draft` is deliberately excluded, mirroring canPrepareAdminCampaignQueue --
@@ -91,21 +121,34 @@ type PendingSend = {
 // draft the server would reject it with a raw INVALID_CAMPAIGN_STATUS.
 const queueableStatuses = new Set(["review", "scheduled"]);
 const cancellableStatuses = new Set(["draft", "review", "scheduled", "queued", "sending"]);
+// Mirrors requeueFailedCampaignRecipients' status rule; the server re-checks it.
+const retryableStatuses = new Set(["failed", "completed", "review"]);
 
 // An audience preview older than this is treated as unusable for sending. The
 // server re-materialises recipients at queue time, so a stale count on screen
 // has no relation to who actually receives the blast.
 const PREVIEW_FRESHNESS_MS = 60_000;
 
-const campaignStatusLabels: Record<string, string> = {
-  draft: "草稿",
-  review: "待審核",
-  scheduled: "已排期",
-  queued: "已排隊",
-  sending: "發送中",
-  completed: "已完成",
-  failed: "失敗",
-  cancelled: "已取消",
+const RETRY_PREVIEW_ERROR = "未能讀取重新發送資料，請稍後再試。";
+const SEND_PREVIEW_ERROR = "未能讀取尚待發送人數，請稍後再試。";
+/** A lost or unreadable re-queue response: the outcome is unknown, never success. */
+const RETRY_OUTCOME_UNKNOWN =
+  "重新排入結果未明：未能確認伺服器是否已處理。請先按「重新讀取最新數字」核對，才決定是否再試；重新排入本身不會發送訊息。";
+const LIST_MAY_BE_STALE = "Campaign 列表未能更新，畫面上的數字可能已過時，請按「重新整理」。";
+const READBACK_BLOCKS_RETRY = "請先核對上一個加入佇列或取消操作的結果，才可重新排入。";
+/** A lost or unreadable finish response. Finishing sends nothing and a repeat is harmless. */
+const FINISH_OUTCOME_UNKNOWN =
+  "結束結果未明：未能確認伺服器是否已處理。已重新讀取列表，請核對 Campaign 狀態；結束操作不會發出任何訊息。";
+
+/** Retry exclusion reasons from fetchCampaignRetryPreview. Counts only: the
+ * preview carries no phone or member id, and none is ever shown. */
+const retryExclusionLabels: Record<
+  AdminCampaignRetryPreview["exclusions"][number]["reason"],
+  string
+> = {
+  OPTED_OUT: "已拒收或身份未核實（不會重發）",
+  DUPLICATE_PHONE: "同一電話已有記錄（不會重發）",
+  CONTACT_CHANGED_SINCE_ATTEMPT: "聯絡資料在上次發送後曾更改（不會重發）",
 };
 
 const intentOptions = [
@@ -118,13 +161,39 @@ const intentOptions = [
 
 export const Route = createFileRoute("/admin/blasts")({
   head: () => ({
-    meta: [{ title: "WhatsApp 群發｜Earnest Admin" }, { name: "robots", content: "noindex" }],
+    meta: [{ title: "推廣活動｜Earnest Admin" }, { name: "robots", content: "noindex" }],
   }),
   component: AdminBlasts,
 });
 
 function AdminBlasts() {
+  const identity = useStaffWorkspaceIdentity(["admin", "manager"]);
+  if (!identity)
+    return (
+      <AdminShell
+        contentWidth="standard"
+        title="推廣活動"
+        description="核對收件範圍及推廣操作結果。"
+      >
+        <AdminError message="尚未取得已核實的推廣管理權限。" />
+      </AdminShell>
+    );
+  return <AdminBlastsWorkspace key={identity} identity={identity} />;
+}
+
+function AdminBlastsWorkspace({ identity }: { identity: string }) {
+  const isWorkspaceCurrent = useStaffWorkspaceCurrent(identity);
   const { user } = useNeonAuth();
+  const activeRef = useRef(true);
+  const queueJournalKey = user ? `earnest-campaign-queue:${encodeURIComponent(user.id)}` : null;
+  const cancelJournalKey = user ? `earnest-campaign-cancel:${encodeURIComponent(user.id)}` : null;
+  const [cancelJournalReady, setCancelJournalReady] = useState(false);
+  const [cancelJournalError, setCancelJournalError] = useState<string | null>(null);
+  const cancellingRef = useRef(false);
+  const cancelReadbackRef = useRef<string | null>(null);
+  const [cancelNeedsReadback, setCancelNeedsReadback] = useState<string | null>(null);
+  const [queueJournalReady, setQueueJournalReady] = useState(false);
+  const [queueJournalError, setQueueJournalError] = useState<string | null>(null);
   const [rows, setRows] = useState<AdminCampaignRow[] | null>(null);
   const [options, setOptions] = useState<AdminBlastOptions | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -137,12 +206,31 @@ function AdminBlasts() {
   const [selectedPreviewAudienceId, setSelectedPreviewAudienceId] = useState("");
   const [preview, setPreview] = useState<AdminAudiencePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewRetry, setPreviewRetry] = useState(0);
+  const [previewCheckedAt, setPreviewCheckedAt] = useState(0);
+  const [providerReviewed, setProviderReviewed] = useState(false);
+  const sendingRef = useRef(false);
+  const queueReadbackRef = useRef<string | null>(null);
+  const [queueNeedsReadback, setQueueNeedsReadback] = useState<string | null>(null);
   // Stamped with the fetch time: Queue must never be enabled by a count the
   // operator saw minutes ago, because the server materialises a fresh audience
   // at send time.
   const [rowPreviews, setRowPreviews] = useState<Record<string, StampedPreview>>({});
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
   const [pendingCancel, setPendingCancel] = useState<AdminCampaignRow | null>(null);
+  const [pendingRetry, setPendingRetry] = useState<AdminCampaignRow | null>(null);
+  const [retryPreview, setRetryPreview] = useState<AdminCampaignRetryPreview | null>(null);
+  const [retryPreviewError, setRetryPreviewError] = useState<string | null>(null);
+  const [retryOutcomeUnknown, setRetryOutcomeUnknown] = useState(false);
+  const retryingRef = useRef(false);
+  const retryPreviewRequestRef = useRef(0);
+  // FX-10b I2: finishing a 待審核 campaign that has nothing left to send.
+  const [pendingFinish, setPendingFinish] = useState<AdminCampaignRow | null>(null);
+  const [finishPreview, setFinishPreview] = useState<AdminCampaignSendPreview | null>(null);
+  const [finishPreviewError, setFinishPreviewError] = useState<string | null>(null);
+  const finishingRef = useRef(false);
+  const finishPreviewRequestRef = useRef(0);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [savedAudienceDraft, setSavedAudienceDraft] = useState<AdminAudienceInput | null>(null);
   const [pendingAudienceDelete, setPendingAudienceDelete] = useState<
@@ -155,15 +243,67 @@ function AdminBlasts() {
   const previewRequestRef = useRef(0);
   const hasRowPreviews = Object.keys(rowPreviews).length > 0;
 
+  useEffect(() => {
+    activeRef.current = true;
+    if (queueJournalKey) {
+      try {
+        const raw = sessionStorage.getItem(queueJournalKey);
+        if (raw) {
+          const journal = JSON.parse(raw);
+          if (
+            journal?.version !== 1 ||
+            typeof journal.campaignId !== "string" ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              journal.campaignId,
+            )
+          )
+            throw Error("Invalid campaign queue journal");
+          queueReadbackRef.current = journal.campaignId;
+          setQueueNeedsReadback(journal.campaignId);
+        }
+        setQueueJournalReady(true);
+      } catch {
+        setQueueJournalError("未能讀取本機操作記錄，請聯絡支援核對；未有提交新的加入佇列要求。");
+      }
+    }
+    if (cancelJournalKey) {
+      try {
+        const raw = sessionStorage.getItem(cancelJournalKey);
+        if (raw) {
+          const journal = JSON.parse(raw);
+          if (
+            journal?.version !== 1 ||
+            typeof journal.campaignId !== "string" ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              journal.campaignId,
+            )
+          )
+            throw Error("Invalid campaign cancellation journal");
+          cancelReadbackRef.current = journal.campaignId;
+          setCancelNeedsReadback(journal.campaignId);
+        }
+        setCancelJournalReady(true);
+      } catch {
+        setCancelJournalError(
+          "未能讀取本機取消操作記錄，請聯絡支援核對；未有提交新的取消或加入佇列要求。",
+        );
+      }
+    }
+    return () => {
+      activeRef.current = false;
+    };
+  }, [queueJournalKey, cancelJournalKey]);
+
   const refreshAdminData = useCallback(
     async (settings: { clearRowPreviews?: boolean } = {}) => {
-      if (!user) return;
+      if (!user || !isWorkspaceCurrent()) return;
       setLoading(true);
       try {
         const [campaignRows, blastOptions] = await Promise.all([
           fetchAdminCampaigns(),
           fetchAdminBlastOptions(),
         ]);
+        if (!isWorkspaceCurrent()) return null;
         setRows(campaignRows as AdminCampaignRow[]);
         setOptions(blastOptions as AdminBlastOptions);
         setSelectedPreviewAudienceId((current) => {
@@ -174,13 +314,15 @@ function AdminBlasts() {
         });
         if (settings.clearRowPreviews) setRowPreviews({});
         setError(null);
+        return campaignRows as AdminCampaignRow[];
       } catch (err) {
         setError(errorText(err));
+        return null;
       } finally {
         setLoading(false);
       }
     },
-    [user],
+    [user, isWorkspaceCurrent],
   );
 
   const activePreview = useMemo<PreviewContext | null>(() => {
@@ -225,6 +367,8 @@ function AdminBlasts() {
     if (!user || !activePreview) {
       previewRequestRef.current += 1;
       setPreview(null);
+      setPreviewError(null);
+      setPreviewCheckedAt(0);
       setPreviewLoading(false);
       return;
     }
@@ -232,44 +376,49 @@ function AdminBlasts() {
     const requestId = previewRequestRef.current + 1;
     previewRequestRef.current = requestId;
     setPreview(null);
+    setPreviewError(null);
+    setPreviewCheckedAt(0);
     setPreviewLoading(true);
 
     const timeout = window.setTimeout(
       () => {
-        previewAdminAudience({ data: activePreview.data })
+        previewAdminAudience({ data: activePreview.data }, isWorkspaceCurrent)
           .then((data) => {
-            if (requestId === previewRequestRef.current) {
+            if (isWorkspaceCurrent() && requestId === previewRequestRef.current) {
               setPreview(data as AdminAudiencePreview);
+              setPreviewCheckedAt(Date.now());
             }
           })
           .catch((err) => {
-            if (requestId === previewRequestRef.current) {
-              toast.error(errorText(err));
+            if (isWorkspaceCurrent() && requestId === previewRequestRef.current) {
+              setPreviewError(errorText(err));
               setPreview(null);
             }
           })
           .finally(() => {
-            if (requestId === previewRequestRef.current) setPreviewLoading(false);
+            if (isWorkspaceCurrent() && requestId === previewRequestRef.current)
+              setPreviewLoading(false);
           });
       },
       activePreview.debounce ? 300 : 0,
     );
 
     return () => window.clearTimeout(timeout);
-  }, [activePreview, user]);
+  }, [activePreview, user, previewRetry, isWorkspaceCurrent]);
 
   function openCampaignDialog() {
     const template =
       options?.templates.find((item) => item.status.startsWith("active")) ?? options?.templates[0];
     const audienceId = selectedPreviewAudienceId || options?.audiences[0]?.id || null;
-    setSavedCampaignDraft(null);
-    setCampaignDraft({
+    const initialDraft: AdminCampaignInput = {
       name: "",
       template_id: template?.id ?? null,
       audience_id: audienceId,
       status: "draft",
       scheduled_at: null,
-    });
+    };
+    setSavedCampaignDraft(initialDraft);
+    setCampaignDraft(initialDraft);
   }
 
   function closeCampaignDialog() {
@@ -278,6 +427,7 @@ function AdminBlasts() {
   }
 
   async function handleSaveAudience(event: FormEvent<HTMLFormElement>) {
+    if (!isWorkspaceCurrent()) return;
     event.preventDefault();
     if (!audienceDraft) return;
     if (!audienceDraft.name.trim()) {
@@ -293,22 +443,31 @@ function AdminBlasts() {
         description: nullIfBlank(audienceDraft.description ?? ""),
         filters: normalizeAudienceFilters(audienceDraft.filters),
       };
-      const result = (await saveAdminAudience({ data: payload })) as MutationResult;
+      const result = (await saveAdminAudience(
+        { data: payload },
+        isWorkspaceCurrent,
+      )) as MutationResult;
+      if (!isWorkspaceCurrent()) return;
       assertNoServerError(result);
       setSavedAudienceDraft(payload);
       if (result.id) setSelectedPreviewAudienceId(result.id);
       await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
       setAudienceDraft(null);
       setSavedAudienceDraft(null);
       toast.success("收件群組已儲存");
     } catch (err) {
+      if (!isWorkspaceCurrent()) return;
       toast.error(errorText(err));
     } finally {
-      setSaving(false);
+      if (isWorkspaceCurrent()) {
+        setSaving(false);
+      }
     }
   }
 
   async function handleSaveCampaign(event: FormEvent<HTMLFormElement>) {
+    if (!isWorkspaceCurrent()) return;
     event.preventDefault();
     if (!campaignDraft) return;
     if (!campaignDraft.name.trim() || !campaignDraft.template_id || !campaignDraft.audience_id) {
@@ -318,27 +477,32 @@ function AdminBlasts() {
 
     setSaving(true);
     try {
-      const payload = {
-        ...campaignDraft,
-        name: campaignDraft.name.trim(),
-        scheduled_at: nullIfBlank(campaignDraft.scheduled_at ?? ""),
-      };
+      // scheduled_at goes back exactly as loaded (FX-17a D-13).
+      const payload = campaignSavePayload(campaignDraft);
       // Whether this was a create or an update is decided BEFORE the request:
       // `id` afterwards is the saved row's id, which is always truthy, so the
       // 已新增 branch was unreachable and creating a campaign said 已儲存.
       const isUpdate = Boolean(campaignDraft.id);
-      const result = (await saveAdminCampaign({ data: payload })) as MutationResult;
+      const result = (await saveAdminCampaign(
+        { data: payload },
+        isWorkspaceCurrent,
+      )) as MutationResult;
+      if (!isWorkspaceCurrent()) return;
       assertNoServerError(result);
       const id = result.id || campaignDraft.id;
       const savedDraft = { ...payload, id };
       setCampaignDraft(savedDraft);
       setSavedCampaignDraft(savedDraft);
       await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
       toast.success(isUpdate ? "Campaign 已儲存" : "Campaign 已新增");
     } catch (err) {
-      toast.error(errorText(err));
+      if (!isWorkspaceCurrent()) return;
+      toast.error(staffErrorText(err, campaignErrorText(errorCode(err))));
     } finally {
-      setSaving(false);
+      if (isWorkspaceCurrent()) {
+        setSaving(false);
+      }
     }
   }
 
@@ -356,17 +520,22 @@ function AdminBlasts() {
   }
 
   async function handleDeleteAudience() {
+    if (!isWorkspaceCurrent()) return;
     if (!pendingAudienceDelete) return;
     const target = pendingAudienceDelete;
     setMutatingAction(`audience-delete:${target.id}`);
     setConfirmError(null);
     try {
-      const result = (await deleteAdminAudience({ data: { id: target.id } })) as {
+      const result = (await deleteAdminAudience(
+        { data: { id: target.id } },
+        isWorkspaceCurrent,
+      )) as {
         ok?: boolean;
         error?: string;
         campaigns?: string[];
         detachedCampaigns?: number;
       };
+      if (!isWorkspaceCurrent()) return;
       if (!result.ok) {
         // AUDIENCE_IN_USE names the campaigns rather than failing vaguely: the
         // FK is ON DELETE SET NULL, so the operator needs to know exactly what
@@ -385,6 +554,7 @@ function AdminBlasts() {
         return;
       }
       await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
       setPendingAudienceDelete(null);
       toast.success(
         result.detachedCampaigns
@@ -392,13 +562,17 @@ function AdminBlasts() {
           : "收件群組已刪除",
       );
     } catch (err) {
+      if (!isWorkspaceCurrent()) return;
       setConfirmError(errorText(err));
     } finally {
-      setMutatingAction(null);
+      if (isWorkspaceCurrent()) {
+        setMutatingAction(null);
+      }
     }
   }
 
   async function handlePreviewCampaignAudience(campaign: AdminCampaignRow) {
+    if (!isWorkspaceCurrent()) return;
     if (!campaign.audience_id) {
       toast.error("此 campaign 未設定收件群組");
       return;
@@ -407,9 +581,13 @@ function AdminBlasts() {
     const action = `preview:${campaign.id}`;
     setMutatingAction(action);
     try {
-      const data = (await previewAdminAudience({
-        data: { audience_id: campaign.audience_id },
-      })) as AdminAudiencePreview;
+      const data = (await previewAdminAudience(
+        {
+          data: { audience_id: campaign.audience_id },
+        },
+        isWorkspaceCurrent,
+      )) as AdminAudiencePreview;
+      if (!isWorkspaceCurrent()) return;
       setRowPreviews((current) => ({
         ...current,
         [campaign.id]: { preview: data, checkedAt: Date.now() },
@@ -418,21 +596,87 @@ function AdminBlasts() {
       setPreview(data);
       toast.success("收件人預覽已更新");
     } catch (err) {
+      if (!isWorkspaceCurrent()) return;
+      setRowPreviews((current) => {
+        const next = { ...current };
+        delete next[campaign.id];
+        return next;
+      });
       toast.error(errorText(err));
     } finally {
-      setMutatingAction(null);
+      if (isWorkspaceCurrent()) {
+        setMutatingAction(null);
+      }
     }
   }
 
   /** Opens the send confirmation. Nothing is dispatched here -- this is the
    * interstitial that used to be missing entirely, so a mis-click on Queue sent
    * thousands of irreversible WhatsApp messages. */
-  function requestSendCampaign(campaign: AdminCampaignRow, eligible: number) {
-    if (eligible <= 0) {
-      toast.error("沒有合資格收件人");
+  function requestSendCampaign(campaign: AdminCampaignRow, eligible: number, checkedAt: number) {
+    void openSendConfirmation(campaign, eligible, checkedAt);
+  }
+
+  async function openSendConfirmation(
+    campaign: AdminCampaignRow,
+    eligible: number,
+    checkedAt: number,
+  ) {
+    if (
+      !queueJournalReady ||
+      !cancelJournalReady ||
+      cancelReadbackRef.current ||
+      queueReadbackRef.current ||
+      !isQueueableStatus(campaign.status)
+    )
+      return;
+    if (eligible <= 0 || Date.now() - checkedAt > PREVIEW_FRESHNESS_MS) {
+      toast.error("收件人預覽已過期或沒有合資格收件人，請重新預覽");
       return;
     }
     const template = options?.templates.find((item) => item.id === campaign.template_id) ?? null;
+    if (!template || !template.status.startsWith("active")) {
+      toast.error("範本未核准或無法讀取，請先核實");
+      return;
+    }
+    // With delivery history the server adds nobody new, so the audience count
+    // would promise people who will never be messaged. The server states the
+    // exact number 發送… would dispatch now (waiting rows that still pass
+    // delivery's consent, identity and one-row-per-phone checks).
+    let reachable = eligible;
+    let deliveryStarted = false;
+    let stampedAt = checkedAt;
+    if (campaign.delivery_started === true) {
+      setMutatingAction(`send-preview:${campaign.id}`);
+      try {
+        const exact = (await fetchCampaignSendPreview(
+          { data: { id: campaign.id } },
+          isWorkspaceCurrent,
+        )) as AdminCampaignSendPreview;
+        if (!isWorkspaceCurrent()) return;
+        if (!exact || exact.campaignId !== campaign.id) throw Error("Send preview mismatch");
+        deliveryStarted = exact.deliveryStarted;
+        if (exact.sendable !== null) {
+          reachable = exact.sendable;
+          stampedAt = Date.now();
+        }
+        // Nothing left to send: offer the finish action, not a dead-end toast.
+        if (exact.finishable) {
+          openFinish(campaign, exact);
+          return;
+        }
+      } catch (err) {
+        if (isWorkspaceCurrent()) toast.error(staffErrorText(err, SEND_PREVIEW_ERROR));
+        return;
+      } finally {
+        if (isWorkspaceCurrent()) setMutatingAction(null);
+      }
+    }
+    if (reachable <= 0) {
+      toast.error("收件人預覽已過期或沒有合資格收件人，請重新預覽");
+      return;
+    }
+    setProviderReviewed(false);
     setConfirmError(null);
     setPendingSend({
       campaignId: campaign.id,
@@ -441,66 +685,451 @@ function AdminBlasts() {
         ? `${template.element_name}（${template.language_code}）`
         : (campaign.element_name ?? "未設定範本"),
       audienceLabel: campaign.audience_name ?? "未設定收件群組",
-      eligible,
+      eligible: reachable,
       template,
+      checkedAt: stampedAt,
+      deliveryStarted,
+      sent: campaign.sent ?? 0,
     });
   }
 
   async function handleConfirmSend() {
-    if (!pendingSend) return;
+    if (!pendingSend || !providerReviewed || sendingRef.current) return;
+    if (!cancelJournalReady || cancelReadbackRef.current) return;
+    if (queueReadbackRef.current) return;
+    if (!queueJournalReady || !queueJournalKey) return;
+    if (Date.now() - pendingSend.checkedAt > PREVIEW_FRESHNESS_MS) {
+      setConfirmError("收件人預覽已過期，請關閉視窗並重新預覽");
+      return;
+    }
+    // Persist the original campaign before submitting: reload or a lost response
+    // must restore a read-only outcome check, not another queue request.
+    try {
+      const raw = JSON.stringify({ version: 1, campaignId: pendingSend.campaignId });
+      sessionStorage.setItem(queueJournalKey, raw);
+      if (sessionStorage.getItem(queueJournalKey) !== raw) throw Error("Journal not retained");
+    } catch {
+      setConfirmError("本機未能保留操作記錄，請檢查瀏覽器儲存或聯絡支援；未有提交加入佇列要求。");
+      return;
+    }
+    sendingRef.current = true;
     const action = `queue:${pendingSend.campaignId}`;
     setMutatingAction(action);
     setConfirmError(null);
     try {
-      const result = (await sendAdminCampaignQueue({
-        data: { id: pendingSend.campaignId },
-      })) as MutationResult & {
+      const result = (await sendAdminCampaignQueue(
+        {
+          data: {
+            id: pendingSend.campaignId,
+            // With delivery history the server queues only this exact count.
+            expectedCount: pendingSend.deliveryStarted ? pendingSend.eligible : null,
+          },
+        },
+        isWorkspaceCurrent,
+      )) as MutationResult & {
         materialization?: Partial<AdminAudiencePreview>;
+        queuedRecipients?: number;
+        sendable?: number;
       };
+      if (!isWorkspaceCurrent()) return;
+      if (result?.ok === false && result.error === "SEND_COUNT_CHANGED") {
+        // Nothing was queued (a definite refusal, not an unknown outcome):
+        // show the server's number before any new confirmation.
+        sessionStorage.removeItem(queueJournalKey);
+        const sendable = typeof result.sendable === "number" ? result.sendable : 0;
+        await refreshAdminData({ clearRowPreviews: false });
+        if (!isWorkspaceCurrent()) return;
+        if (sendable <= 0) {
+          setPendingSend(null);
+          toast.error(campaignErrorText("SEND_COUNT_CHANGED"));
+          return;
+        }
+        setPendingSend((current) =>
+          current && current.campaignId === pendingSend.campaignId
+            ? { ...current, eligible: sendable, checkedAt: Date.now() }
+            : current,
+        );
+        setConfirmError(campaignErrorText("SEND_COUNT_CHANGED"));
+        return;
+      }
       assertNoServerError(result);
+      if (!isWorkspaceCurrent()) return;
 
       await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
+      sessionStorage.removeItem(queueJournalKey);
       setCampaignDraft(null);
       setPendingSend(null);
+      // The server's own count of what it queued; materialization.eligible is
+      // the audience summary, not the send. No number is shown without it.
       toast.success(
-        `已發送給 ${result.materialization?.eligible ?? pendingSend.eligible} 位合資格收件人`,
+        typeof result.queuedRecipients === "number"
+          ? `已加入發送佇列：${result.queuedRecipients} 位合資格收件人。送達結果須另行核對。`
+          : "已加入發送佇列。送達結果須另行核對。",
       );
     } catch (err) {
       // Kept inside the dialog rather than behind it: the operator needs the
       // reason next to the action they just authorised.
-      setConfirmError(errorText(err));
+      if (!isWorkspaceCurrent()) return;
+      queueReadbackRef.current = pendingSend.campaignId;
+      setQueueNeedsReadback(pendingSend.campaignId);
+      setRowPreviews({});
+      setPreviewCheckedAt(0);
+      setConfirmError(
+        `加入佇列結果未能確認，請先讀回 Campaign 狀態。${knownCampaignErrorText(err)}`,
+      );
     } finally {
+      sendingRef.current = false;
       setMutatingAction(null);
+    }
+  }
+
+  async function readCampaignQueueOutcome() {
+    const campaignId = queueReadbackRef.current;
+    if (!campaignId || sendingRef.current) return;
+    sendingRef.current = true;
+    setMutatingAction(`queue:${campaignId}`);
+    setConfirmError(null);
+    try {
+      const current = await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
+      if (!current?.some((row) => row.id === campaignId)) {
+        setConfirmError("未能讀回此 Campaign，或權限已變更。未有重送加入佇列要求。");
+        return;
+      }
+      if (queueJournalKey) sessionStorage.removeItem(queueJournalKey);
+      queueReadbackRef.current = null;
+      setQueueNeedsReadback(null);
+      setPendingSend(null);
+      setProviderReviewed(false);
+      setPreviewCheckedAt(0);
+      toast.success("已讀回目前 Campaign 狀態。沒有重送；如需繼續，請重新預覽並確認。");
+    } catch {
+      if (isWorkspaceCurrent())
+        setConfirmError("未能更新本機操作記錄，請聯絡支援；未有重送加入佇列要求。");
+    } finally {
+      sendingRef.current = false;
+      setMutatingAction(null);
+    }
+  }
+
+  function finishCancellationReadback(current: AdminCampaignRow[] | null | undefined) {
+    const campaignId = cancelReadbackRef.current;
+    if (
+      !isWorkspaceCurrent() ||
+      !campaignId ||
+      !cancelJournalKey ||
+      !current?.some((row) => row.id === campaignId && row.status === "cancelled")
+    )
+      return false;
+    sessionStorage.removeItem(cancelJournalKey);
+    cancelReadbackRef.current = null;
+    setCancelNeedsReadback(null);
+    setCampaignDraft((current) => (current?.id === campaignId ? null : current));
+    setSavedCampaignDraft((current) => (current?.id === campaignId ? null : current));
+    setPendingCancel(null);
+    setConfirmError(null);
+    toast.success("Campaign 已取消；已發出的訊息無法收回。");
+    return true;
+  }
+
+  async function readCampaignCancellationOutcome() {
+    if (!cancelReadbackRef.current || cancellingRef.current) return;
+    cancellingRef.current = true;
+    setMutatingAction(`cancel-read:${cancelReadbackRef.current}`);
+    setConfirmError(null);
+    try {
+      const current = await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
+      if (!finishCancellationReadback(current))
+        setConfirmError(
+          "未能確認取消：原 Campaign 未讀回已取消狀態，或權限已變更。未有重試取消或加入佇列。",
+        );
+    } catch {
+      if (isWorkspaceCurrent())
+        setConfirmError("未能更新本機取消操作記錄，請聯絡支援；未有重試取消。");
+    } finally {
+      cancellingRef.current = false;
+      if (isWorkspaceCurrent()) setMutatingAction(null);
     }
   }
 
   async function handleConfirmCancel() {
-    if (!pendingCancel) return;
+    if (
+      !pendingCancel ||
+      cancellingRef.current ||
+      cancelReadbackRef.current ||
+      !cancelJournalReady ||
+      !cancelJournalKey
+    )
+      return;
     const campaignId = pendingCancel.id;
+    try {
+      const raw = JSON.stringify({ version: 1, campaignId });
+      sessionStorage.setItem(cancelJournalKey, raw);
+      if (sessionStorage.getItem(cancelJournalKey) !== raw) throw Error("Journal not retained");
+    } catch {
+      setConfirmError("本機未能保留取消操作記錄，請檢查瀏覽器儲存或聯絡支援；未有提交取消要求。");
+      return;
+    }
+    cancellingRef.current = true;
+    cancelReadbackRef.current = campaignId;
+    setCancelNeedsReadback(campaignId);
     const action = `cancel:${campaignId}`;
     setMutatingAction(action);
     setConfirmError(null);
     try {
-      const result = (await cancelAdminCampaign({ data: { id: campaignId } })) as MutationResult;
+      const result = (await cancelAdminCampaign(
+        { data: { id: campaignId } },
+        isWorkspaceCurrent,
+      )) as MutationResult;
+      if (!isWorkspaceCurrent()) return;
+      if (result.ok === false) {
+        sessionStorage.removeItem(cancelJournalKey);
+        cancelReadbackRef.current = null;
+        setCancelNeedsReadback(null);
+        assertNoServerError(result);
+        return;
+      }
       assertNoServerError(result);
-      await refreshAdminData({ clearRowPreviews: true });
-      if (campaignDraft?.id === campaignId) closeCampaignDialog();
-      setPendingCancel(null);
-      toast.success("Campaign 已取消");
+      const current = await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
+      if (!finishCancellationReadback(current))
+        setConfirmError("取消已確認，但未能讀回畫面。請先查回原 Campaign，不要重試取消。");
     } catch (err) {
-      setConfirmError(errorText(err));
+      if (!isWorkspaceCurrent()) return;
+      setConfirmError(
+        cancelReadbackRef.current
+          ? `取消結果未能確認，請先查回原 Campaign 狀態。${knownCampaignErrorText(err)}`
+          : campaignErrorText(errorCode(err)),
+      );
     } finally {
+      cancellingRef.current = false;
+      if (isWorkspaceCurrent()) setMutatingAction(null);
+    }
+  }
+
+  /** Reads the retry preview for one campaign. Re-read on every open: the
+   * counts move as deliveries finish, and the confirmation must state exactly
+   * what the re-queue would move now, never a remembered number. */
+  async function loadRetryPreview(campaign: AdminCampaignRow) {
+    const requestId = retryPreviewRequestRef.current + 1;
+    retryPreviewRequestRef.current = requestId;
+    setRetryPreview(null);
+    setRetryPreviewError(null);
+    try {
+      const data = (await fetchCampaignRetryPreview(
+        { data: { id: campaign.id } },
+        isWorkspaceCurrent,
+      )) as AdminCampaignRetryPreview;
+      if (!isWorkspaceCurrent() || requestId !== retryPreviewRequestRef.current) return false;
+      if (!data || data.campaignId !== campaign.id) throw Error("Retry preview mismatch");
+      setRetryPreview(data);
+      return true;
+    } catch (err) {
+      if (!isWorkspaceCurrent() || requestId !== retryPreviewRequestRef.current) return false;
+      setRetryPreviewError(staffErrorText(err, RETRY_PREVIEW_ERROR));
+      return false;
+    }
+  }
+
+  function openRetry(campaign: AdminCampaignRow) {
+    if (!isWorkspaceCurrent() || retryingRef.current) return;
+    setConfirmError(null);
+    setRetryOutcomeUnknown(false);
+    setPendingRetry(campaign);
+    void loadRetryPreview(campaign);
+  }
+
+  function closeRetry() {
+    retryPreviewRequestRef.current += 1;
+    setPendingRetry(null);
+    setRetryPreview(null);
+    setRetryPreviewError(null);
+    setRetryOutcomeUnknown(false);
+    setConfirmError(null);
+  }
+
+  /** After an unknown outcome: read the list and the preview again, and only
+   * then allow another confirmation. */
+  async function reloadRetryState() {
+    if (!pendingRetry || retryingRef.current) return;
+    const campaign = pendingRetry;
+    retryingRef.current = true;
+    setMutatingAction(`retry-read:${campaign.id}`);
+    try {
+      const fresh = await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
+      const previewRead = await loadRetryPreview(campaign);
+      if (!isWorkspaceCurrent()) return;
+      if (fresh && previewRead) {
+        setRetryOutcomeUnknown(false);
+        setConfirmError(null);
+      }
+    } finally {
+      retryingRef.current = false;
+      if (isWorkspaceCurrent()) setMutatingAction(null);
+    }
+  }
+
+  // Unlike queue and cancel there is deliberately no session journal here:
+  // re-queue sends nothing (it only returns definitely-refused rows to the
+  // queue and the campaign to 待審核, behind the 發送… approval), is idempotent
+  // on the server, and refuses a count other than the one confirmed. A lost
+  // response is resolved by re-reading the list and the preview, which the
+  // dialog requires before another confirmation.
+  async function handleConfirmRetry() {
+    if (!pendingRetry || !retryPreview || retryPreview.retryable <= 0) return;
+    if (retryingRef.current || retryOutcomeUnknown) return;
+    retryingRef.current = true;
+    const campaign = pendingRetry;
+    const expectedCount = retryPreview.retryable;
+    setMutatingAction(`retry:${campaign.id}`);
+    setConfirmError(null);
+    let result: AdminCampaignRequeueResult;
+    try {
+      result = (await requeueFailedCampaignRecipients(
+        { data: { campaignId: campaign.id, expectedCount } },
+        isWorkspaceCurrent,
+      )) as AdminCampaignRequeueResult;
+    } catch (err) {
+      retryingRef.current = false;
+      if (!isWorkspaceCurrent()) return;
       setMutatingAction(null);
+      const status = serverErrorStatus(err);
+      if (status === 401 || status === 403) {
+        // A definite refusal: nothing was re-queued.
+        setConfirmError(staffErrorText(err, RETRY_OUTCOME_UNKNOWN));
+        return;
+      }
+      // The request may or may not have been processed. Never read as success;
+      // confirmation stays closed until the latest numbers are read back.
+      setRetryOutcomeUnknown(true);
+      setConfirmError(RETRY_OUTCOME_UNKNOWN);
+      return;
+    }
+    try {
+      if (!isWorkspaceCurrent()) return;
+      if (!result.ok) {
+        // Re-read both so the dialog never keeps offering a stale count. For
+        // RETRY_COUNT_CHANGED the new number is shown before any confirmation.
+        setConfirmError(campaignErrorText(result.error));
+        await refreshAdminData({ clearRowPreviews: true });
+        if (isWorkspaceCurrent()) await loadRetryPreview(campaign);
+        return;
+      }
+      const fresh = await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
+      closeRetry();
+      const done = `已重新排入 ${result.requeued} 人。請預覽收件人後按「發送…」確認發送。`;
+      // The re-queue succeeded either way; say so, but never imply the list
+      // on screen is current when it could not be read back.
+      if (fresh) toast.success(done);
+      else toast.success(done, { description: LIST_MAY_BE_STALE });
+    } finally {
+      retryingRef.current = false;
+      if (isWorkspaceCurrent()) setMutatingAction(null);
+    }
+  }
+
+  async function loadFinishPreview(campaign: AdminCampaignRow) {
+    const requestId = finishPreviewRequestRef.current + 1;
+    finishPreviewRequestRef.current = requestId;
+    setFinishPreview(null);
+    setFinishPreviewError(null);
+    try {
+      const data = (await fetchCampaignSendPreview(
+        { data: { id: campaign.id } },
+        isWorkspaceCurrent,
+      )) as AdminCampaignSendPreview;
+      if (!isWorkspaceCurrent() || requestId !== finishPreviewRequestRef.current) return;
+      if (!data || data.campaignId !== campaign.id) throw Error("Send preview mismatch");
+      setFinishPreview(data);
+      if (!data.finishable) setFinishPreviewError(campaignErrorText("CAMPAIGN_HAS_SENDABLE"));
+    } catch (err) {
+      if (!isWorkspaceCurrent() || requestId !== finishPreviewRequestRef.current) return;
+      setFinishPreviewError(staffErrorText(err, SEND_PREVIEW_ERROR));
+    }
+  }
+
+  /** Offered only when the server says nothing is left to send; the dialog
+   * re-reads that before it allows a confirmation. */
+  function openFinish(campaign: AdminCampaignRow, known?: AdminCampaignSendPreview) {
+    if (!isWorkspaceCurrent() || finishingRef.current) return;
+    setConfirmError(null);
+    setPendingFinish(campaign);
+    if (known && known.campaignId === campaign.id && known.finishable) {
+      finishPreviewRequestRef.current += 1;
+      setFinishPreview(known);
+      setFinishPreviewError(null);
+      return;
+    }
+    void loadFinishPreview(campaign);
+  }
+
+  function closeFinish() {
+    finishPreviewRequestRef.current += 1;
+    setPendingFinish(null);
+    setFinishPreview(null);
+    setFinishPreviewError(null);
+    setConfirmError(null);
+  }
+
+  // Finishing sends nothing, enqueues nothing and is idempotent on the server,
+  // so a lost response is resolved by re-reading the list, with no journal.
+  async function handleConfirmFinish() {
+    if (!pendingFinish || !finishPreview?.finishable || finishingRef.current) return;
+    finishingRef.current = true;
+    const campaign = pendingFinish;
+    setMutatingAction(`finish:${campaign.id}`);
+    setConfirmError(null);
+    let result: AdminCampaignFinishResult;
+    try {
+      result = (await finishCampaignWithoutSending(
+        { data: { campaignId: campaign.id } },
+        isWorkspaceCurrent,
+      )) as AdminCampaignFinishResult;
+    } catch (err) {
+      finishingRef.current = false;
+      if (!isWorkspaceCurrent()) return;
+      setMutatingAction(null);
+      const status = serverErrorStatus(err);
+      setConfirmError(
+        status === 401 || status === 403
+          ? staffErrorText(err, FINISH_OUTCOME_UNKNOWN)
+          : FINISH_OUTCOME_UNKNOWN,
+      );
+      await refreshAdminData({ clearRowPreviews: true });
+      return;
+    }
+    try {
+      if (!isWorkspaceCurrent()) return;
+      if (!result.ok) {
+        setConfirmError(campaignErrorText(result.error));
+        await refreshAdminData({ clearRowPreviews: true });
+        if (isWorkspaceCurrent()) await loadFinishPreview(campaign);
+        return;
+      }
+      const fresh = await refreshAdminData({ clearRowPreviews: true });
+      if (!isWorkspaceCurrent()) return;
+      closeFinish();
+      const done = result.alreadyFinished
+        ? "此 Campaign 早前已結束，未有再作更改。"
+        : `已結束 Campaign，狀態為「${CAMPAIGN_STATUS_LABELS[result.status] ?? result.status}」。未有發出任何訊息。`;
+      if (fresh) toast.success(done);
+      else toast.success(done, { description: LIST_MAY_BE_STALE });
+    } finally {
+      finishingRef.current = false;
+      if (isWorkspaceCurrent()) setMutatingAction(null);
     }
   }
 
   const campaignRows = rows ?? [];
+  const currentDraftRow = campaignRows.find((row) => row.id === campaignDraft?.id);
   const canSubmitCampaign =
-    Boolean(campaignDraft?.id) && isQueueableStatus(campaignDraft?.status ?? "");
+    Boolean(campaignDraft?.id) && isQueueableStatus(currentDraftRow?.status ?? "");
   const hasUnsavedCampaignChanges = Boolean(
-    campaignDraft &&
-    (!savedCampaignDraft ||
-      campaignDraftSignature(campaignDraft) !== campaignDraftSignature(savedCampaignDraft)),
+    campaignDraft && isCampaignDraftDirty(campaignDraft, savedCampaignDraft),
   );
   // hasUnsavedCampaignChanges was computed purely to gate the send button; both
   // dialogs still threw the draft away on 關閉, Esc or an overlay click.
@@ -525,13 +1154,33 @@ function AdminBlasts() {
       description: "你為此收件群組輸入的資料尚未儲存，關閉後會遺失。確定要關閉嗎？",
     });
 
-  const queueBlockReason = hasUnsavedCampaignChanges
-    ? "請先儲存變更才可發送"
-    : campaignDraft && !isQueueableStatus(campaignDraft.status)
-      ? "草稿不可直接發送，請先將狀態改為「待審核」"
-      : null;
+  // Leaving the page (nav link, back, tab close) drops the same drafts the two close
+  // guards above protect; the dialogs themselves never touch the router.
+  const { dialog: leaveGuardDialog } = useRouteLeaveGuard(
+    hasUnsavedCampaignChanges || hasUnsavedAudienceChanges,
+  );
+
+  const queueBlockReason = !cancelJournalReady
+    ? (cancelJournalError ?? "正在讀取取消操作記錄")
+    : cancelNeedsReadback
+      ? "請先核對原 Campaign 取消結果"
+      : hasUnsavedCampaignChanges
+        ? "請先儲存變更才可發送"
+        : campaignDraft?.id && !isQueueableStatus(currentDraftRow?.status ?? "")
+          ? "目前 Campaign 狀態不能加入發送佇列"
+          : campaignDraft && !isQueueableStatus(campaignDraft.status)
+            ? "草稿不可直接發送，請先將狀態改為「待審核」"
+            : null;
   const canQueueDraft =
-    canSubmitCampaign && !hasUnsavedCampaignChanges && (preview?.eligible ?? 0) > 0;
+    queueJournalReady &&
+    cancelJournalReady &&
+    !cancelNeedsReadback &&
+    canSubmitCampaign &&
+    !hasUnsavedCampaignChanges &&
+    !queueNeedsReadback &&
+    !previewError &&
+    Date.now() - previewCheckedAt <= PREVIEW_FRESHNESS_MS &&
+    (preview?.eligible ?? 0) > 0;
 
   function requestSendCampaignDraft() {
     if (!campaignDraft?.id) return;
@@ -540,12 +1189,67 @@ function AdminBlasts() {
       toast.error("找不到此 campaign，請重新整理後再試");
       return;
     }
-    requestSendCampaign(row, preview?.eligible ?? 0);
+    requestSendCampaign(row, preview?.eligible ?? 0, previewCheckedAt);
   }
 
   return (
-    <AdminShell title="WhatsApp 群發" description="只用已審批範本、只發給已同意接收的客戶。">
+    <AdminShell
+      contentWidth="standard"
+      title="推廣活動"
+      description="推廣活動：只用已審批範本、只發給已同意接收的客戶。"
+      actions={
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              const blank = { name: "", description: null, filters: {} };
+              setSavedAudienceDraft(blank);
+              setAudienceDraft(blank);
+            }}
+          >
+            <Users />
+            新增收件群組
+          </Button>
+          <Button type="button" onClick={openCampaignDialog}>
+            <Plus />
+            新增 Campaign
+          </Button>
+        </>
+      }
+    >
       {error ? <AdminError message={error} /> : null}
+      {queueJournalError ? <AdminError message={queueJournalError} /> : null}
+      {cancelJournalError ? <AdminError message={cancelJournalError} /> : null}
+      {queueNeedsReadback && !pendingSend ? (
+        <div role="alert" className="space-y-2 rounded-md border p-3 text-sm">
+          <p>加入佇列結果未能確認。請先讀回 Campaign 狀態；未有重送。</p>
+          {confirmError ? <p>{confirmError}</p> : null}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!mutatingAction}
+            onClick={() => void readCampaignQueueOutcome()}
+          >
+            重新載入 Campaign 狀態
+          </Button>
+        </div>
+      ) : null}
+
+      {cancelNeedsReadback ? (
+        <div role="alert" className="space-y-2 rounded-md border p-3 text-sm">
+          <p>取消結果待核對。請先查回原 Campaign 狀態；未有重試取消，已發出的訊息無法收回。</p>
+          {confirmError ? <p>{confirmError}</p> : null}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!mutatingAction}
+            onClick={() => void readCampaignCancellationOutcome()}
+          >
+            查回原 Campaign 取消狀態
+          </Button>
+        </div>
+      ) : null}
 
       <AdminToolbar
         filters={
@@ -591,40 +1295,23 @@ function AdminBlasts() {
             </Button>
           </div>
         }
-        actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                const blank = { name: "", description: null, filters: {} };
-                setSavedAudienceDraft(blank);
-                setAudienceDraft(blank);
-              }}
-            >
-              <Users />
-              新增收件群組
-            </Button>
-            <Button type="button" onClick={openCampaignDialog}>
-              <Plus />
-              新增 Campaign
-            </Button>
-          </>
-        }
       />
 
       {!rows && loading ? <Skeleton className="h-72 w-full" /> : null}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Campaign 一覽</CardTitle>
             <CardDescription>WhatsApp 範本群發及送達狀況。</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            {campaignRows.length ? (
-              <div className="overflow-x-auto">
-                <Table>
+            {/* `rows` is null until the first load answers: rendering the
+                「未有 Campaign」 empty state off `campaignRows.length` alone
+                painted it under the loading skeleton on every visit. */}
+            {!rows ? null : campaignRows.length ? (
+              <div className="min-w-0">
+                <Table containerLabel="推廣活動清單">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Campaign</TableHead>
@@ -632,7 +1319,6 @@ function AdminBlasts() {
                       <TableHead>收件群組</TableHead>
                       <TableHead>收件人預覽</TableHead>
                       <TableHead>送達狀況</TableHead>
-                      <TableHead>預定時間</TableHead>
                       <TableHead>狀態</TableHead>
                       <TableHead className="text-right">操作</TableHead>
                     </TableRow>
@@ -648,13 +1334,31 @@ function AdminBlasts() {
                       // re-materialises the audience at queue time, so an old
                       // number describes an audience that may no longer exist.
                       const queueEnabled =
+                        queueJournalReady &&
+                        cancelJournalReady &&
+                        !cancelNeedsReadback &&
                         isQueueableStatus(campaign.status) &&
                         !!stamped &&
                         !previewStale &&
                         eligible > 0 &&
+                        !queueNeedsReadback &&
                         !mutatingAction;
                       const cancelEnabled =
-                        cancellableStatuses.has(campaign.status) && !mutatingAction;
+                        cancelJournalReady &&
+                        !cancelNeedsReadback &&
+                        cancellableStatuses.has(campaign.status) &&
+                        !mutatingAction;
+                      // FX-10b I2: only when the server says nothing is left to send.
+                      const finishEnabled =
+                        campaign.finishable === true
+                          ? !mutatingAction && !queueNeedsReadback && !cancelNeedsReadback
+                          : null;
+                      // null: no retry action for this row at all.
+                      const retryEnabled =
+                        (campaign.retryable_failed ?? 0) > 0 &&
+                        retryableStatuses.has(campaign.status)
+                          ? !mutatingAction && !queueNeedsReadback && !cancelNeedsReadback
+                          : null;
 
                       return (
                         <TableRow key={campaign.id}>
@@ -690,11 +1394,11 @@ function AdminBlasts() {
                           <TableCell className="min-w-40">
                             <CampaignDeliveryCell campaign={campaign} />
                           </TableCell>
-                          <TableCell className="min-w-36">
-                            {formatDate(campaign.scheduled_at)}
-                          </TableCell>
                           <TableCell>
-                            <CampaignStatusBadge status={campaign.status} />
+                            <CampaignStatusBadge
+                              status={campaign.status}
+                              paused={campaign.paused}
+                            />
                           </TableCell>
                           <TableCell>
                             <div className="flex min-w-80 flex-wrap justify-end gap-2">
@@ -713,7 +1417,9 @@ function AdminBlasts() {
                                 type="button"
                                 size="sm"
                                 className="h-11 lg:h-9"
-                                onClick={() => requestSendCampaign(campaign, eligible)}
+                                onClick={() =>
+                                  requestSendCampaign(campaign, eligible, stamped?.checkedAt ?? 0)
+                                }
                                 disabled={!queueEnabled}
                                 title={
                                   isQueueableStatus(campaign.status)
@@ -738,6 +1444,36 @@ function AdminBlasts() {
                                 <XCircle />
                                 取消 Campaign
                               </Button>
+                              {finishEnabled !== null ? (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-11 lg:h-9"
+                                  onClick={() => openFinish(campaign)}
+                                  disabled={!finishEnabled}
+                                >
+                                  <CircleCheck />
+                                  結束 Campaign…
+                                </Button>
+                              ) : null}
+                              {/* Managers and admins only: this whole workspace is gated
+                                  on those roles and the server re-checks them. The list
+                                  count is not consent-aware (Task 3 review M4); the
+                                  dialog's preview gives the exact number re-queued. */}
+                              {retryEnabled !== null ? (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-11 lg:h-9"
+                                  onClick={() => openRetry(campaign)}
+                                  disabled={!retryEnabled}
+                                >
+                                  <RotateCcw />
+                                  重新發送失敗收件人（{campaign.retryable_failed}）
+                                </Button>
+                              ) : null}
                             </div>
                           </TableCell>
                         </TableRow>
@@ -770,7 +1506,12 @@ function AdminBlasts() {
               <CardDescription>{activePreview?.label ?? "未選擇收件群組"}</CardDescription>
             </CardHeader>
             <CardContent>
-              <PreviewSummary preview={preview} loading={previewLoading} />
+              <PreviewSummary
+                preview={preview}
+                loading={previewLoading}
+                error={previewError}
+                onRetry={() => setPreviewRetry((value) => value + 1)}
+              />
             </CardContent>
           </Card>
 
@@ -791,6 +1532,9 @@ function AdminBlasts() {
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium" title={audience.name}>
                           {audience.name}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          更新：{formatDate(audience.updated_at)} · 人數請按預覽核實
                         </p>
                         {audience.description ? (
                           <p
@@ -838,11 +1582,16 @@ function AdminBlasts() {
 
       <CampaignDialog
         campaign={campaignDraft}
+        allowScheduled={
+          campaignDraft?.status === "scheduled" || savedCampaignDraft?.status === "scheduled"
+        }
         options={options}
         preview={preview}
         previewLoading={previewLoading}
+        previewError={previewError}
+        onRetryPreview={() => setPreviewRetry((value) => value + 1)}
         saving={saving}
-        mutating={!!mutatingAction}
+        mutating={!!mutatingAction || !cancelJournalReady || !!cancelNeedsReadback}
         canQueue={canQueueDraft}
         queueBlockReason={queueBlockReason}
         onChange={setCampaignDraft}
@@ -859,8 +1608,11 @@ function AdminBlasts() {
 
       <AudienceDialog
         audience={audienceDraft}
+        options={options}
         preview={preview}
         previewLoading={previewLoading}
+        previewError={previewError}
+        onRetryPreview={() => setPreviewRetry((value) => value + 1)}
         saving={saving}
         onChange={setAudienceDraft}
         onClose={requestCloseAudienceDialog}
@@ -869,6 +1621,7 @@ function AdminBlasts() {
 
       {campaignCloseGuard}
       {audienceCloseGuard}
+      {leaveGuardDialog}
 
       <AdminConfirmDialog
         open={!!pendingSend}
@@ -877,16 +1630,45 @@ function AdminBlasts() {
         confirmLabel={`確認發送給 ${pendingSend?.eligible ?? 0} 人`}
         confirmVariant="destructive"
         isPending={mutatingAction?.startsWith("queue:") ?? false}
+        disabled={
+          !providerReviewed ||
+          !!queueNeedsReadback ||
+          (pendingSend ? Date.now() - pendingSend.checkedAt > PREVIEW_FRESHNESS_MS : true)
+        }
         error={confirmError}
         onOpenChange={(open) => {
           if (!open) {
             setPendingSend(null);
+            setProviderReviewed(false);
             setConfirmError(null);
           }
         }}
         onConfirm={() => void handleConfirmSend()}
       >
-        {pendingSend ? <SendConfirmationDetails send={pendingSend} /> : null}
+        {pendingSend ? (
+          <>
+            <SendConfirmationDetails send={pendingSend} />
+            <label className="flex items-start gap-2 rounded-md border p-3 text-sm">
+              <Checkbox
+                checked={providerReviewed}
+                disabled={!!mutatingAction || !!queueNeedsReadback}
+                onCheckedChange={(checked) => setProviderReviewed(checked === true)}
+              />
+              我已在 Woztell
+              核對此範本的完整已批准內容、語言、媒體、按鈕及連結目的地，並確認收件人及排除人數。
+            </label>
+            {queueNeedsReadback ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!!mutatingAction}
+                onClick={() => void readCampaignQueueOutcome()}
+              >
+                重新載入 Campaign 狀態
+              </Button>
+            ) : null}
+          </>
+        ) : null}
       </AdminConfirmDialog>
 
       <AdminConfirmDialog
@@ -921,7 +1703,8 @@ function AdminBlasts() {
         description="尚未發出的收件人會被中止，已發出的訊息無法收回。此操作無法復原。"
         confirmLabel="確認取消 Campaign"
         confirmVariant="destructive"
-        isPending={mutatingAction?.startsWith("cancel:") ?? false}
+        disabled={!!cancelNeedsReadback}
+        isPending={mutatingAction?.startsWith("cancel") ?? false}
         error={confirmError}
         onOpenChange={(open) => {
           if (!open) {
@@ -931,6 +1714,16 @@ function AdminBlasts() {
         }}
         onConfirm={() => void handleConfirmCancel()}
       >
+        {cancelNeedsReadback ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!mutatingAction}
+            onClick={() => void readCampaignCancellationOutcome()}
+          >
+            查回原 Campaign 取消狀態
+          </Button>
+        ) : null}
         {pendingCancel ? (
           <dl className="grid gap-1 rounded-md border bg-muted/40 p-3 text-sm">
             <ConfirmRow label="Campaign" value={pendingCancel.name} />
@@ -943,15 +1736,89 @@ function AdminBlasts() {
           </dl>
         ) : null}
       </AdminConfirmDialog>
+
+      <AdminConfirmDialog
+        open={!!pendingRetry}
+        title="重新發送失敗收件人？"
+        description="只會重新排入確定未送出的收件人。Campaign 會回到「待審核」，要再按「發送…」確認後才會發出。"
+        confirmLabel={`重新排入 ${retryPreview?.retryable ?? 0} 人`}
+        disabled={
+          !retryPreview ||
+          !!retryPreviewError ||
+          retryPreview.retryable <= 0 ||
+          retryOutcomeUnknown ||
+          !!queueNeedsReadback ||
+          !!cancelNeedsReadback
+        }
+        isPending={mutatingAction?.startsWith("retry:") ?? false}
+        error={retryPreviewError ?? confirmError}
+        onOpenChange={(open) => {
+          if (!open) closeRetry();
+        }}
+        onConfirm={() => void handleConfirmRetry()}
+      >
+        {pendingRetry ? (
+          <RetryConfirmationDetails
+            campaignName={pendingRetry.name}
+            preview={retryPreview}
+            loading={!retryPreview && !retryPreviewError}
+          />
+        ) : null}
+        {queueNeedsReadback || cancelNeedsReadback ? (
+          <p className="text-sm text-muted-foreground">{READBACK_BLOCKS_RETRY}</p>
+        ) : null}
+        {retryOutcomeUnknown ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!mutatingAction}
+            onClick={() => void reloadRetryState()}
+          >
+            重新讀取最新數字
+          </Button>
+        ) : null}
+      </AdminConfirmDialog>
+      <AdminConfirmDialog
+        open={!!pendingFinish}
+        title="結束 Campaign（沒有尚待發送收件人）"
+        description="此 Campaign 已開始發送，但伺服器確認目前沒有可發送的收件人。結束後，仍在等候的收件人會標示為不發送，Campaign 會按實際結果顯示為「已完成」或「失敗」，不會標示為「已取消」。此操作不會發出任何訊息。"
+        confirmLabel="結束 Campaign"
+        disabled={
+          !finishPreview?.finishable ||
+          !!finishPreviewError ||
+          !!queueNeedsReadback ||
+          !!cancelNeedsReadback
+        }
+        isPending={mutatingAction?.startsWith("finish:") ?? false}
+        error={finishPreviewError ?? confirmError}
+        onOpenChange={(open) => {
+          if (!open) closeFinish();
+        }}
+        onConfirm={() => void handleConfirmFinish()}
+      >
+        {pendingFinish ? (
+          <dl className="grid gap-1 rounded-md border bg-muted/40 p-3 text-sm">
+            <ConfirmRow label="Campaign" value={pendingFinish.name} />
+            <ConfirmRow label="已發送" value={`${pendingFinish.sent ?? 0} 人`} />
+            <ConfirmRow label="仍在等候（不會發送）" value={`${pendingFinish.pending ?? 0} 人`} />
+          </dl>
+        ) : null}
+        {pendingFinish && !finishPreview && !finishPreviewError ? (
+          <p className="text-sm text-muted-foreground">正在核對尚待發送人數…</p>
+        ) : null}
+      </AdminConfirmDialog>
     </AdminShell>
   );
 }
 
 function CampaignDialog({
   campaign,
+  allowScheduled,
   options,
   preview,
   previewLoading,
+  previewError,
+  onRetryPreview,
   saving,
   mutating,
   canQueue,
@@ -963,9 +1830,13 @@ function CampaignDialog({
   onCancel,
 }: {
   campaign: AdminCampaignInput | null;
+  /** Only a campaign that is (or was loaded as) 已排期 may keep that status. */
+  allowScheduled: boolean;
   options: AdminBlastOptions | null;
   preview: AdminAudiencePreview | null;
   previewLoading: boolean;
+  previewError: string | null;
+  onRetryPreview: () => void;
   saving: boolean;
   mutating: boolean;
   canQueue: boolean;
@@ -983,7 +1854,7 @@ function CampaignDialog({
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{campaign?.id ? "編輯 Campaign" : "新增 Campaign"}</DialogTitle>
-          <DialogDescription>範本、收件群組、預定時間及狀態。</DialogDescription>
+          <DialogDescription>範本、收件群組及狀態。</DialogDescription>
         </DialogHeader>
         {campaign ? (
           <form className="grid gap-4" onSubmit={onSubmit}>
@@ -1029,7 +1900,8 @@ function CampaignDialog({
                     <SelectItem value="none">未選擇收件群組</SelectItem>
                     {options?.audiences.map((audience) => (
                       <SelectItem key={audience.id} value={audience.id}>
-                        {audience.name}
+                        {audience.name} · {audience.description || "未填用途"} · 更新{" "}
+                        {formatDate(audience.updated_at)} · 人數待預覽
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -1048,27 +1920,14 @@ function CampaignDialog({
                   <SelectContent>
                     <SelectItem value="draft">草稿（不可發送）</SelectItem>
                     <SelectItem value="review">待審核</SelectItem>
-                    <SelectItem value="scheduled">已排期</SelectItem>
+                    {/* FX-17a D-13: nothing ever delivered on a schedule, so a
+                        new campaign cannot pick 已排期. An existing 已排期 row
+                        keeps it so the Select is never blank; it is sent, like
+                        待審核, only through 發送…. */}
+                    {allowScheduled ? <SelectItem value="scheduled">已排期</SelectItem> : null}
                   </SelectContent>
                 </Select>
               </Field>
-              {/* Labelled 「僅作記錄」 because nothing delivers on it: the cron in
-                  api.admin.jobs.send-queue.ts only picks up campaigns already in
-                  queued/sending, so scheduled_at is never read by any delivery
-                  path. Staff previously set a date here and reasonably expected
-                  the blast to go out then. Implementing real scheduling means
-                  enabling unattended sending, which is the owner's call. */}
-              <div>
-                <TextField
-                  label="預定發送時間（僅作記錄）"
-                  type="datetime-local"
-                  value={campaign.scheduled_at ?? ""}
-                  onChange={(value) => onChange({ ...campaign, scheduled_at: nullIfBlank(value) })}
-                />
-                <p className="mt-1 text-xs text-muted-foreground">
-                  系統不會自動發送。到時仍需人手按「發送…」。
-                </p>
-              </div>
             </div>
 
             <TemplateDetails
@@ -1085,7 +1944,12 @@ function CampaignDialog({
                   {preview?.eligible ?? 0} 合資格
                 </Badge>
               </div>
-              <PreviewSummary preview={preview} loading={previewLoading} />
+              <PreviewSummary
+                preview={preview}
+                loading={previewLoading}
+                error={previewError}
+                onRetry={onRetryPreview}
+              />
             </div>
 
             <DialogFooter className="gap-2">
@@ -1129,16 +1993,22 @@ function CampaignDialog({
 
 function AudienceDialog({
   audience,
+  options,
   preview,
   previewLoading,
+  previewError,
+  onRetryPreview,
   saving,
   onChange,
   onClose,
   onSubmit,
 }: {
   audience: AdminAudienceInput | null;
+  options: AdminBlastOptions | null;
   preview: AdminAudiencePreview | null;
   previewLoading: boolean;
+  previewError: string | null;
+  onRetryPreview: () => void;
   saving: boolean;
   onChange: (audience: AdminAudienceInput | null) => void;
   onClose: () => void;
@@ -1200,29 +2070,143 @@ function AudienceDialog({
                   })
                 }
               />
+              <Field label="屋苑（可選多個）">
+                <div className="max-h-40 overflow-y-auto rounded-md border p-2">
+                  {options?.estates.length ? (
+                    options.estates.map((estate) => (
+                      <label
+                        key={estate.slug}
+                        className="flex items-center gap-2 px-2 py-1 text-sm"
+                      >
+                        <Checkbox
+                          checked={audience.filters.estates?.includes(estate.slug) ?? false}
+                          onCheckedChange={(checked) => {
+                            const selected = new Set(audience.filters.estates ?? []);
+                            if (checked === true) selected.add(estate.slug);
+                            else selected.delete(estate.slug);
+                            onChange({
+                              ...audience,
+                              filters: {
+                                ...audience.filters,
+                                estates: selected.size ? [...selected] : undefined,
+                              },
+                            });
+                          }}
+                        />
+                        {estate.name}
+                      </label>
+                    ))
+                  ) : (
+                    <p className="text-sm text-muted-foreground">沒有可選屋苑</p>
+                  )}
+                </div>
+              </Field>
+              <Field label="地區">
+                <Select
+                  value={audience.filters.district_slug ?? "any"}
+                  onValueChange={(value) =>
+                    onChange({
+                      ...audience,
+                      filters: {
+                        ...audience.filters,
+                        district_slug: value === "any" ? undefined : value,
+                      },
+                    })
+                  }
+                >
+                  <SelectTrigger aria-label="Audience district">
+                    <SelectValue placeholder="選擇地區" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="any">所有地區</SelectItem>
+                    {options?.districts.map((district) => (
+                      <SelectItem key={district.slug} value={district.slug}>
+                        {district.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label="負責代理">
+                <Select
+                  value={audience.filters.assigned_agent_id ?? "any"}
+                  onValueChange={(value) =>
+                    onChange({
+                      ...audience,
+                      filters: {
+                        ...audience.filters,
+                        assigned_agent_id: value === "any" ? undefined : value,
+                      },
+                    })
+                  }
+                >
+                  <SelectTrigger aria-label="Audience agent">
+                    <SelectValue placeholder="選擇同事" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="any">所有同事</SelectItem>
+                    {options?.agents.map((agent) => (
+                      <SelectItem key={agent.id} value={agent.id}>
+                        {agent.name}
+                        {agent.branch ? `（${agent.branch}）` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
               <TextField
-                label="屋苑 slug"
-                value={audience.filters.estate ?? ""}
+                label="預算下限（HKD）"
+                type="number"
+                value={audience.filters.budget_min?.toString() ?? ""}
                 onChange={(value) =>
                   onChange({
                     ...audience,
-                    filters: { ...audience.filters, estate: undefinedIfBlank(value) },
+                    filters: { ...audience.filters, budget_min: undefinedIfBlankNumber(value) },
                   })
                 }
               />
               <TextField
-                label="負責代理 ID"
-                value={audience.filters.assigned_agent_id ?? ""}
+                label="預算上限（HKD）"
+                type="number"
+                value={audience.filters.budget_max?.toString() ?? ""}
+                onChange={(value) =>
+                  onChange({
+                    ...audience,
+                    filters: { ...audience.filters, budget_max: undefinedIfBlankNumber(value) },
+                  })
+                }
+              />
+              <TextField
+                label="最近幾天內查詢"
+                type="number"
+                value={audience.filters.last_activity_days?.toString() ?? ""}
                 onChange={(value) =>
                   onChange({
                     ...audience,
                     filters: {
                       ...audience.filters,
-                      assigned_agent_id: undefinedIfBlank(value),
+                      last_activity_days: undefinedIfBlankNumber(value),
                     },
                   })
                 }
               />
+              <Field label="WhatsApp 同意接收">
+                <label className="flex h-10 items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={audience.filters.require_whatsapp_opt_in === true}
+                    onCheckedChange={(checked) =>
+                      onChange({
+                        ...audience,
+                        filters: {
+                          ...audience.filters,
+                          require_whatsapp_opt_in: checked === true ? true : undefined,
+                        },
+                      })
+                    }
+                  />
+                  只包含已同意接收 WhatsApp 的客戶
+                </label>
+              </Field>
             </div>
 
             <div className="rounded-md border p-4">
@@ -1232,7 +2216,12 @@ function AudienceDialog({
                   {preview?.optedOut ?? 0} 已拒收
                 </Badge>
               </div>
-              <PreviewSummary preview={preview} loading={previewLoading} />
+              <PreviewSummary
+                preview={preview}
+                loading={previewLoading}
+                error={previewError}
+                onRetry={onRetryPreview}
+              />
             </div>
 
             <DialogFooter className="gap-2">
@@ -1254,9 +2243,13 @@ function AudienceDialog({
 function PreviewSummary({
   preview,
   loading,
+  error,
+  onRetry,
 }: {
   preview: AdminAudiencePreview | null;
   loading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }) {
   if (loading) {
     return (
@@ -1268,6 +2261,21 @@ function PreviewSummary({
     );
   }
 
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="rounded-md border border-destructive/30 p-4 text-sm text-destructive"
+      >
+        收件人預覽失敗：{error}
+        {onRetry ? (
+          <Button type="button" variant="outline" size="sm" className="ml-2" onClick={onRetry}>
+            重試
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
   if (!preview) {
     return (
       <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
@@ -1278,20 +2286,26 @@ function PreviewSummary({
 
   const items = [
     { label: "總數", value: preview.total },
-    { label: "合資格", value: preview.eligible },
+    { label: "合資格（電話去重）", value: preview.eligible },
+    { label: "不合資格（按收件人去重）", value: preview.uniqueExcluded },
     { label: "已拒收", value: preview.optedOut },
     { label: "沒有電話", value: preview.missingPhone },
     { label: "未同意接收", value: preview.notOptedIn },
+    { label: "身分待核實", value: preview.identityUnsafe },
+    { label: "重複電話", value: preview.duplicatePhone },
   ];
 
   return (
-    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1">
-      {items.map((item) => (
-        <div key={item.label} className="rounded-md border bg-background p-3">
-          <div className="text-xs font-medium text-muted-foreground">{item.label}</div>
-          <div className="mt-1 text-2xl font-semibold tracking-normal">{item.value}</div>
-        </div>
-      ))}
+    <div className="space-y-2">
+      <p className="text-xs text-muted-foreground">排除原因可重疊；不合資格總數按收件人去重。</p>
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1">
+        {items.map((item) => (
+          <div key={item.label} className="rounded-md border bg-background p-3">
+            <div className="text-xs font-medium text-muted-foreground">{item.label}</div>
+            <div className="mt-1 text-2xl font-semibold tracking-normal">{item.value}</div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1303,7 +2317,9 @@ function CampaignDeliveryCell({ campaign }: { campaign: AdminCampaignRow }) {
   const sent = campaign.sent ?? 0;
   const failed = campaign.failed ?? 0;
   const blocked = campaign.blocked ?? 0;
-  const pending = campaign.pending ?? 0;
+  // Paused rows are queued rows too; count them once, under their own label.
+  const paused = campaign.paused ?? 0;
+  const pending = Math.max(0, (campaign.pending ?? 0) - paused);
 
   if (!campaign.recipients) {
     return <span className="text-sm text-muted-foreground">未發送</span>;
@@ -1312,8 +2328,18 @@ function CampaignDeliveryCell({ campaign }: { campaign: AdminCampaignRow }) {
   return (
     <div className="space-y-1 text-sm tabular-nums">
       <div>已發送 {sent}</div>
+      {(campaign.dispatching ?? 0) > 0 ? <div>已開始傳送 {campaign.dispatching}</div> : null}
+      {(campaign.cancelled ?? 0) > 0 ? <div>已取消 {campaign.cancelled}</div> : null}
+      {(campaign.unknown ?? 0) > 0 ? (
+        <div className="font-semibold text-destructive">
+          結果未明（請先核實，勿重發）{campaign.unknown}
+        </div>
+      ) : null}
       {failed > 0 ? <div className="font-semibold text-destructive">失敗 {failed}</div> : null}
       {blocked > 0 ? <div className="text-muted-foreground">封鎖 {blocked}</div> : null}
+      {paused > 0 ? (
+        <div className="font-semibold text-destructive">已暫停，未發送 {paused}</div>
+      ) : null}
       {pending > 0 ? <div className="text-muted-foreground">待發送 {pending}</div> : null}
     </div>
   );
@@ -1366,9 +2392,9 @@ function TemplateDetails({
         <p className="mt-3 text-xs text-muted-foreground">此範本沒有可變內容。</p>
       )}
 
-      <p className="mt-3 text-xs text-muted-foreground">
-        已審批的訊息全文由 WhatsApp／Woztell 保存，本系統沒有副本。發送前請在 Woztell
-        後台核對訊息內容。
+      <p role="status" className="mt-3 rounded-md border border-amber-500/40 p-3 text-sm">
+        preview_unavailable：本系統無法取得已批准範本全文及版本。請到 Woztell 核對內文、
+        變數、媒體、按鈕和連結目的地；這裡顯示的只是發送參數，不代表範本預覽完成。
       </p>
     </div>
   );
@@ -1381,8 +2407,23 @@ function SendConfirmationDetails({ send }: { send: PendingSend }) {
         <ConfirmRow label="Campaign" value={send.campaignName} />
         <ConfirmRow label="範本" value={send.templateLabel} />
         <ConfirmRow label="收件群組" value={send.audienceLabel} />
-        <ConfirmRow label="合資格收件人" value={`${send.eligible} 人`} emphasis />
+        {send.deliveryStarted ? (
+          <>
+            <ConfirmRow label="已發送（不會重發）" value={`${send.sent} 人`} />
+            <ConfirmRow label="尚待發送收件人" value={`${send.eligible} 人`} emphasis />
+          </>
+        ) : (
+          <ConfirmRow label="合資格收件人" value={`${send.eligible} 人`} emphasis />
+        )}
       </dl>
+      {send.deliveryStarted ? (
+        // role="status": informational, and kept apart from the dialog's error alert.
+        <Alert role="status">
+          <AlertDescription>
+            此 Campaign 曾經發送。這次只會發送給尚待發送的收件人，不會加入新符合條件的客戶。
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <TemplateDetails template={send.template} />
     </div>
   );
@@ -1405,7 +2446,94 @@ function ConfirmRow({
   );
 }
 
-function CampaignStatusBadge({ status }: { status: string }) {
+/** What the retry confirmation promises: the exact re-queue count from the
+ * preview, what a re-approval would then send, every exclusion as a count, and
+ * the 結果未明 recipients by name only. No phone or member id is ever shown. */
+function RetryConfirmationDetails({
+  campaignName,
+  preview,
+  loading,
+}: {
+  campaignName: string;
+  preview: AdminCampaignRetryPreview | null;
+  loading: boolean;
+}) {
+  if (loading) {
+    return (
+      <div className="space-y-2" role="status" aria-busy="true">
+        <span className="sr-only">載入中…</span>
+        <Skeleton className="h-4 w-2/3" />
+        <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="h-4 w-3/5" />
+      </div>
+    );
+  }
+  if (!preview) return null;
+  const unlisted = Math.max(0, preview.unknownTotal - preview.unknown.length);
+
+  return (
+    <div className="space-y-3">
+      <dl className="grid gap-1 rounded-md border bg-muted/40 p-3 text-sm">
+        <ConfirmRow label="Campaign" value={campaignName} />
+        <ConfirmRow label="將重新排入" value={`${preview.retryable} 人`} emphasis />
+        {preview.alreadyQueued > 0 ? (
+          <>
+            <ConfirmRow label="已在佇列（暫停時未發送）" value={`${preview.alreadyQueued} 人`} />
+            <ConfirmRow
+              label="按「發送…」確認後最多發送"
+              value={`${preview.retryable + preview.alreadyQueued} 人`}
+              emphasis
+            />
+          </>
+        ) : null}
+        {preview.exclusions
+          .filter((item) => item.count > 0)
+          .map((item) => (
+            <ConfirmRow
+              key={item.reason}
+              label={retryExclusionLabels[item.reason] ?? item.reason}
+              value={`${item.count} 人`}
+            />
+          ))}
+        {preview.unknownTotal > 0 ? (
+          <ConfirmRow
+            label="結果未明（請先核實，勿重發）"
+            value={`${preview.unknownTotal} 人`}
+            emphasis
+          />
+        ) : null}
+      </dl>
+      {preview.retryable <= 0 ? (
+        <p className="text-sm text-muted-foreground">{ADMIN_ERROR_CODES.NOTHING_TO_RETRY}</p>
+      ) : null}
+      {preview.unknownTotal > 0 ? (
+        <div className="rounded-md border border-destructive/30 p-3 text-sm">
+          <p className="font-medium">以下收件人結果未明，不會重新發送：</p>
+          <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+            {preview.unknown.map((item) => (
+              <li key={item.recipientId} className="break-words">
+                {item.name ?? "（未有名稱）"}・開始傳送 {formatDate(item.dispatchedAt)}
+              </li>
+            ))}
+          </ul>
+          {unlisted > 0 ? (
+            <p className="mt-2 text-muted-foreground">另有 {unlisted} 人未列出</p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function CampaignStatusBadge({ status, paused }: { status: string; paused?: number }) {
+  // A paused campaign is held in 待審核 (no new status, no migration): staff
+  // must see why it stopped and that it needs 發送… again.
+  if (status === "review" && (paused ?? 0) > 0)
+    return (
+      <Badge variant="destructive" className="whitespace-nowrap">
+        已暫停
+      </Badge>
+    );
   const variant =
     status === "failed" || status === "cancelled"
       ? "destructive"
@@ -1415,15 +2543,22 @@ function CampaignStatusBadge({ status }: { status: string }) {
           ? "secondary"
           : "outline";
 
-  return <Badge variant={variant}>{campaignStatusLabels[status] ?? status}</Badge>;
+  return (
+    <Badge variant={variant} className="whitespace-nowrap">
+      {CAMPAIGN_STATUS_LABELS[status] ?? status}
+    </Badge>
+  );
 }
 
+// A wrapping <label> associates the text with the first form control inside
+// it -- the previous `<Label>` sat beside the control with no htmlFor, so
+// screen readers announced every dialog field as unlabelled.
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid gap-2">
-      <Label>{label}</Label>
+    <label className="grid gap-2 text-sm font-medium">
+      <span>{label}</span>
       {children}
-    </div>
+    </label>
   );
 }
 
@@ -1470,24 +2605,25 @@ function audienceLabel(options: AdminBlastOptions | null, id: string) {
   return options?.audiences.find((audience) => audience.id === id)?.name ?? null;
 }
 
-function campaignDraftSignature(campaign: AdminCampaignInput) {
-  return JSON.stringify({
-    id: campaign.id ?? "",
-    name: campaign.name,
-    template_id: campaign.template_id ?? "",
-    audience_id: campaign.audience_id ?? "",
-    status: campaign.status,
-    scheduled_at: campaign.scheduled_at ?? "",
-  });
-}
-
 function normalizeAudienceFilters(filters: AdminAudienceInput["filters"]) {
   return {
     intent: undefinedIfBlank(filters.intent ?? ""),
     source: undefinedIfBlank(filters.source ?? ""),
-    estate: undefinedIfBlank(filters.estate ?? ""),
+    estates: filters.estates?.length ? filters.estates : undefined,
+    district_slug: undefinedIfBlank(filters.district_slug ?? ""),
     assigned_agent_id: undefinedIfBlank(filters.assigned_agent_id ?? ""),
+    budget_min: filters.budget_min,
+    budget_max: filters.budget_max,
+    last_activity_days: filters.last_activity_days,
+    require_whatsapp_opt_in: filters.require_whatsapp_opt_in,
   };
+}
+
+function undefinedIfBlankNumber(value: string): number | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 function nullIfBlank(value: string) {
@@ -1505,6 +2641,7 @@ function formatDate(value: string | null) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat("zh-HK", {
+    timeZone: "Asia/Hong_Kong",
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
@@ -1517,8 +2654,35 @@ function assertNoServerError(result: unknown) {
   if (payload.error) throw new Error(payload.error);
 }
 
-function errorText(error: unknown) {
+/** Staff copy for a server code; never the raw code itself. */
+function campaignErrorText(code: string) {
+  if (code === "Not found") return "找不到此 campaign，請重新整理後再試";
+  return ADMIN_ERROR_CODES[code] ?? "操作失敗，請重試。";
+}
+
+/** Staff copy for a known code inside an error, or "" so callers that add it
+ * to an "outcome unknown" sentence never append a contradicting fallback. */
+function knownCampaignErrorText(error: unknown) {
+  const code = errorCode(error);
+  return campaignErrorText(code) === "操作失敗，請重試。" ? "" : campaignErrorText(code);
+}
+
+/** 401 and 403 are definite refusals with their own copy (the wording used
+ * on the CMS screen); anything else gets the caller's fallback. */
+function staffErrorText(error: unknown, fallback: string) {
+  const status = serverErrorStatus(error);
+  if (status === 401) return "登入已過期，請重新登入後再試。";
+  if (status === 403) return "你的角色沒有此操作的權限，請聯絡管理員或主管。";
+  return fallback;
+}
+
+/** The raw server code, for the lookups below that key on it. */
+function errorCode(error: unknown) {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
   return String(error);
+}
+
+function errorText(error: unknown) {
+  return adminErrorMessage(error);
 }

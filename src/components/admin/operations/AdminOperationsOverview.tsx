@@ -9,33 +9,21 @@ import type {
   JobSummary,
   MigrationState,
 } from "@/lib/admin/operations/operations-types";
+import { HEALTH_STATUS_LABELS, JOB_STATUS_LABELS } from "@/lib/admin/glossary";
 
 const healthLabels: Record<string, string> = {
   "database.tables": "資料庫表格",
   "database.columns": "資料庫欄位",
   "database.migrations": "資料庫遷移",
   database: "資料庫",
-  // Split from a single "ai" key: the gateway backs generateAiText/embedAiTexts
-  // while the copilot is CMS-only, and they are configured independently.
-  "ai.gateway": "AI Gateway（生成／向量）",
+  // Split from a single "ai" key: the gateway backs CRM lead analysis only while
+  // the copilot is CMS-only, and they are configured independently.
+  "ai.gateway": "AI Gateway（CRM 分析）",
   "ai.copilot": "CMS 內容副駕",
   woztell: "WozTell",
   cron: "排程工作",
+  "jobs.queue": "背景工作排程",
   migrationApproval: "遷移審批",
-};
-
-const jobStatusLabels = {
-  queued: "等候中",
-  running: "執行中",
-  succeeded: "成功",
-  failed: "失敗",
-  cancelled: "已取消",
-} as const;
-
-const HEALTH_STATUS_LABELS: Record<string, string> = {
-  healthy: "正常",
-  degraded: "降級",
-  failed: "故障",
 };
 
 function healthLabel(key: string) {
@@ -59,8 +47,30 @@ function configuredSummary(details: Record<string, boolean> | undefined) {
   return present === values.length ? "已完成設定" : `${values.length} 項設定中已完成 ${present} 項`;
 }
 
+// The jobs.queue facts line. Unknown fact keys are not rendered.
+function factsSummary(check: HealthData["checks"][number]) {
+  const facts = check.facts;
+  if (!facts) return null;
+  const parts: string[] = [];
+  if (typeof facts.overdueQueued === "number")
+    parts.push(`逾時未執行的工作：${facts.overdueQueued}`);
+  if (typeof facts.expiredLeases === "number") parts.push(`過期租約：${facts.expiredLeases}`);
+  if ("oldestHeartbeatMinutes" in facts)
+    parts.push(
+      typeof facts.oldestHeartbeatMinutes === "number"
+        ? `工作程序最後回報：${facts.oldestHeartbeatMinutes} 分鐘前`
+        : "工作程序最後回報：未有記錄",
+    );
+  if (check.details?.wakeConfigured === false) parts.push("未設定即時喚醒");
+  return parts.join(" · ");
+}
+
 function HealthCheckRow({ check }: { check: HealthData["checks"][number] }) {
-  const detailSummary = configuredSummary(check.details);
+  const detailSummary = check.facts
+    ? factsSummary(check)
+    : check.key === "jobs.queue" && check.details?.readable === false
+      ? "未能讀取工作排程狀態"
+      : configuredSummary(check.details);
 
   return (
     <li className="flex min-h-16 items-center justify-between gap-3 border-b py-3 last:border-b-0">
@@ -105,7 +115,7 @@ function JobSummarySection({
           <div key={status} className="min-h-20 border-l-2 border-muted px-3 py-2">
             <p className="text-2xl font-semibold tabular-nums">{count}</p>
             <p className="text-sm text-muted-foreground">
-              {jobStatusLabels[status as keyof typeof jobStatusLabels] ?? "工作"}
+              {JOB_STATUS_LABELS[status as keyof typeof JOB_STATUS_LABELS] ?? "工作"}
             </p>
           </div>
         ))}

@@ -456,6 +456,33 @@ test("password reset rejects unsafe targets and only sends a provider reset link
   assert.equal("token" in (calls.audit[0].metadata ?? {}), false);
 });
 
+test("password reset ignores a stored cooldown once its retryAfter has actually passed", async () => {
+  // findIdentityActionCooldown's row-level retry_after is a fixed timestamp
+  // written at the time of a prior failure -- it never gets re-evaluated once
+  // real time moves past it. The caller must check it against "now" itself,
+  // exactly like it already does for the persisted/localCooldown path below.
+  const { service, calls, staff, identityActions } = fixture();
+  staff.set(targetId, {
+    id: targetId,
+    email: "target@example.test",
+    auth_user_id: "auth-target",
+    active: true,
+  });
+  identityActions.findIdentityActionCooldown = async () => ({
+    state: "retryable_failure",
+    retryAfter: "2026-08-15T23:50:00.000Z", // 10 minutes before fixture's clock.current
+    providerExpiresAt: null,
+  });
+
+  const result = await service.sendStaffPasswordReset({ staffId: targetId }, admin, request);
+
+  assert.equal(result.accepted, true);
+  assert.equal(
+    calls.provider.some((call) => call.method === "reset"),
+    true,
+  );
+});
+
 test("password reset returns a serializable self-target denial before any store or provider call", async () => {
   const { service, calls, staff } = fixture();
   staff.set(admin.staffId, {
@@ -530,6 +557,30 @@ test("password reset reports a safe action-store failure before requesting provi
   assert.doesNotMatch(JSON.stringify(result), /raw database details/i);
 });
 
+test("password reset stays safe when recording a provider failure itself fails", async () => {
+  const { service, staff, identityActions } = fixture({
+    provider: {
+      resolveUser: async () => {
+        throw Object.assign(new Error("provider outage"), { code: "PROVIDER_UNAVAILABLE" });
+      },
+    },
+  });
+  staff.set(targetId, {
+    id: targetId,
+    email: "target@example.test",
+    auth_user_id: "auth-target",
+    active: true,
+  });
+  identityActions.markIdentityActionRetryable = async () => {
+    throw new Error("transient connection reset while recording the failure");
+  };
+
+  const result = await service.sendStaffPasswordReset({ staffId: targetId }, admin, request);
+
+  assert.equal(result.accepted, false);
+  assert.equal(result.requestId, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+});
+
 test("role changes delegate to the protected existing transaction and emit sanitized lifecycle audit", async () => {
   const { service, calls } = fixture();
   const result = await service.changeStaffRoles(
@@ -601,6 +652,97 @@ test("suspension preserves local deactivation when revocation fails, while react
   assert.equal(absent.calls.activeChanges.length, 0);
 });
 
+test("suspension still revokes sessions if action tracking cannot begin", async () => {
+  const suspension = fixture();
+  suspension.staff.set(targetId, {
+    id: targetId,
+    email: "target@example.test",
+    auth_user_id: "auth-target",
+    active: true,
+  });
+  suspension.identityActions.beginIdentityAction = async () => {
+    throw new Error("action store unavailable");
+  };
+
+  const result = await suspension.service.changeStaffActive(
+    { staffId: targetId, active: false },
+    admin,
+    request,
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(suspension.calls.activeChanges[0].input.active, false);
+  assert.equal(suspension.calls.provider.at(-1).method, "revoke");
+  assert.equal(suspension.calls.audit.at(-2).action, "staff.session_revocation");
+  assert.equal(suspension.calls.audit.at(-2).outcome, "success");
+  assert.equal(suspension.calls.audit.at(-1).action, "staff.suspended");
+});
+
+test("successful session revocation remains successful if action finalization fails", async () => {
+  const suspension = fixture();
+  suspension.staff.set(targetId, {
+    id: targetId,
+    email: "target@example.test",
+    auth_user_id: "auth-target",
+    active: true,
+  });
+  let finalizationAttempts = 0;
+  suspension.identityActions.markIdentityActionSucceeded = async () => {
+    finalizationAttempts += 1;
+    throw new Error("action store unavailable");
+  };
+
+  const result = await suspension.service.changeStaffActive(
+    { staffId: targetId, active: false },
+    admin,
+    request,
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(suspension.calls.provider.at(-1).method, "revoke");
+  assert.equal(finalizationAttempts, 1);
+  assert.equal(suspension.calls.audit.at(-2).action, "staff.session_revocation");
+  assert.equal(suspension.calls.audit.at(-2).outcome, "success");
+  assert.equal(
+    suspension.calls.actions.some((call) => call.method === "retryable"),
+    false,
+  );
+});
+
+test("suspension keeps a safe revocation failure when action tracking also fails", async () => {
+  const suspension = fixture({
+    provider: {
+      revokeUserSessions: async () => {
+        throw Object.assign(new Error("private provider details"), {
+          code: "PROVIDER_UNAVAILABLE",
+        });
+      },
+    },
+  });
+  suspension.staff.set(targetId, {
+    id: targetId,
+    email: "target@example.test",
+    auth_user_id: "auth-target",
+    active: true,
+  });
+  suspension.identityActions.beginIdentityAction = async () => {
+    throw new Error("action store unavailable");
+  };
+
+  const result = await suspension.service.changeStaffActive(
+    { staffId: targetId, active: false },
+    admin,
+    request,
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(suspension.calls.activeChanges[0].input.active, false);
+  assert.equal(suspension.calls.audit.at(-2).action, "staff.session_revocation");
+  assert.equal(suspension.calls.audit.at(-2).outcome, "failure");
+  assert.equal(suspension.calls.audit.at(-2).metadata.safeErrorCode, "PROVIDER_UNAVAILABLE");
+  assert.equal(suspension.calls.audit.at(-1).action, "staff.suspended");
+  assert.doesNotMatch(JSON.stringify(result), /private provider details|action store unavailable/);
+});
 test("default lifecycle dependencies defer unrelated admin and audit modules", async () => {
   assert.equal(typeof lifecycleModule.createDefaultStaffLifecycleDependencies, "function");
 
@@ -622,4 +764,374 @@ test("default lifecycle dependencies defer unrelated admin and audit modules", a
   assert.equal(typeof dependencies.updateStaffRoles, "function");
   assert.equal(typeof dependencies.setStaffActive, "function");
   assert.equal(typeof dependencies.writeAudit, "function");
+});
+
+test("session revocation deletes neon_auth.session rows instead of calling the provider's admin API", async () => {
+  // POST /admin/revoke-user-sessions requires a browser session cookie this
+  // server can never hold (Neon's docs state admin ops are cookie-session
+  // only; every forwarded credential was rejected 401 live). The endpoint's
+  // entire server-side effect is internalAdapter.deleteSessions(userId) -- a
+  // delete on the same neon_auth.session table this database holds -- so the
+  // direct delete is equivalent, and strictly better than the always-401 call.
+  assert.equal(typeof lifecycleModule.createNeonAuthSessionRevoker, "function");
+
+  const queries = [];
+  const revoke = lifecycleModule.createNeonAuthSessionRevoker(async (statement, params) => {
+    queries.push({ statement, params });
+    return [];
+  });
+
+  await revoke({ userId: "auth-target", request: new Request("https://earnest.test/x") });
+
+  assert.match(queries[0].statement, /DELETE FROM neon_auth\.session/);
+  assert.match(queries[0].statement, /"userId" = \$1/);
+  assert.deepEqual(queries[0].params, ["auth-target"]);
+
+  const broken = lifecycleModule.createNeonAuthSessionRevoker(async () => {
+    throw new Error("raw database details must not escape");
+  });
+  await assert.rejects(
+    () => broken({ userId: "auth-any", request: new Request("https://earnest.test/x") }),
+    (error) => error.code === "PROVIDER_UNAVAILABLE" && !/raw database/.test(error.message),
+  );
+});
+
+test("a legacy terminal invitation failure no longer bricks the member permanently", async () => {
+  // Production evidence: Neon Auth's organization plugin is disabled on this
+  // instance, so POST /organization/invite-member answered 404 ->
+  // PROVIDER_INVITATION_NOT_FOUND -> markIdentityActionTerminal. A terminal
+  // row then blocked BOTH paths with no escape hatch: resend threw
+  // 400 "Invitation is not available to resend." (surfaced as 這項團隊操作未能執行)
+  // and re-inviting hit the same idempotency key and returned "failed"
+  // forever. Invitations are recorded locally now, so no provider can declare
+  // one permanently gone -- the terminal guard only poisons legacy rows.
+  const { service, staff, latestActions } = fixture();
+  staff.set(targetId, {
+    id: targetId,
+    email: "kevinfong@example.test",
+    auth_user_id: null,
+    active: true,
+  });
+  latestActions.set(targetId, [
+    {
+      action: "invite",
+      state: "terminal_failure",
+      created_at: "2026-08-20T00:00:00.000Z",
+      retry_after: null,
+      provider_expires_at: null,
+    },
+  ]);
+
+  const result = await service.resendStaffInvitation({ staffId: targetId }, admin, request);
+
+  assert.equal(result.accepted, true);
+});
+
+test("timestamp columns returned as Date objects still resolve the latest action", async () => {
+  // The Neon driver returns timestamptz as Date objects, not strings -- which
+  // is why db.server.ts's dateOrNull tests `value instanceof Date`, and why the
+  // sibling helpers (staff-identity-actions' timestampOrNull, admin-team's
+  // dateString) all coerce with new Date(String(value)). latestActionFor was
+  // the one place demanding `typeof row.created_at === "string"`, so in
+  // production it returned null for EVERY row. resend then saw no prior action
+  // at all and threw 400 "Invitation is not available to resend."
+  // (這項團隊操作未能執行) for a member who plainly had been invited.
+  const { service, staff, latestActions } = fixture();
+  staff.set(targetId, {
+    id: targetId,
+    email: "kevinfong@example.test",
+    auth_user_id: null,
+    active: true,
+  });
+  latestActions.set(targetId, [
+    {
+      action: "invite",
+      state: "retryable_failure",
+      created_at: new Date("2026-08-15T00:00:00.000Z"),
+      retry_after: null,
+      provider_expires_at: null,
+    },
+  ]);
+
+  const result = await service.resendStaffInvitation({ staffId: targetId }, admin, request);
+
+  assert.equal(result.accepted, true);
+});
+
+test("invitations are recorded locally without any provider HTTP call", async () => {
+  // No server-side credential exists for /organization/invite-member (Neon
+  // docs: cookie-session only), and even an authenticated call only emails if
+  // the hosted service configured sendInvitationEmail. Access never depended
+  // on the provider invitation anyway: the staff row is committed before the
+  // provider call, and auth.server.ts binds the account by verified email at
+  // first sign-up. Invitations are therefore recorded locally; the UI tells
+  // the admin to share the sign-up link.
+  assert.equal(typeof lifecycleModule.createLocalStaffInvitation, "function");
+
+  const invite = lifecycleModule.createLocalStaffInvitation();
+  const result = await invite({
+    email: "new@example.test",
+    organizationId: "",
+    request: new Request("https://earnest.test/x"),
+  });
+
+  assert.deepEqual(result, { state: "sent", expiresAt: null });
+});
+
+test("identity resolution reads neon_auth.user locally instead of calling the provider's admin API", async () => {
+  // Every credential shape forwarded to Neon Auth's /admin/get-user has been
+  // rejected 401 in production (three distinct attempts, all captured live).
+  // The endpoint is redundant anyway: Neon Auth syncs its user table into this
+  // database, and auth.server.ts already treats neon_auth."user" as
+  // authoritative -- including emailVerified. Identity resolution must not
+  // depend on the provider's HTTP admin surface at all.
+  assert.equal(typeof lifecycleModule.createNeonAuthUserResolver, "function");
+
+  const queries = [];
+  const resolveUser = lifecycleModule.createNeonAuthUserResolver(async (statement, params) => {
+    queries.push({ statement, params });
+    return [
+      { id: "auth-target", email: "target@example.test", name: "Target", email_verified: true },
+    ];
+  });
+
+  const identity = await resolveUser({
+    authUserId: "auth-target",
+    request: new Request("https://earnest.test/admin/team"),
+  });
+
+  assert.deepEqual(identity, {
+    id: "auth-target",
+    email: "target@example.test",
+    name: "Target",
+    emailVerified: true,
+  });
+  assert.match(queries[0].statement, /FROM neon_auth\."user"/);
+  assert.deepEqual(queries[0].params, ["auth-target"]);
+
+  const missing = lifecycleModule.createNeonAuthUserResolver(async () => []);
+  await assert.rejects(
+    () => missing({ authUserId: "auth-gone", request: new Request("https://earnest.test/x") }),
+    (error) => error.code === "PROVIDER_IDENTITY_NOT_FOUND",
+  );
+
+  const broken = lifecycleModule.createNeonAuthUserResolver(async () => {
+    throw new Error("raw database details must not escape");
+  });
+  await assert.rejects(
+    () => broken({ authUserId: "auth-any", request: new Request("https://earnest.test/x") }),
+    (error) => error.code === "PROVIDER_UNAVAILABLE" && !/raw database/.test(error.message),
+  );
+});
+
+// `dependencies.requestId ?? crypto.randomUUID` (no dependencies.requestId
+// override -- i.e. the real default path createDefaultStaffLifecycleDependencies
+// takes in production) stores the *unbound* method reference. Calling it later as
+// a bare `nextRequestId()` detaches it from `crypto`, which a spec-strict WebCrypto
+// implementation rejects with "Illegal invocation" / "Value of \"this\" must be of
+// type Crypto" -- exactly the error a live production request returned (captured
+// from the raw seroval response body of a real `/admin/team` password-reset call).
+// V8 as embedded in plain `node --test` does not enforce this (`crypto.randomUUID`
+// works fine detached there), which is exactly why this survived: every existing
+// fixture in this file also overrides `requestId`, so the buggy fallback line was
+// never exercised by any test, local run, or the discrepancy never surfaced until
+// production. This test does not rely on the local runtime being strict -- it
+// stubs `globalThis.crypto` with a wrapper that enforces the same branding a
+// spec-compliant Crypto interface does, so it fails on the current code
+// regardless of which V8 build runs it.
+test("lifecycle actions generate a request id without depending on crypto.randomUUID's `this` binding", async () => {
+  const realCrypto = globalThis.crypto;
+  // A Proxy wrapping the real crypto object can't simulate this: `this` inside a
+  // trapped method is the Proxy itself, not `target`, so even a correctly-bound
+  // `crypto.randomUUID()` call would appear to fail. Use a plain branded object
+  // instead -- the same shape a spec-strict native Crypto class enforces via an
+  // internal slot: only a call whose receiver *is* this exact object passes.
+  const strictCrypto = {
+    randomUUID() {
+      if (this !== strictCrypto) {
+        throw new TypeError('Value of "this" must be of type Crypto');
+      }
+      return realCrypto.randomUUID();
+    },
+  };
+  Object.defineProperty(globalThis, "crypto", { value: strictCrypto, configurable: true });
+  try {
+    const { service, staff } = fixture({ requestId: undefined });
+    staff.set(targetId, {
+      id: targetId,
+      email: "target@example.test",
+      auth_user_id: "auth-target",
+      active: true,
+    });
+
+    const result = await service.sendStaffPasswordReset({ staffId: targetId }, admin, request);
+
+    assert.equal(result.accepted, true);
+    assert.equal(typeof result.requestId, "string");
+    assert.ok(result.requestId.length > 0);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", { value: realCrypto, configurable: true });
+  }
+});
+
+test("linking binds an invited member to the Neon Auth account registered with the same email", async () => {
+  // Manual and automatic staff binding require the same verified-email evidence.
+  const queries = [];
+  const { service, calls } = fixture({
+    queryRows: async (statement, params = []) => {
+      queries.push({ statement, params });
+      if (statement.includes("FROM staff_users") && statement.includes("WHERE id")) {
+        return [
+          { id: targetId, email: "kevinfong@example.test", auth_user_id: null, active: true },
+        ];
+      }
+      if (statement.includes('neon_auth."user"'))
+        return [{ id: "auth-kevin", email_verified: true }];
+      if (statement.includes("UPDATE staff_users")) return [{ id: targetId }];
+      return [];
+    },
+  });
+
+  const result = await service.linkStaffIdentity({ staffId: targetId }, admin, request);
+
+  assert.deepEqual(result, {
+    ok: true,
+    emailVerified: true,
+    requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  });
+  const lookup = queries.find((query) => query.statement.includes('neon_auth."user"'));
+  assert.match(lookup.statement, /lower\(email\) = lower\(\$1\)/);
+  assert.deepEqual(lookup.params, ["kevinfong@example.test"]);
+  const update = queries.find((query) => query.statement.includes("UPDATE staff_users"));
+  assert.match(update.statement, /auth_user_id IS NULL/);
+  assert.deepEqual(update.params, ["auth-kevin", targetId]);
+  assert.equal(calls.audit.at(-1).action, "staff.identity_linked");
+  assert.equal(calls.audit.at(-1).permission, "staff.manage");
+  assert.equal(calls.audit.at(-1).outcome, "success");
+  assert.deepEqual(calls.audit.at(-1).metadata, { emailVerified: true });
+});
+
+test("linking refuses without a registered account, for an already-linked member, and for an account owned by another member", async () => {
+  const cases = [
+    {
+      name: "no account",
+      member: { auth_user_id: null },
+      neonUser: [],
+      conflict: [],
+      status: 404,
+      body: "account-not-found",
+    },
+    {
+      name: "email not verified",
+      member: { auth_user_id: null },
+      neonUser: [{ id: "auth-kevin", email_verified: false }],
+      conflict: [],
+      status: 403,
+      body: "email-unverified",
+    },
+    {
+      name: "already linked",
+      member: { auth_user_id: "auth-existing" },
+      neonUser: [{ id: "auth-kevin", email_verified: true }],
+      conflict: [],
+      status: 409,
+      body: "already-linked",
+    },
+    {
+      name: "account owned by another member",
+      member: { auth_user_id: null },
+      neonUser: [{ id: "auth-kevin", email_verified: true }],
+      conflict: [{ id: "99999999-9999-4999-8999-999999999999" }],
+      status: 409,
+      body: "account-already-linked",
+    },
+  ];
+  for (const testCase of cases) {
+    const { service, calls } = fixture({
+      queryRows: async (statement) => {
+        if (statement.includes("FROM staff_users") && statement.includes("WHERE id")) {
+          return [
+            { id: targetId, email: "kevinfong@example.test", active: true, ...testCase.member },
+          ];
+        }
+        if (statement.includes('neon_auth."user"')) return testCase.neonUser;
+        if (statement.includes("WHERE auth_user_id = $1")) return testCase.conflict;
+        if (statement.includes("UPDATE staff_users")) {
+          return assert.fail(`${testCase.name}: must not write`);
+        }
+        return [];
+      },
+    });
+    const error = await service.linkStaffIdentity({ staffId: targetId }, admin, request).then(
+      () => null,
+      (reason) => reason,
+    );
+    assert.ok(error instanceof Response, `${testCase.name}: expected a Response`);
+    assert.equal(error.status, testCase.status, testCase.name);
+    assert.equal(await error.text(), testCase.body, testCase.name);
+    assert.equal(
+      calls.audit.some((entry) => entry.action === "staff.identity_linked"),
+      false,
+      `${testCase.name}: no audit row for a refused link`,
+    );
+  }
+
+  const { service } = fixture();
+  await assert.rejects(
+    () => service.linkStaffIdentity({ staffId: targetId }, manager, request),
+    (error) => error instanceof Response && error.status === 403,
+  );
+});
+
+test("duty manager change writes the flag and its audit row in one statement", async () => {
+  const statements = [];
+  const { service, calls } = fixture({
+    queryRows: async (statement, params = []) => {
+      statements.push({ statement, params });
+      return [{ id: targetId, is_duty_manager: true }];
+    },
+  });
+  const version = "2026-08-16T01:00:00.456Z";
+  const result = await service.changeStaffDutyManager(
+    { staffId: targetId, isDutyManager: true, expectedVersion: version },
+    admin,
+    request,
+  );
+  assert.deepEqual(result, {
+    isDutyManager: true,
+    requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  });
+  assert.equal(statements.length, 1, "exactly one statement");
+  const { statement, params } = statements[0];
+  assert.match(statement, /UPDATE staff_users SET is_duty_manager/);
+  assert.match(statement, /INSERT INTO ops_audit_logs/);
+  assert.match(statement, /staff\.duty_manager_changed/);
+  assert.deepEqual(params, [targetId, true, version, admin.staffId, result.requestId]);
+  assert.equal(calls.transactions.length, 0);
+  assert.equal(calls.audit.length, 0, "the audit row is not a separate best-effort write");
+});
+
+test("duty manager change is admin-only and a stale version returns 409 and writes nothing", async () => {
+  let queries = 0;
+  const { service } = fixture({
+    queryRows: async () => {
+      queries += 1;
+      return [];
+    },
+  });
+  const input = {
+    staffId: targetId,
+    isDutyManager: true,
+    expectedVersion: "2026-08-16T01:00:00.456Z",
+  };
+  await assert.rejects(
+    () => service.changeStaffDutyManager(input, manager, request),
+    (error) => error instanceof Response && error.status === 403,
+  );
+  assert.equal(queries, 0, "a non-admin never reaches the database");
+  const stale = await service.changeStaffDutyManager(input, admin, request).catch((e) => e);
+  assert.ok(stale instanceof Response);
+  assert.equal(stale.status, 409);
+  assert.equal(await stale.text(), "STAFF_CHANGED");
+  assert.equal(queries, 1);
 });

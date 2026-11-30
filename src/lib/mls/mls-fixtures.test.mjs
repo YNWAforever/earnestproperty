@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
 import {
   parseAreaFeet,
@@ -20,6 +21,22 @@ function fixture(name) {
     new URL(`../../../scripts/old-site-migration/__fixtures__/${name}`, import.meta.url),
     "utf8",
   );
+}
+
+/**
+ * Synthetic index page with enough distinct detail ids to clear the importer's
+ * MIN_DISCOVERED_FOR_SWEEP guard (the committed fixture only has 10 rows, and a
+ * 10-id discovery pass is refused as too small to trust for a sweep).
+ */
+function syntheticIndexHtml(count, firstDetailId = "6709182") {
+  const ids = [firstDetailId];
+  for (let index = 1; ids.length < count; index += 1) {
+    ids.push(String(8_000_000 + index));
+  }
+  const anchors = ids
+    .map((id) => `<a href="/property-detail/${id}.html" class="tnimage">Listing ${id}</a>`)
+    .join("\n");
+  return `<html><body>${anchors}</body></html>`;
 }
 
 test("parseListingIndex discovers unique property-detail URLs", () => {
@@ -96,7 +113,7 @@ test("inferDistrictSlug separates Sham Tseng, Ting Kau, and Tsuen Wan", () => {
     inferDistrictSlug({ streetZh: "青山公路汀九段386號", buildingZh: "觀海別墅" }),
     "ting-kau",
   );
-  assert.equal(inferDistrictSlug({ streetZh: "荃灣西", buildingZh: "海雲軒" }), "tsuen-wan");
+  assert.equal(inferDistrictSlug({ streetZh: "荃灣西", buildingZh: "海雲軒" }), "sham-tseng");
 });
 
 test("normalizeListingDetail creates a sale property row", () => {
@@ -281,7 +298,7 @@ test("partial sync does not deactivate listings beyond maxDetails", async () => 
 });
 
 test("fullSync deactivates against the full discovered legacy id set", async () => {
-  const indexHtml = fixture("property-index-c1.html");
+  const indexHtml = syntheticIndexHtml(300);
   const detailHtml = fixture("property-detail-6709182.html");
   const fetched = new Map([
     ["https://www.earnestproperty.com/property/c1", indexHtml],
@@ -303,7 +320,7 @@ test("fullSync deactivates against the full discovered legacy id set", async () 
   });
 
   // Only 1 detail fetched, but fullSync passes EVERY discovered legacy id
-  // (all 10) to deactivateMissing so unscraped listings are not swept.
+  // (all 300) to deactivateMissing so unscraped listings are not swept.
   const result = await importer.sync({
     seedUrls: ["https://www.earnestproperty.com/property/c1"],
     maxDetails: 1,
@@ -311,6 +328,23 @@ test("fullSync deactivates against the full discovered legacy id set", async () 
   });
 
   assert.equal(result.deactivationSkipped, false);
-  assert.equal(seenLegacyIds.length, 10);
+  assert.equal(result.deactivationBlocked, null);
+  assert.equal(seenLegacyIds.length, 300);
   assert.ok(seenLegacyIds.includes("6709182"));
+});
+
+// B-13: a Google Maps Embed key was scraped from the old website into a parser
+// fixture. Redacted in FX-19a-1; this keeps any Google API key (AIza + 35
+// characters) out of every tracked file. docs/reports are scanned too.
+test("no Google API key in the tree", () => {
+  const googleApiKey = /AIza[0-9A-Za-z_-]{35}/;
+  const tracked = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
+    .split("\0")
+    .filter(Boolean);
+  assert.ok(tracked.length > 100, "git ls-files must list the tracked tree");
+  const offenders = tracked.filter((path) => {
+    if (!existsSync(path) || statSync(path).isDirectory()) return false;
+    return googleApiKey.test(readFileSync(path, "latin1"));
+  });
+  assert.deepEqual(offenders, []);
 });

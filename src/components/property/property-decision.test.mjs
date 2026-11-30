@@ -90,6 +90,30 @@ test("browser inquiry payload allow-lists fields and cannot select an agent", as
   assert.equal("assigned_agent_id" in payload, false);
 });
 
+test("browser inquiry payload carries only the explicitly chosen correspondent agent", async () => {
+  const { buildPropertyInquiryPayload } = await import(moduleUrl);
+  const base = {
+    form: {
+      name: "陳先生",
+      phone: "9123 4567",
+      email: "",
+      message: "",
+      agent_id: "attacker-selected-agent",
+    },
+    propertyId: "11111111-1111-4111-8111-111111111111",
+    consentWhatsapp: false,
+  };
+
+  assert.equal("agentId" in buildPropertyInquiryPayload(base), false);
+  assert.equal(
+    buildPropertyInquiryPayload({ ...base, agentId: "22222222-2222-4222-8222-222222222222" })
+      .agentId,
+    "22222222-2222-4222-8222-222222222222",
+  );
+  // The free-form form fields still never leak into the payload.
+  assert.equal("agent_id" in buildPropertyInquiryPayload({ ...base, agentId: "" }), false);
+});
+
 test("property layout renders mobile contact immediately after media without duplicating the form", async () => {
   assert.equal(existsSync(layoutModuleUrl), true, "property media/contact layout must exist");
   const { PropertyMediaContactLayout } = await import(layoutModuleUrl);
@@ -153,7 +177,7 @@ test("property route keeps the full decision and discovery feature set", () => {
     "hasMap",
     "txns.length > 0",
     "similar.length > 0",
-    "handleSubmit",
+    "<PropertyInquiryForm",
     'type="application/ld+json"',
     "RealEstateListing",
     'property: "og:image"',
@@ -161,13 +185,96 @@ test("property route keeps the full decision and discovery feature set", () => {
     assert.equal(route.includes(contract), true, `property route must preserve ${contract}`);
   }
 
+  // The enquiry form moved out of the route into its own component; focusInquiry() in the
+  // route still depends on its `id="name"` input and the submit handler must stay wired.
+  const inquiryForm = readFileSync(new URL("./PropertyInquiryForm.tsx", import.meta.url), "utf8");
+  assert.match(inquiryForm, /async function handleSubmit/);
+  assert.match(inquiryForm, /<Input id="name" name="name"/);
+
   assert.match(actions, /calculateMortgage\(\{ price \}\)/);
   assert.match(actions, /decision\.hasMortgagePrice && price !== null/);
   assert.match(actions, /輸入樓價、按揭成數及年期，快速估算置業預算。/);
   assert.match(actions, /開啟按揭計算機/);
-  assert.match(actions, /bottom-16/);
-  assert.doesNotMatch(actions, /bottom-0/);
-  assert.match(liveAgent, /fixed bottom-4 right-4/);
+  // Bar position and the chat slot are pinned by the dedicated test below.
+  assert.match(liveAgent, /DialogPrimitive\.Trigger/);
   assert.match(route, /暫時未能載入樓盤資料，請稍後再試。/);
   assert.doesNotMatch(route, /\{error\.message\}/);
+});
+
+// FX-16 F-07: the bar used to float at bottom-16 so it sat above the 問樓助手
+// pill, stacking 121 px of chrome over the gallery. It now sits on the safe
+// area at bottom-0 and keeps a right slot that the docked chat icon fills.
+test("the property bar sits at bottom-0 with the same launcher slot", () => {
+  const actions = readFileSync(new URL("./PropertyDecisionActions.tsx", import.meta.url), "utf8");
+  const route = readFileSync(
+    new URL("../../routes/property.$listingNo.tsx", import.meta.url),
+    "utf8",
+  );
+  const bar = actions.match(/<div\s+className="([^"]*)"\s+data-property-mobile-actions/)?.[1] ?? "";
+  assert.match(bar, /fixed inset-x-0 bottom-0/, "the bar must touch the viewport bottom");
+  assert.doesNotMatch(bar, /bottom-16/, "the old 64 px float covered the gallery CTAs");
+  assert.match(
+    bar,
+    /pb-\[calc\(0\.5rem\+env\(safe-area-inset-bottom\)\)\]/,
+    "the home indicator must not sit on the buttons",
+  );
+  assert.match(bar, /pr-\[3\.75rem\]/, "44 px icon + 12 px edge + 4 px gap for the chat icon");
+  assert.match(bar, /lg:hidden/);
+  // Below 420 px the three leading icons drop so 「WhatsApp」 fits a 89 px column at 360 px.
+  assert.equal(actions.match(/className="[^"]*\bhidden\b[^"]*\bmin-\[420px\]:inline"/g)?.length, 3);
+  // The route no longer reserves 128 px of its own; the root reserves the bar's height.
+  assert.doesNotMatch(route, /pb-32/);
+  // The launcher docks only beside a bar that is really in the DOM. The property bar
+  // carries the marker; the sold/rented branch renders PropertyUnavailableNotice and no
+  // bar, so the launcher stays main's labelled pill there (as do not-found and error).
+  assert.match(actions, /data-property-mobile-actions\s+\{\.\.\.mobileActionBarAttribute\}/);
+  assert.match(route, /isUnavailable \? \(\s*<PropertyUnavailableNotice/);
+  assert.doesNotMatch(route, /mobileActionBarAttribute|StickyWhatsAppBar/);
+});
+
+test("property.$listingNo.tsx sanitizes title/description/address before rendering (DR-4)", () => {
+  const route = readFileSync(
+    new URL("../../routes/property.$listingNo.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(route, /import \{[\s\S]*?sanitizeListingText[\s\S]*?\} from "@\/lib\/format"/);
+  // At least one call site per field family, not an exhaustive count -- the
+  // goal is catching a future raw-interpolation regression, not pinning the
+  // exact number of call sites (title/description/address each have several).
+  assert.match(route, /sanitizeListingText\(publicPropertyTitle\(property\)\)/);
+  assert.match(route, /sanitizeListingText\(property\.description\)/);
+  assert.match(route, /sanitizeListingText\(property\.address\)/);
+  assert.match(route, /sanitizeListingText\(publicPropertyTitle\(listing\)\)/);
+  // A blank title is worse than an unsanitized one -- title always falls back
+  // to the raw value, never to an empty string.
+  assert.match(
+    route,
+    /sanitizeListingText\(publicPropertyTitle\(property\)\) \?\? property\.title_zh/,
+  );
+  // A missing/malformed description must show a real fallback, not a blank
+  // paragraph or the literal word "null". The detail copy component owns
+  // that fallback; the route passes the already-sanitized description.
+  assert.match(route, /description=\{safeDescription\}/);
+  const copy = readFileSync(new URL("./PropertyDetailCopy.tsx", import.meta.url), "utf8");
+  assert.match(copy, /description \?\? "暫無詳細描述"/);
+});
+
+test("the payload carries a valid listing number and drops an invalid one", async () => {
+  const { buildPropertyInquiryPayload } = await import(moduleUrl);
+  const base = {
+    form: { name: "陳先生", phone: "9123 4567", email: "", message: "" },
+    propertyId: "11111111-1111-4111-8111-111111111111",
+    consentWhatsapp: false,
+  };
+
+  assert.equal(
+    buildPropertyInquiryPayload({ ...base, listingNo: "EP12345-R" }).listingNo,
+    "EP12345-R",
+  );
+  for (const listingNo of ["樓盤 A 12", "", "-A", undefined, null, 12345]) {
+    const payload = buildPropertyInquiryPayload({ ...base, listingNo });
+    assert.equal("listingNo" in payload, false, String(listingNo));
+    assert.equal(payload.property_id, base.propertyId);
+  }
 });

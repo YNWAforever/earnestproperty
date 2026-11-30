@@ -1,48 +1,48 @@
+import {
+  publicPropertyNo,
+  propertyPriceSummary,
+  propertyDealLabel,
+  publicPropertyTitle,
+} from "@/lib/property-public";
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { Bath, Bed, Maximize2, MessageCircle } from "lucide-react";
 
+import { AppImage } from "@/components/media/AppImage";
 import { Button } from "@/components/ui/button";
 import { whatsappUrl } from "@/config/site";
+import { sanitizeListingText } from "@/lib/format";
 import type { CorridorInventory as CorridorInventoryData, ListingRow } from "@/lib/queries";
 
 type ListingsDeal = "all" | "sale" | "rent";
 
 function formatPrice(row: ListingRow) {
-  if (row.deal_type === "rent") {
-    return row.rent ? `HK$${row.rent.toLocaleString()}/月` : "查詢租金";
-  }
-
-  return row.price ? `HK$${(row.price / 1_000_000).toFixed(2)}M` : "查詢售價";
+  return propertyPriceSummary(row);
 }
 
 function ListingMiniCard({ listing }: { listing: ListingRow }) {
   const cover = listing.images?.[0];
+  const safeTitle = sanitizeListingText(publicPropertyTitle(listing)) ?? listing.title_zh;
 
   return (
     <Link
       to="/property/$listingNo"
-      params={{ listingNo: listing.listing_no }}
+      params={{ listingNo: publicPropertyNo(listing) }}
+      search={{ deal: listing.deal_type === "rent" ? "rent" : "sale" }}
       className="group overflow-hidden rounded-lg border bg-card transition hover:border-primary hover:shadow-card"
     >
       <div className="aspect-[4/3] bg-muted">
-        {cover ? (
-          <img
-            src={cover}
-            alt={listing.title_zh}
-            loading="lazy"
-            decoding="async"
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-            晉誠地產
-          </div>
-        )}
+        <AppImage
+          src={cover}
+          alt={safeTitle}
+          width={400}
+          height={300}
+          className="h-full w-full object-cover"
+        />
       </div>
       <div className="p-4">
         <p className="text-base font-bold text-primary">{formatPrice(listing)}</p>
-        <h3 className="mt-1 line-clamp-1 text-sm font-semibold">{listing.title_zh}</h3>
+        <h3 className="mt-1 line-clamp-1 text-sm font-semibold">{safeTitle}</h3>
         {listing.estates?.name_zh && (
           <p className="mt-1 text-xs text-muted-foreground">{listing.estates.name_zh}</p>
         )}
@@ -88,7 +88,7 @@ function ListingColumn({
         <div>
           <h3 className="text-xl font-semibold text-primary">{title}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            即時真盤：{total.toLocaleString()} 個
+            即時真盤：{total.toLocaleString("zh-HK")} 個
           </p>
         </div>
       </div>
@@ -147,20 +147,24 @@ export function CorridorInventory({
   inventory,
   inquiryText,
   listingsHref,
+  eyebrow = "放盤情報",
+  heading = "即時放盤",
+  description = "放盤數字來自網站已接入的公開真盤資料，實際可睇盤源可 WhatsApp 再確認。",
 }: {
   inventory: CorridorInventoryData;
   inquiryText: string;
   listingsHref: string;
+  eyebrow?: string;
+  heading?: string;
+  description?: string;
 }) {
   return (
     <section className="rounded-lg border bg-card p-5 shadow-card sm:p-6">
       <div className="flex flex-col gap-4 border-b pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-sm font-semibold text-coral">Live Listings</p>
-          <h2 className="mt-1 text-2xl font-bold text-primary">即時放盤</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            放盤數字來自網站已接入的公開真盤資料，實際可睇盤源可 WhatsApp 再確認。
-          </p>
+          <p className="text-sm font-semibold text-coral">{eyebrow}</p>
+          <h2 className="mt-1 text-2xl font-bold text-primary">{heading}</h2>
+          <p className="mt-2 text-sm text-muted-foreground">{description}</p>
         </div>
         <div className="flex flex-wrap gap-3">
           <Button asChild variant="outline">

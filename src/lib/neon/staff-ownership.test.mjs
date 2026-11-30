@@ -6,12 +6,14 @@ import test from "node:test";
 
 import {
   STAFF_HISTORICAL_COLUMNS,
+  STAFF_RECONCILED_COLUMNS,
+  STAFF_HISTORICAL_PAIR_COLUMNS,
   STAFF_OWNERSHIP_COLUMNS,
   staffOwnershipCountSql,
   staffReassignStatements,
 } from "./staff-ownership.ts";
 
-test("ownership covers exactly the six current-assignment columns", () => {
+test("ownership covers exactly the eight current-assignment columns", () => {
   assert.deepEqual(
     STAFF_OWNERSHIP_COLUMNS.map((entry) => `${entry.table}.${entry.column}`).sort(),
     [
@@ -20,6 +22,8 @@ test("ownership covers exactly the six current-assignment columns", () => {
       "inquiries.assigned_agent_id",
       "live_agent_sessions.assigned_agent_id",
       "properties.agent_id",
+      "property_agents.staff_id",
+      "transactions.agent_id",
       "whatsapp_conversations.assigned_agent_id",
     ],
   );
@@ -46,6 +50,20 @@ test("reassignment touches every ownership column and no historical column", () 
       `${historical} records history and must never be reassigned`,
     );
   }
+  for (const { table, column } of STAFF_HISTORICAL_PAIR_COLUMNS) {
+    assert.doesNotMatch(
+      allSql,
+      new RegExp(`\\bUPDATE\\s+${table}\\s+SET\\s+${column}\\b`, "i"),
+      `${table}.${column} is historical evidence and must never be reassigned`,
+    );
+  }
+  for (const { table, column } of STAFF_RECONCILED_COLUMNS) {
+    assert.doesNotMatch(
+      allSql,
+      new RegExp(`UPDATE ${table} SET ${column}\\b`),
+      `${table}.${column} needs separate verification and must never be reassigned`,
+    );
+  }
 });
 
 test("historical columns and ownership columns do not overlap", () => {
@@ -53,9 +71,19 @@ test("historical columns and ownership columns do not overlap", () => {
   for (const historical of STAFF_HISTORICAL_COLUMNS) {
     assert.equal(owned.has(historical), false, `${historical} cannot be both`);
   }
-  // Fourteen distinct names across twenty-one FK occurrences -- several tables
-  // share a name such as `created_by`.
-  assert.equal(STAFF_HISTORICAL_COLUMNS.length, 14);
+  assert.ok(STAFF_HISTORICAL_COLUMNS.includes("updated_by"));
+  assert.ok(STAFF_HISTORICAL_COLUMNS.includes("share_agent_id"));
+  assert.equal(STAFF_HISTORICAL_COLUMNS.length, 28);
+  for (const column of [
+    "property_responsible_staff_id_at_intake",
+    "requested_staff_id_snapshot",
+    "recipient_staff_id",
+    "acknowledged_by",
+    "attended_staff_id",
+    "changed_by",
+    "qualified_by",
+  ])
+    assert.ok(STAFF_HISTORICAL_COLUMNS.includes(column));
 });
 
 test("count SQL pairs each table with its own column, not a copy-pasted one", () => {
@@ -179,22 +207,28 @@ function staffForeignKeysInMigrations(migrationsDir = DEFAULT_MIGRATIONS_DIR) {
       const alterMatch = line.match(/^ALTER TABLE\s+([a-zA-Z0-9_]+)/i);
       if (alterMatch) currentTable = alterMatch[1];
 
-      if (!line.includes("REFERENCES staff_users")) continue;
+      const references = [...line.matchAll(/\bREFERENCES\s+staff_users\b/gi)];
+      if (!references.length) continue;
 
-      // The column name is whatever token sits right before the UUID type.
-      const tokens = line.split(/\s+/);
-      const uuidIndex = tokens.findIndex((token) => token.toLowerCase() === "uuid");
-      const column = uuidIndex > 0 ? tokens[uuidIndex - 1] : null;
-      if (!currentTable || !column) {
+      // Resolve each UUID declaration within its own comma-delimited column.
+      // Taking the first UUID on a compact line would relabel the row's id as
+      // the actor and omit any subsequent staff FK. Fail closed if a reference
+      // cannot be resolved, retaining the schema-classification guard below.
+      const columns = [
+        ...line.matchAll(
+          /\b([a-zA-Z_][a-zA-Z0-9_]*)\s+UUID\b[^,;]*?\bREFERENCES\s+staff_users\b/gi,
+        ),
+      ];
+      if (!currentTable || columns.length !== references.length) {
         throw new Error(
-          `staffForeignKeysInMigrations: could not resolve a table/column for a ` +
+          `staffForeignKeysInMigrations: could not resolve every table/column for a ` +
             `"REFERENCES staff_users" line in ${file}: "${line}". The parser in ` +
             `staff-ownership.test.mjs expects "<column> UUID ... REFERENCES staff_users" inside a ` +
             `CREATE TABLE or ALTER TABLE statement -- fix the parser (or the migration) rather than ` +
             `silently skipping this line.`,
         );
       }
-      refs.push({ table: currentTable, column, file });
+      for (const match of columns) refs.push({ table: currentTable, column: match[1], file });
     }
   }
   return refs;
@@ -240,6 +274,46 @@ test("staffForeignKeysInMigrations resolves a same-line ALTER TABLE ADD COLUMN a
   }
 });
 
+test("staffForeignKeysInMigrations resolves every compact UUID reference without relabelling row identities", () => {
+  const fixtureDir = mkdtempSync(join(tmpdir(), "staff-ownership-compact-"));
+  try {
+    writeFileSync(
+      join(fixtureDir, "0001_compact.sql"),
+      [
+        "CREATE TABLE IF NOT EXISTS previews (",
+        " id uuid PRIMARY KEY DEFAULT gen_random_uuid(),actor_id uuid NOT NULL REFERENCES staff_users(id),",
+        " owner_id UUID REFERENCES staff_users(id),approved_by UUID REFERENCES staff_users(id)",
+        ");",
+        "CREATE TABLE batches (",
+        " idempotency_key uuid UNIQUE NOT NULL,actor_id uuid NOT NULL REFERENCES staff_users(id),reason text NOT NULL",
+        ");",
+      ].join("\n"),
+    );
+    assert.deepEqual(
+      staffForeignKeysInMigrations(fixtureDir).map(({ table, column }) => `${table}.${column}`),
+      ["previews.actor_id", "previews.owner_id", "previews.approved_by", "batches.actor_id"],
+    );
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
+});
+
+test("staffForeignKeysInMigrations fails closed on an unresolved compact reference", () => {
+  const fixtureDir = mkdtempSync(join(tmpdir(), "staff-ownership-unresolved-"));
+  try {
+    writeFileSync(
+      join(fixtureDir, "0001_unresolved.sql"),
+      "CREATE TABLE widgets (id UUID PRIMARY KEY, owner_id TEXT REFERENCES staff_users(id));",
+    );
+    assert.throws(
+      () => staffForeignKeysInMigrations(fixtureDir),
+      /could not resolve every table\/column/,
+    );
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
+});
+
 test("every REFERENCES staff_users column in the schema is classified as ownership or history", () => {
   const schemaRefs = staffForeignKeysInMigrations();
   assert.ok(
@@ -261,7 +335,15 @@ test("every REFERENCES staff_users column in the schema is classified as ownersh
   const unclassified = schemaRefs.filter(({ table, column }) => {
     const isOwnership = ownershipKeys.has(`${table}.${column}`);
     const isHistorical = historicalNames.has(column);
-    return isOwnership === isHistorical; // false/false (missing) or true/true (ambiguous)
+    const reconciled = STAFF_RECONCILED_COLUMNS.some(
+      (r) => r.table === table && r.column === column,
+    );
+    const historicalPair = STAFF_HISTORICAL_PAIR_COLUMNS.some(
+      (r) => r.table === table && r.column === column,
+    );
+    return (
+      Number(isOwnership) + Number(isHistorical) + Number(reconciled) + Number(historicalPair) !== 1
+    ); // false/false (missing) or true/true (ambiguous)
   });
   assert.deepEqual(
     unclassified,

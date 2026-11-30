@@ -5,13 +5,14 @@ import { migrateTestDatabase } from "../../../scripts/test-db/migrate.mjs";
 
 test("branded and organic enquiries retain distinct attribution in the agent's leads list", async () => {
   const url = process.env.TEST_DATABASE_URL;
-  migrateTestDatabase(url);
+  await migrateTestDatabase(url);
   process.env.DATABASE_URL = process.env.DATABASE_URL_UNPOOLED = url;
   const { queryRows } = await import("./db.server.ts");
   const { createWebsiteInquiry, listAdminLeads } = await import("./admin-data.server.ts");
+  const { readAdminPage } = await import("./admin-pagination.server.ts");
   const sharingAgent = randomUUID();
   const listingOwner = randomUUID();
-  const listingNo = `test-${randomUUID()}`;
+  const listingNo = `T${randomUUID().slice(0, 8)}`;
   const propertyId = randomUUID();
   const email = `${randomUUID()}@example.test`;
   const phone = `852${randomInt(60000000, 70000000)}`;
@@ -32,6 +33,8 @@ test("branded and organic enquiries retain distinct attribution in the agent's l
     ]) {
       const { id } = await createWebsiteInquiry({
         name: "Test visitor",
+        property_id: propertyId,
+        submissionId: randomUUID(),
         phone,
         email,
         listingNo,
@@ -52,7 +55,13 @@ test("branded and organic enquiries retain distinct attribution in the agent's l
       [sharingAgent, ["branded", sharingAgent, "Share Agent"]],
       [listingOwner, ["organic", null, null]],
     ]) {
-      const leads = await listAdminLeads({ roles: ["agent"], staffId });
+      const actor = { roles: ["agent"], staffId };
+      const leads = await listAdminLeads(actor);
+      const page = await readAdminPage({ resource: "leads" }, actor);
+      assert.deepEqual(
+        page.rows.map((lead) => [lead.note, lead.share_agent_id, lead.share_agent_name]),
+        [expected],
+      );
       assert.deepEqual(
         leads.map((lead) => [lead.note, lead.share_agent_id, lead.share_agent_name]),
         [expected],

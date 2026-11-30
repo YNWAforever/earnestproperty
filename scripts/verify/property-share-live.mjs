@@ -118,8 +118,8 @@ const listingFilter = process.env.SHARE_VERIFY_LISTING
   : { clause: "true", params: [] };
 
 const [listing] = await sql.query(
-  `SELECT p.listing_no, p.title_zh, assigned.assigned_agent_id
-   FROM properties p
+  `SELECT p.listing_no, member.public_listing_no, p.title_zh, assigned.assigned_agent_id
+   FROM properties p JOIN property_public_members member ON member.property_id=p.id
    LEFT JOIN LATERAL (
      SELECT s.id AS assigned_agent_id
      FROM staff_users s
@@ -136,7 +136,7 @@ if (!listing?.listing_no) {
   process.exit(1);
 }
 
-const listingNo = listing.listing_no;
+const listingNo = listing.public_listing_no;
 
 // Public listing numbers: one fixture that MUST redirect (single active offering
 // under the public number) and one that MUST NOT (several active offerings).
@@ -179,8 +179,8 @@ const [ambiguousFixture = null] = await sql
   )
   .catch(() => []);
 const agentSlug = agent.public_slug;
-const agentPhone = digits(agent.phone);
-const agentWhatsapp = digits(agent.whatsapp || agent.phone);
+const agentPhone = digits(agent.phone).replace(/^852(?=\d{8}$)/, "");
+const agentWhatsapp = digits(agent.whatsapp).replace(/^852(?=\d{8}$)/, "");
 console.log(`fixture agent=${agentSlug} id=${agent.id}`);
 console.log(`fixture listing=${listingNo}`);
 console.log(`target ${base}\n`);
@@ -250,7 +250,7 @@ const brandedHeaders = [...branded.response.headers.entries()]
   .join("\n");
 check(
   "branded response is not publicly cacheable",
-  !/cache-control:[^\r\n]*(s-maxage|max-age)/i.test(brandedHeaders),
+  !/cache-control:[^\r\n]*(?:s-maxage|max-age)=[1-9]/i.test(brandedHeaders),
 );
 
 // --- 2. UUID fallback and deal tolerance ------------------------------------
@@ -283,12 +283,13 @@ check(
   unknown.response.status === 200,
   String(unknown.response.status),
 );
-check("unknown agent falls back to the branch card", count(unknown.html, DUTY_BRANCH_LABEL) >= 1);
-check("unknown agent is not attributed", count(unknown.html, "data-shared-agent-slug") === 0);
 check(
-  "unknown agent does not render the salesman's name",
-  !agent.name_zh || count(unknown.html, agent.name_zh) === 0,
+  "unknown agent retains the ordinary contact heading",
+  [DUTY_BRANCH_LABEL, DUTY_AGENT_LABEL].every(
+    (label) => count(unknown.html, label) === count(plain.html, label),
+  ),
 );
+check("unknown agent is not attributed", count(unknown.html, "data-shared-agent-slug") === 0);
 check(
   "unknown agent keeps the bare canonical",
   canonicals(unknown.html).length === 1 && canonicals(unknown.html)[0] === expectedCanonical,
@@ -357,128 +358,25 @@ if (aliasFixture) {
   console.log("SKIP no unambiguous public listing number fixture");
 }
 if (ambiguousFixture) {
-  const ambiguousProbe = await fetch(`${base}/property/${ambiguousFixture.listing_no}`, {
-    redirect: "manual",
-  });
-  check(
-    "ambiguous public number keeps the listing URL (no redirect)",
-    ambiguousProbe.status === 200,
-    String(ambiguousProbe.status),
-  );
-
-  // Decision 4c (docs/specs/2026-11-29-salesman-property-share-links-development-plan.md):
-  // a multi-offering group number is an internal identifier, not a public URL. This
-  // assertion makes any future aggregate-page work a deliberate change.
-  const ambiguousGroupProbe = await fetch(
-    `${base}/property/${ambiguousFixture.public_listing_no}`,
+  const publicPath = `/property/${ambiguousFixture.public_listing_no}`;
+  const probe = await fetch(
+    `${base}/property/${ambiguousFixture.listing_no}?agent=${encodeURIComponent(agentSlug)}`,
     { redirect: "manual" },
   );
+  const target = new URL(probe.headers.get("location") ?? "", base);
   check(
-    "multi-offering group numbers are not public URLs (decision 4c)",
-    ambiguousGroupProbe.status === 404,
-    String(ambiguousGroupProbe.status),
+    "a grouped offering redirects to its branded public page",
+    probe.status === 301 &&
+      target.pathname === publicPath &&
+      target.searchParams.get("agent") === agentSlug,
   );
-} else {
-  console.log("SKIP no ambiguous public listing number fixture");
-}
-
-// --- 5. Admin alias batch lookup (SELECT-only replica) -----------------------
-// The admin table/detail use this exact query shape to brand links with the
-// canonical public number; assert it agrees with the public redirect rule.
-console.log("\n[admin alias sql]");
-const adminAliasSql = `
-  WITH active_public_group_counts AS (
-    SELECT member.public_listing_no, count(*)::int AS active_members
-    FROM property_public_members member
-    JOIN properties grouped_property ON grouped_property.id = member.property_id
-    WHERE grouped_property.status = 'active'
-    GROUP BY member.public_listing_no
-  )
-  SELECT p.listing_no, member.public_listing_no
-  FROM properties p
-  JOIN property_public_members member ON member.property_id = p.id
-  JOIN active_public_group_counts counts
-    ON counts.public_listing_no = member.public_listing_no
-  WHERE p.status = 'active'
-    AND counts.active_members = 1
-    AND p.listing_no = ANY($1::text[])
-`;
-
-const aliasProbeListingNos = [aliasFixture?.listing_no, ambiguousFixture?.listing_no].filter(
-  Boolean,
-);
-if (aliasProbeListingNos.length > 0) {
-  const rows = await sql.query(adminAliasSql, [aliasProbeListingNos]).catch(() => []);
-  const aliasByListingNo = Object.fromEntries(
-    rows.map((row) => [String(row.listing_no), String(row.public_listing_no)]),
+  const group = await fetchPage(publicPath);
+  check(
+    "the multi-offering public page resolves with a bare canonical",
+    group.response.status === 200 && canonicals(group.html).some((url) => url.endsWith(publicPath)),
   );
-  if (aliasFixture) {
-    check(
-      "admin alias lookup returns the unambiguous public number",
-      aliasByListingNo[aliasFixture.listing_no] === aliasFixture.public_listing_no,
-      JSON.stringify(aliasByListingNo),
-    );
-  }
-  if (ambiguousFixture) {
-    check(
-      "admin alias lookup omits ambiguous groups",
-      aliasByListingNo[ambiguousFixture.listing_no] === undefined,
-      JSON.stringify(aliasByListingNo),
-    );
-  }
-} else {
-  console.log("SKIP no alias fixtures for the admin batch lookup");
 }
-const emptyAliasRows = await sql.query(adminAliasSql, [[]]).catch(() => []);
-check("admin alias lookup returns nothing for an empty request", emptyAliasRows.length === 0);
-
-// --- 6. Lead routing SQL (SELECT-only replica of persistWebsiteInquiry) -----
-console.log("\n[lead routing sql]");
-const routingSql = `
-  WITH resolved_listing AS (
-    SELECT p.id AS property_id, s.id AS assigned_agent_id,
-      CASE WHEN p.deal_type = 'rent' THEN 'renter' ELSE 'buyer' END AS intent
-    FROM properties p
-    LEFT JOIN staff_users s ON s.id = p.agent_id AND s.active = true
-    WHERE p.status = 'active' AND p.listing_no = $1::text
-    LIMIT 1
-  ),
-  shared_agent AS (
-    SELECT s.id
-    FROM staff_users s
-    WHERE $2::uuid IS NOT NULL AND s.id = $2::uuid AND s.active = true
-      AND COALESCE((to_jsonb(s)->>'show_on_website')::boolean, false) = true
-  ),
-  routing AS (
-    SELECT resolved_listing.property_id,
-      COALESCE((SELECT id FROM shared_agent), resolved_listing.assigned_agent_id) AS assigned_agent_id,
-      resolved_listing.intent
-    FROM resolved_listing
-    UNION ALL
-    SELECT NULL::uuid, (SELECT id FROM shared_agent), 'buyer'::text
-    WHERE NOT EXISTS (SELECT 1 FROM resolved_listing)
-  )
-  SELECT * FROM routing
-`;
-
-async function routeLead(sharedAgentId) {
-  const rows = await sql.query(routingSql, [listingNo, sharedAgentId ?? null]);
-  return rows[0];
-}
-
-const routed = await routeLead(agent.id);
-check("valid public agent receives the lead", routed?.assigned_agent_id === agent.id);
-const rejected = await routeLead("00000000-0000-4000-8000-000000000000");
-check(
-  "unknown/hidden agent is never assigned",
-  rejected?.assigned_agent_id === (listing.assigned_agent_id ?? null),
-);
-const organic = await routeLead(null);
-check(
-  "an enquiry without a share link keeps the listing's own routing",
-  organic?.assigned_agent_id === (listing.assigned_agent_id ?? null),
-);
-
+// Database attribution and ownership are checked by test:share-link:db through the real intake.
 // --- summary ---------------------------------------------------------------
 console.log(
   `\n${failures.length === 0 ? "ALL LIVE CHECKS PASSED" : `LIVE FAILURES: ${failures.length}`}`,

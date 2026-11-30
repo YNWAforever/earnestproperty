@@ -17,6 +17,8 @@ artifacts/old-site-migration/
 .tanstack/**
 .nitro
 *.local
+playwright-report/
+test-results/
 
 # Wrangler / Cloudflare
 .wrangler/
@@ -24,6 +26,7 @@ artifacts/old-site-migration/
 .vercel/
 supabase/.temp/
 .worktrees/
+.cache/
 
 # Editor directories and files
 .vscode/*
@@ -44,3 +47,30 @@ supabase/.temp/
 # and individual licence numbers, plus ~37 MB of raw photos. Only the derived,
 # resized web assets under public/ belong in history.
 docs/client-feedback/
+artifacts/mls-sync/
+workers/mls-container/.dev.vars
+workers/mls-container/.wrangler/
+
+# Brainstorm session artifacts (superpowers visual companion)
+.superpowers/
+
+# Contract-test scratch dir: admin-transactions.contract.test.mjs transpiles
+# its module graph to real files here (cleaned up in the test's `after()`);
+# an interrupted run can leave this behind.
+src/lib/neon/.admin-transactions-contract-tmp/
+
+# Local verification logs and review snapshots.
+.audit/
+
+/.private-sync-evidence/
+/.task-logs/
+/.venv-sync/
+
+# npm and package-lock.json are the only installer (Vercel and CI run npm).
+# Keep a local `bun install` from re-adding a second lockfile.
+bun.lockb
+bun.lock
+artifacts/old-site-sync/
+artifacts/old-site-agents/
+artifacts/old-site-locations/
+artifacts/old-site-estate-stats/

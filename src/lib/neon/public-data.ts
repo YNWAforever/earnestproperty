@@ -1,8 +1,12 @@
+import { setResponseHeader } from "@tanstack/react-start/server";
+import { blogNoStoreHeaders } from "../blog/public";
+import { blogRequest } from "./blog-response";
 import { createServerFn } from "@tanstack/react-start";
 
 import type {
   NeonCorridorInventoryInput,
   NeonListingFiltersInput,
+  NeonRecentTransactionsInput,
   NeonSimilarListingsInput,
 } from "./public-data.types";
 
@@ -25,66 +29,85 @@ export const fetchNeonPublicAgentProfileBySlug = createServerFn({ method: "GET" 
  * page loader.
  */
 export const fetchNeonPublicAgentProfileForShare = createServerFn({ method: "GET" })
-  .inputValidator((data: { key: string }) => data)
+  .inputValidator((data: { key: string }) => ({
+    key: typeof data?.key === "string" && data.key.length <= 64 ? data.key : "",
+  }))
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
     return neonData.fetchPublicAgentProfileForShare(data);
   });
+export const fetchNeonBranches = createServerFn({ method: "GET" }).handler(async () => {
+  const neonData = await import("./public-data.server");
+  return neonData.listBranches();
+});
 
 export const searchNeonListings = createServerFn({ method: "GET" })
   .inputValidator((data: NeonListingFiltersInput) => data)
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
-    return neonData.searchListings(data);
+    const result = await neonData.searchListings(data);
+    return (await import("../media/remote-variants.server")).attachRemoteVariantsToSearch(result);
   });
 
 export const fetchNeonCorridorInventory = createServerFn({ method: "GET" })
   .inputValidator((data: NeonCorridorInventoryInput) => data)
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
-    return neonData.fetchCorridorInventory(data);
+    const result = await neonData.fetchCorridorInventory(data);
+    const { attachRemoteVariants } = await import("../media/remote-variants.server");
+    const [saleRows, rentRows] = await Promise.all([
+      attachRemoteVariants(result.saleRows),
+      attachRemoteVariants(result.rentRows),
+    ]);
+    return { ...result, saleRows, rentRows };
   });
 
 export const fetchNeonFeaturedProperties = createServerFn({ method: "GET" })
-  .inputValidator((data: { limit: number }) => data)
+  .inputValidator(
+    (data: {
+      limit: number;
+      order?: "newest" | "promotion";
+      selection?: "28hse-paid" | "propertyhk";
+      districtSlugs?: string[];
+      estateSlugs?: string[];
+      textAliases?: string[];
+      outOfScopeTextAliases?: string[];
+    }) => data,
+  )
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
-    return neonData.fetchFeaturedProperties(data.limit);
+    return (await import("../media/remote-variants.server")).attachRemoteVariants(
+      await neonData.fetchFeaturedProperties(data),
+    );
   });
 
 export const fetchNeonListingsForEstate = createServerFn({ method: "GET" })
   .inputValidator((data: { estateSlug: string; limit: number }) => data)
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
-    return neonData.fetchListingsForEstate(data);
+    return (await import("../media/remote-variants.server")).attachRemoteVariants(
+      await neonData.fetchListingsForEstate(data),
+    );
   });
 
 export const fetchNeonListingsForAgent = createServerFn({ method: "GET" })
   .inputValidator((data: { agentId: string; limit: number }) => data)
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
-    return neonData.fetchListingsForAgent(data);
+    return (await import("../media/remote-variants.server")).attachRemoteVariants(
+      await neonData.fetchListingsForAgent(data),
+    );
   });
 
 export const fetchNeonPropertyByListingNo = createServerFn({ method: "GET" })
   .inputValidator((data: { listingNo: string }) => data)
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
-    return neonData.fetchPropertyByListingNo(data);
-  });
-
-export const fetchNeonPropertyByPublicListingNo = createServerFn({ method: "GET" })
-  // The value comes from the URL path, so it is anonymous input: bound it before it
-  // reaches the query. Public listing numbers are short (the listing-number pattern
-  // allows 40 characters); anything longer is paste noise.
-  .inputValidator((data: { publicListingNo: string }) => ({
-    publicListingNo: String(data?.publicListingNo ?? "")
-      .trim()
-      .slice(0, 64),
-  }))
-  .handler(async ({ data }) => {
-    const neonData = await import("./public-data.server");
-    return neonData.fetchPropertyByPublicListingNo(data);
+    const property = await neonData.fetchPropertyByListingNo(data);
+    if (!property) return null;
+    return (await import("../media/remote-variants.server"))
+      .attachRemoteVariants([property])
+      .then((rows) => rows[0]);
   });
 
 export const fetchNeonPropertyByLegacyDetailId = createServerFn({ method: "GET" })
@@ -98,7 +121,9 @@ export const fetchNeonSimilarListings = createServerFn({ method: "GET" })
   .inputValidator((data: NeonSimilarListingsInput) => data)
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
-    return neonData.fetchSimilarListings(data);
+    return (await import("../media/remote-variants.server")).attachRemoteVariants(
+      await neonData.fetchSimilarListings(data),
+    );
   });
 
 export const fetchNeonListingCountsByEstate = createServerFn({ method: "GET" }).handler(
@@ -118,6 +143,13 @@ export const fetchNeonEstates = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
     return neonData.fetchEstates(data);
+  });
+
+export const fetchNeonEstatesBySlugs = createServerFn({ method: "GET" })
+  .inputValidator((data: { slugs: string[] }) => data)
+  .handler(async ({ data }) => {
+    const neonData = await import("./public-data.server");
+    return neonData.fetchEstatesBySlugs(data);
   });
 
 export const fetchNeonEstateBySlug = createServerFn({ method: "GET" })
@@ -153,14 +185,35 @@ export const fetchNeonEstateTransactions = createServerFn({ method: "GET" })
     return neonData.fetchEstateTransactions(data);
   });
 
+export const fetchNeonRecentTransactions = createServerFn({ method: "GET" })
+  .inputValidator((data: NeonRecentTransactionsInput) => data)
+  .handler(async ({ data }) => {
+    const neonData = await import("./public-data.server");
+    return neonData.fetchRecentTransactions(data);
+  });
+
+export const fetchNeonRecentTransactionsCount = createServerFn({ method: "GET" })
+  .inputValidator((data: Omit<NeonRecentTransactionsInput, "limit" | "offset">) => data)
+  .handler(async ({ data }) => {
+    const neonData = await import("./public-data.server");
+    return neonData.fetchRecentTransactionsCount(data);
+  });
+
 export const fetchNeonPublishedArticles = createServerFn({ method: "GET" }).handler(async () => {
   const neonData = await import("./public-data.server");
-  return neonData.fetchPublishedArticles();
+  for (const [key, value] of Object.entries(blogNoStoreHeaders())) setResponseHeader(key, value);
+  return blogRequest(() => neonData.fetchPublishedArticles());
 });
 
 export const fetchNeonArticleBySlug = createServerFn({ method: "GET" })
   .inputValidator((data: { slug: string }) => data)
   .handler(async ({ data }) => {
     const neonData = await import("./public-data.server");
-    return neonData.fetchArticleBySlug(data);
+    for (const [key, value] of Object.entries(blogNoStoreHeaders())) setResponseHeader(key, value);
+    return blogRequest(() => neonData.fetchArticleBySlug(data));
   });
+
+export const fetchNeonEstateDirectory = createServerFn({ method: "GET" }).handler(async () => {
+  const neonData = await import("./public-data.server");
+  return neonData.fetchEstateDirectory();
+});

@@ -1,4 +1,15 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { adminErrorMessage } from "@/components/admin/admin-error-text";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { aiResultPresentation } from "@/lib/admin/ai-result-presentation";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   CheckCircle2,
@@ -13,7 +24,15 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { staffSessionStore, useStaffSession } from "@/components/admin/staff-session";
 import { AdminConfirmDialog } from "@/components/admin/AdminConfirmDialog";
+import { ForwardedEnquiryForm } from "@/components/admin/whatsapp/ForwardedEnquiryForm";
+import { ForwardedEnquiryEvidence } from "@/components/admin/whatsapp/ForwardedEnquiryEvidence";
+import { RelatedLeadConversations } from "@/components/admin/whatsapp/RelatedLeadConversations";
+import { LeadChatTranscript } from "@/components/admin/LeadChatTranscript";
+import { leadTimelineHasNoFollowUp } from "@/lib/admin/crm-presentation";
+import { LeadContactEditor } from "@/components/admin/whatsapp/LeadContactEditor";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { AdminDetailPanel } from "@/components/admin/AdminDetailPanel";
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
@@ -43,7 +62,16 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
 import { useDirtyCloseGuard, useRouteLeaveGuard } from "@/hooks/use-unsaved-changes-guard";
+import { assignableAgents, bulkAssignableAgents } from "@/lib/admin/lead-assignment";
 import { leadBudgetError } from "@/lib/admin/lead-budget";
+import { formatHkDateTime } from "@/lib/format";
+import { LeadConflictNotice } from "@/components/admin/leads/LeadConflictNotice";
+import {
+  LEAD_CHANGED_MESSAGE,
+  LEAD_CHANGED_NOTE_SAVED_MESSAGE,
+  isLeadChangedError,
+  leadSaveErrorMessage,
+} from "@/lib/admin/lead-save-errors";
 import {
   analyzeAdminLeadAiProfile,
   approveAdminAiTag,
@@ -51,7 +79,7 @@ import {
   fetchAdminAgents,
   fetchAdminLead,
   fetchAdminLeadAiProfile,
-  fetchAdminLeads,
+  fetchAdminPage,
   rejectAdminAiTag,
   bulkUpdateAdminLeads,
   updateAdminLead,
@@ -64,19 +92,39 @@ import type {
   AdminLeadUpdateInput,
 } from "@/lib/neon/admin-data.types";
 
-type LeadStage = "new" | "contacted" | "viewing" | "negotiating" | "closed_won" | "closed_lost";
+import {
+  type LeadStage,
+  stageFilterOptions,
+  stageOptions,
+  stageLabels,
+  intentLabels,
+  intentOptions,
+  sourceLabels,
+  labeledFilterOptions,
+  quickLeadFilter,
+  aiScoreLabel,
+  leadBudgetAmount,
+  leadListingDisplay,
+} from "@/lib/admin/crm-presentation";
+import { ContactIdentityReviewList } from "@/components/admin/leads/ContactIdentityReviewList";
+import { adminAttentionIdentity, adminAttentionStore } from "@/components/admin/admin-attention";
 type OptInFilter = "all" | "yes" | "no";
 
 type LeadFilters = {
   /** Lead id of the open detail panel. Not a filter, but it shares the search
    * schema so one navigate() call can change both. */
   lead?: string;
+  cursor?: string;
   stage: string;
   intent: string;
   source: string;
   agent_id: string;
   optIn: OptInFilter;
   query: string;
+  /** FX-12: the 可能重複客戶 list (admin/manager only) replaces the lead table. */
+  review?: "identity";
+  /** FX-12: the review to highlight, from the inbox's 前往核對 link. */
+  item?: string;
 };
 
 type LeadDraft = {
@@ -99,40 +147,10 @@ const defaultFilters: LeadFilters = {
 };
 
 const bulkErrorLabels: Record<string, string> = {
-  NO_LEADS_SELECTED: "請先選擇至少一個 Lead。",
-  TOO_MANY_LEADS_SELECTED: "一次最多只可更新 200 個 Lead，請分批處理。",
+  NO_LEADS_SELECTED: "請先選擇至少一筆客戶查詢。",
+  TOO_MANY_LEADS_SELECTED: "一次最多只可更新 200 筆客戶查詢，請分批處理。",
   NO_CHANGES_REQUESTED: "請選擇要套用的階段或負責代理。",
-};
-
-const stageOptions: { value: LeadStage; label: string }[] = [
-  { value: "new", label: "新 Lead" },
-  { value: "contacted", label: "跟進" },
-  { value: "viewing", label: "睇樓" },
-  { value: "negotiating", label: "商議中" },
-  { value: "closed_won", label: "成交" },
-  { value: "closed_lost", label: "失敗" },
-];
-
-const stageLabels = Object.fromEntries(stageOptions.map((option) => [option.value, option.label]));
-
-const intentLabels: Record<string, string> = {
-  buyer: "買樓",
-  renter: "租樓",
-  landlord: "放盤",
-  seller: "放售",
-  valuation: "估價",
-};
-
-const intentOptions: { value: string; label: string }[] = Object.entries(intentLabels).map(
-  ([value, label]) => ({ value, label }),
-);
-
-const sourceLabels: Record<string, string> = {
-  website: "網站",
-  whatsapp: "WhatsApp",
-  phone: "電話",
-  referral: "轉介",
-  walk_in: "到店",
+  ASSIGNEE_INACTIVE: "所選同事已停用，不能指派客戶查詢。請選擇其他同事。",
 };
 
 // Filters used to live in local useState, so reload, browser Back from a lead,
@@ -165,6 +183,10 @@ function parseLeadFilters(search: Record<string, unknown>): Partial<LeadFilters>
   if (typeof search.lead === "string" && search.lead.trim()) {
     result.lead = search.lead;
   }
+  if (typeof search.cursor === "string") result.cursor = search.cursor;
+  if (search.review === "identity") result.review = "identity";
+  if (typeof search.item === "string" && /^[0-9a-f-]{36}$/i.test(search.item))
+    result.item = search.item;
   return result;
 }
 
@@ -179,16 +201,58 @@ export const Route = createFileRoute("/admin/leads")({
 // Mirrors the `LIMIT 100` in `listAdminLeads` (src/lib/neon/admin-data.server.ts).
 // Only used to label the row count honestly -- raising it here alone changes
 // nothing, the query is the source of truth.
-const LEAD_ROW_LIMIT = 100;
 
 function AdminLeads() {
   const { user } = useNeonAuth();
+  const { session } = useStaffSession(user?.id ?? null);
+  if (!user || session?.status !== "ok") {
+    return (
+      <AdminShell
+        contentWidth="standard"
+        title="客戶查詢"
+        description="集中處理買樓、租樓及業主估價查詢。"
+      >
+        {null}
+      </AdminShell>
+    );
+  }
+  // Scope resolution can change while Auth keeps the same user object. A new
+  // workspace drops private rows, selections, details and late read callbacks.
+  // Actor-keyed unsent forwarded drafts retain their existing storage boundary.
+  const identity = JSON.stringify([user.id, session.staffId, [...session.roles].sort()]);
+  return <AdminLeadsWorkspace key={identity} identity={identity} />;
+}
+
+function AdminLeadsWorkspace({ identity }: { identity: string }) {
+  const { user } = useNeonAuth();
+  const { session: staffSession } = useStaffSession(user?.id ?? null);
+  // FX-12: 可能重複客戶 is admin/manager only; the server refuses everyone else too.
+  const canReviewIdentity =
+    staffSession?.status === "ok" &&
+    staffSession.roles.some((role) => role === "admin" || role === "manager");
+  const attentionIdentity = adminAttentionIdentity(user?.id ?? null, staffSession);
+  // Read the shell's shared attention counts; the shell owns the polling.
+  const attentionSnapshot = useSyncExternalStore(
+    adminAttentionStore.subscribe,
+    adminAttentionStore.getSnapshot,
+    adminAttentionStore.getSnapshot,
+  );
+  const identityReviewsOpen =
+    attentionSnapshot.identity === attentionIdentity
+      ? (attentionSnapshot.counts?.identityReviewsOpen ?? 0)
+      : 0;
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [totalRows, setTotalRows] = useState(0);
   const [rows, setRows] = useState<AdminLeadRow[] | null>(null);
   const [agents, setAgents] = useState<AdminAgentRow[]>([]);
   const filters: LeadFilters = useMemo(() => ({ ...defaultFilters, ...search }), [search]);
+  const reviewMode = canReviewIdentity && filters.review === "identity";
   const [queryDraft, setQueryDraft] = useState(filters.query);
+  const [queryIsComposing, setQueryIsComposing] = useState(false);
+  const queryCompositionActive = useRef(false);
+  const queryResetRevision = useRef(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkStage, setBulkStage] = useState("");
   const [bulkAgentId, setBulkAgentId] = useState("");
@@ -203,20 +267,37 @@ function AdminLeads() {
   }, [filters.query]);
 
   useEffect(() => {
-    if (queryDraft === filters.query) return;
+    if (queryIsComposing || queryDraft === filters.query) return;
+    const resetRevision = queryResetRevision.current;
     const timer = window.setTimeout(() => {
-      setFilters((current) => ({ ...current, query: queryDraft }), { replace: true });
+      // Composition and explicit reset can arrive before passive cleanup.
+      if (!queryCompositionActive.current && resetRevision === queryResetRevision.current)
+        setFilters((current) => ({ ...current, query: queryDraft }), { replace: true });
     }, 300);
     return () => window.clearTimeout(timer);
-    // setFilters is redeclared each render; depending on it would re-arm the
-    // timer continuously.
+    // Re-arm against the whole filter snapshot so pending text cannot restore
+    // an older stage/agent filter. setFilters is redeclared on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryDraft, filters.query]);
+  }, [queryDraft, filters, queryIsComposing]);
+  function resetFilters() {
+    // Invalidate an already queued callback before the effect cleans up.
+    queryResetRevision.current += 1;
+    queryCompositionActive.current = false;
+    setQueryIsComposing(false);
+    setQueryDraft(defaultFilters.query);
+    setFilters(defaultFilters);
+  }
   function setFilters(
     updater: LeadFilters | ((current: LeadFilters) => LeadFilters),
     options: { replace?: boolean } = {},
   ) {
     const next = typeof updater === "function" ? updater(filters) : updater;
+    if (
+      ["stage", "intent", "source", "agent_id", "optIn", "query"].some(
+        (key) => next[key as keyof LeadFilters] !== filters[key as keyof LeadFilters],
+      )
+    )
+      delete next.cursor;
     void navigate({
       search: parseLeadFilters(next),
       resetScroll: false,
@@ -229,9 +310,20 @@ function AdminLeads() {
   const [error, setError] = useState<string | null>(null);
   const [loadingRows, setLoadingRows] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [forwardBusy, setForwardBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AdminLeadDetail | null>(null);
   const [draft, setDraft] = useState<LeadDraft | null>(null);
+  // The version the draft was loaded from (or last saved as). Not `detail.version`:
+  // addNote refreshes `detail` without touching the draft, which would otherwise
+  // launder a colleague's newer version onto a stale draft.
+  const [draftVersion, setDraftVersion] = useState<string | null>(null);
+  // The draft as loaded, for the dirty check. Not leadToDraft(detail) for the
+  // same reason: after addNote brings in a colleague's change, an untouched
+  // draft must not look edited.
+  const [draftBaseline, setDraftBaseline] = useState<LeadDraft | null>(null);
+  const [conflictLeadId, setConflictLeadId] = useState<string | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [noteBody, setNoteBody] = useState("");
@@ -239,7 +331,7 @@ function AdminLeads() {
   const [mutatingAction, setMutatingAction] = useState<string | null>(null);
   const [aiProfile, setAiProfile] = useState<AdminLeadAiProfile | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
-  // A failed fetch used to render the same 「未有 AI profile」 empty state as a lead
+  // A failed fetch used to render the same 「未有 AI 分析」 empty state as a lead
   // that was simply never analysed, so a broken AI backend looked like normal
   // data and nobody retried.
   const [aiError, setAiError] = useState<string | null>(null);
@@ -247,12 +339,44 @@ function AdminLeads() {
   const listRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
   const aiRequestRef = useRef(0);
+  const aiRunRequestsRef = useRef(new Map<string, string>());
   const selectedIdRef = useRef<string | null>(null);
   const panelOpenRef = useRef(false);
 
-  const canApplyLeadDetail = useCallback((id: string) => {
-    return panelOpenRef.current && selectedIdRef.current === id;
+  const workspaceActiveRef = useRef(true);
+  const workspaceLifetimeRef = useRef(0);
+  useLayoutEffect(() => {
+    workspaceActiveRef.current = true;
+    workspaceLifetimeRef.current += 1;
+    return () => {
+      // Unmount cannot cancel an accepted write, but must stop its next phase.
+      // Layout cleanup also closes the window before deferred passive cleanup.
+      workspaceActiveRef.current = false;
+      workspaceLifetimeRef.current += 1;
+      listRequestRef.current += 1;
+      detailRequestRef.current += 1;
+      aiRequestRef.current += 1;
+      selectedIdRef.current = null;
+      panelOpenRef.current = false;
+    };
   }, []);
+  const isWorkspaceCurrent = useCallback(
+    (lifetime = workspaceLifetimeRef.current) => {
+      const snapshot = staffSessionStore.getSnapshot();
+      const session = snapshot.session;
+      return (
+        workspaceActiveRef.current &&
+        lifetime === workspaceLifetimeRef.current &&
+        session?.status === "ok" &&
+        JSON.stringify([snapshot.userId, session.staffId, [...session.roles].sort()]) === identity
+      );
+    },
+    [identity],
+  );
+  const canApplyLeadDetail = useCallback(
+    (id: string) => isWorkspaceCurrent() && panelOpenRef.current && selectedIdRef.current === id,
+    [isWorkspaceCurrent],
+  );
 
   function resetAiProfileState() {
     aiRequestRef.current += 1;
@@ -265,26 +389,50 @@ function AdminLeads() {
   }
 
   const refreshLeads = useCallback(async () => {
-    if (!user) return;
+    if (!user || !isWorkspaceCurrent()) return;
 
     const requestId = listRequestRef.current + 1;
     listRequestRef.current = requestId;
     setLoadingRows(true);
     try {
-      const data = await fetchAdminLeads();
-      if (requestId !== listRequestRef.current) return;
-      setRows(data as AdminLeadRow[]);
+      const data = await fetchAdminPage({
+        data: {
+          resource: "leads",
+          cursor: filters.cursor,
+          q: filters.query,
+          stage: filters.stage,
+          intent: filters.intent,
+          source: filters.source,
+          agentId: filters.agent_id,
+          optIn: filters.optIn,
+        },
+      });
+      if (requestId !== listRequestRef.current || !isWorkspaceCurrent()) return;
+      setRows(data.rows);
+      setNextCursor(data.nextCursor);
+      setTotalRows(data.total);
       setError(null);
     } catch (err) {
-      if (requestId !== listRequestRef.current) return;
+      if (requestId !== listRequestRef.current || !isWorkspaceCurrent()) return;
       setError(errorText(err));
     } finally {
-      if (requestId === listRequestRef.current) setLoadingRows(false);
+      if (requestId === listRequestRef.current && isWorkspaceCurrent()) setLoadingRows(false);
     }
-  }, [user]);
+  }, [
+    user,
+    isWorkspaceCurrent,
+    filters.cursor,
+    filters.query,
+    filters.stage,
+    filters.intent,
+    filters.source,
+    filters.agent_id,
+    filters.optIn,
+  ]);
 
   const loadLeadAiProfile = useCallback(
     async (id: string) => {
+      if (!isWorkspaceCurrent()) return null;
       const requestId = aiRequestRef.current + 1;
       aiRequestRef.current = requestId;
       setAiError(null);
@@ -293,6 +441,8 @@ function AdminLeads() {
       try {
         const profile = await fetchAdminLeadAiProfile({ data: { leadId: id } });
         if (requestId !== aiRequestRef.current || !canApplyLeadDetail(id)) return null;
+        if (profile.analysis?.status === "pending" && profile.analysis.runId)
+          aiRunRequestsRef.current.set(id, profile.analysis.runId);
         setAiProfile(profile as AdminLeadAiProfile);
         setAiError(null);
         return profile as AdminLeadAiProfile;
@@ -306,11 +456,12 @@ function AdminLeads() {
         if (requestId === aiRequestRef.current && canApplyLeadDetail(id)) setAiLoading(false);
       }
     },
-    [canApplyLeadDetail],
+    [canApplyLeadDetail, isWorkspaceCurrent],
   );
 
   const loadLeadDetail = useCallback(
     async (id: string, options: { resetNote?: boolean; closeOnError?: boolean } = {}) => {
+      if (!isWorkspaceCurrent()) return null;
       const requestId = detailRequestRef.current + 1;
       detailRequestRef.current = requestId;
       setDetailLoading(true);
@@ -319,11 +470,15 @@ function AdminLeads() {
       try {
         const data = await fetchAdminLead({ data: { id } });
         if (requestId !== detailRequestRef.current || !canApplyLeadDetail(id)) return null;
-        if (!data) throw new Error("找不到 Lead");
+        if (!data) throw new Error("找不到客戶查詢");
 
         const lead = data as AdminLeadDetail;
         setDetail(lead);
-        setDraft(leadToDraft(lead));
+        const loaded = leadToDraft(lead);
+        setDraft(loaded);
+        setDraftBaseline(loaded);
+        setDraftVersion(lead.version);
+        setConflictLeadId(null);
         if (options.resetNote) setNoteBody("");
         void loadLeadAiProfile(id);
         return lead;
@@ -351,13 +506,40 @@ function AdminLeads() {
         }
       }
     },
-    [canApplyLeadDetail, loadLeadAiProfile],
+    [canApplyLeadDetail, isWorkspaceCurrent, loadLeadAiProfile],
+  );
+
+  const reloadLeadContact = useCallback(
+    async (id: string) => {
+      const requestId = detailRequestRef.current;
+      if (!canApplyLeadDetail(id)) return false;
+      const next = (await fetchAdminLead({ data: { id } })) as AdminLeadDetail | null;
+      if (requestId !== detailRequestRef.current || !canApplyLeadDetail(id)) return false;
+      if (!next) throw new Error("未能核對聯絡資料或權限。");
+      // Contact-only readback must preserve unsaved CRM fields and follow-up notes.
+      setDetail((current) =>
+        current?.id === id
+          ? {
+              ...current,
+              contact_id: next.contact_id,
+              name: next.name,
+              email: next.email,
+              phone: next.phone,
+              opt_in_whatsapp: next.opt_in_whatsapp,
+            }
+          : current,
+      );
+      void refreshLeads();
+      return true;
+    },
+    [canApplyLeadDetail, refreshLeads],
   );
 
   useEffect(() => {
-    if (!user) return;
+    // FX-12: the 可能重複客戶 list replaces the lead table, so the lead page is not read.
+    if (!user || reviewMode) return;
     refreshLeads();
-  }, [refreshLeads, user]);
+  }, [refreshLeads, user, reviewMode]);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -368,30 +550,38 @@ function AdminLeads() {
   }, [panelOpen]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !isWorkspaceCurrent()) return;
     let cancelled = false;
 
     fetchAdminAgents()
       .then((data) => {
-        if (!cancelled) setAgents(data as AdminAgentRow[]);
+        if (!cancelled && isWorkspaceCurrent()) setAgents(data as AdminAgentRow[]);
       })
       .catch((err) => {
-        if (!cancelled) setError(errorText(err));
+        if (!cancelled && isWorkspaceCurrent()) setError(errorText(err));
       });
 
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, isWorkspaceCurrent]);
 
   useEffect(() => {
     if (!selectedId || !panelOpen) return;
     loadLeadDetail(selectedId, { resetNote: true });
   }, [loadLeadDetail, panelOpen, selectedId]);
 
-  const intentOptions = useMemo(() => uniqueValues(rows, "intent"), [rows]);
-  const sourceOptions = useMemo(() => uniqueValues(rows, "source"), [rows]);
-  const filteredRows = useMemo(() => filterLeads(rows ?? [], filters), [filters, rows]);
+  const intentFilterOptions = labeledFilterOptions(
+    intentLabels,
+    uniqueValues(rows, "intent"),
+    filters.intent,
+  );
+  const sourceFilterOptions = labeledFilterOptions(
+    sourceLabels,
+    uniqueValues(rows, "source"),
+    filters.source,
+  );
+  const filteredRows = useMemo(() => rows ?? [], [rows]);
 
   // Selection is pruned to what is currently visible, so a filter change cannot
   // leave rows selected that the operator can no longer see -- and then act on
@@ -418,7 +608,8 @@ function AdminLeads() {
   }
 
   async function runBulkUpdate() {
-    if (!selectedVisibleIds.length) return;
+    if (!selectedVisibleIds.length || !isWorkspaceCurrent()) return;
+    const lifetime = workspaceLifetimeRef.current;
     const assignAgent = bulkAgentId !== "";
     setBulkPending(true);
     try {
@@ -432,9 +623,11 @@ function AdminLeads() {
         },
       })) as { ok?: boolean; error?: string; updated?: number; requested?: number };
 
+      if (!isWorkspaceCurrent(lifetime)) return;
       if (!result.ok) throw new Error(bulkErrorLabels[result.error ?? ""] ?? "批量更新失敗");
 
       await refreshLeads();
+      if (!isWorkspaceCurrent(lifetime)) return;
       setSelectedIds(new Set());
       setBulkStage("");
       setBulkAgentId("");
@@ -446,13 +639,14 @@ function AdminLeads() {
       const requested = result.requested ?? selectedVisibleIds.length;
       toast.success(
         updated === requested
-          ? `已更新 ${updated} 個 Lead`
-          : `已更新 ${updated}／${requested} 個 Lead，其餘沒有權限修改`,
+          ? `已更新 ${updated} 筆客戶查詢`
+          : `已更新 ${updated}／${requested} 筆客戶查詢，其餘沒有權限修改`,
       );
     } catch (err) {
-      toast.error(errorText(err));
+      if (isWorkspaceCurrent(lifetime))
+        toast.error(bulkErrorLabels[errorText(err)] ?? errorText(err));
     } finally {
-      setBulkPending(false);
+      if (isWorkspaceCurrent(lifetime)) setBulkPending(false);
     }
   }
 
@@ -478,6 +672,9 @@ function AdminLeads() {
       setSelectedId(null);
       setDetail(null);
       setDraft(null);
+      setDraftBaseline(null);
+      setDraftVersion(null);
+      setConflictLeadId(null);
       setDetailError(null);
       setNoteBody("");
       resetAiProfileState();
@@ -499,17 +696,17 @@ function AdminLeads() {
   // `handlePanelOpenChange(false)` used to run unconditionally, so Esc, an
   // overlay click, or opening another row silently discarded typed edits
   // (budget, 負責代理, 備註, 意圖) and an unwritten follow-up note. `draft` is
-  // compared against the loaded server value, not a captured-at-open baseline,
-  // since the panel already has that value in `detail`.
+  // compared against `draftBaseline`, the draft as loadLeadDetail set it, not
+  // against `detail`, which addNote can refresh to a colleague's newer row.
   const isLeadDetailDirty = Boolean(
     draft &&
     detail &&
-    (JSON.stringify(draft) !== JSON.stringify(leadToDraft(detail)) || noteBody.trim() !== ""),
+    (JSON.stringify(draft) !== JSON.stringify(draftBaseline) || noteBody.trim() !== ""),
   );
   const { requestClose: requestPanelClose, dialog: unsavedLeadDialog } = useDirtyCloseGuard({
     isDirty: isLeadDetailDirty,
     onClose: () => handlePanelOpenChange(false),
-    description: "你有未儲存的 Lead 修改或跟進備註，離開後會遺失。",
+    description: "你有未儲存的查詢修改或跟進備註，離開後會遺失。",
   });
   // The sheet was guarded but the page was not, so clicking a sidebar entry or
   // the browser Back button while the panel was open still destroyed the edits.
@@ -519,8 +716,9 @@ function AdminLeads() {
     setDraft((current) => (current ? { ...current, [key]: value } : current));
   }
 
-  async function saveLead(nextDraft = draft, successMessage = "Lead 已更新") {
-    if (!detail || !nextDraft) return;
+  async function saveLead(nextDraft = draft, successMessage = "客戶查詢已更新") {
+    if (!detail || !nextDraft || draftVersion === null || !isWorkspaceCurrent()) return;
+    const lifetime = workspaceLifetimeRef.current;
 
     // Without this the inline error was decorative: 儲存 still wrote a reversed
     // or negative range straight through to the columns that drive segment
@@ -532,9 +730,10 @@ function AdminLeads() {
     }
 
     const targetLeadId = detail.id;
+    let noteWritten = false;
     setMutatingAction("save");
     try {
-      // 儲存 used to submit only the field draft while reporting 「Lead 已更新」,
+      // 儲存 used to submit only the field draft while reporting 「客戶查詢已更新」,
       // so a follow-up note typed just above the button was silently discarded
       // and the toast said everything had saved.
       //
@@ -555,27 +754,45 @@ function AdminLeads() {
             completed_at: null,
           },
         });
+        if (!isWorkspaceCurrent(lifetime)) return;
+        noteWritten = true;
         setNoteBody("");
         setNoteError(null);
       }
 
-      const result = await updateAdminLead({ data: draftToInput(targetLeadId, nextDraft) });
+      const result = await updateAdminLead({
+        data: draftToInput(targetLeadId, nextDraft, draftVersion),
+      });
+      if (!isWorkspaceCurrent(lifetime)) return;
       assertNoMutationError(result);
+      // Narrows the union for `result.version`; also catches an undefined `ok`.
+      if (!result.ok) throw new Error("更新失敗");
+      // Guarded like `detail` below: the user may have switched to another lead.
+      if (canApplyLeadDetail(targetLeadId)) setDraftVersion(result.version);
+      setDetail((current) =>
+        current?.id === targetLeadId ? { ...current, version: result.version } : current,
+      );
 
       await refreshLeads();
-      if (!canApplyLeadDetail(targetLeadId)) return;
+      if (!isWorkspaceCurrent(lifetime) || !canApplyLeadDetail(targetLeadId)) return;
 
       const refreshed = await loadLeadDetail(targetLeadId);
-      if (refreshed && canApplyLeadDetail(targetLeadId)) toast.success(successMessage);
+      if (isWorkspaceCurrent(lifetime) && refreshed && canApplyLeadDetail(targetLeadId))
+        toast.success(successMessage);
     } catch (err) {
-      if (canApplyLeadDetail(targetLeadId)) toast.error(errorText(err));
+      if (isWorkspaceCurrent(lifetime) && canApplyLeadDetail(targetLeadId)) {
+        if (isLeadChangedError(err)) {
+          setConflictLeadId(targetLeadId);
+          toast.error(noteWritten ? LEAD_CHANGED_NOTE_SAVED_MESSAGE : LEAD_CHANGED_MESSAGE);
+        } else toast.error(leadSaveErrorMessage(err));
+      }
     } finally {
-      setMutatingAction(null);
+      if (isWorkspaceCurrent(lifetime)) setMutatingAction(null);
     }
   }
 
   async function addNote() {
-    if (!detail) return;
+    if (!detail || !isWorkspaceCurrent()) return;
     const body = noteBody.trim();
     if (!body) {
       // A distant toast gave no pointer to the field itself. The inline error
@@ -587,6 +804,8 @@ function AdminLeads() {
     setNoteError(null);
 
     const targetLeadId = detail.id;
+    const requestId = detailRequestRef.current;
+    const submittedNote = noteBody;
     setMutatingAction("note");
     try {
       await createAdminLeadActivity({
@@ -599,13 +818,21 @@ function AdminLeads() {
           completed_at: null,
         },
       });
+      if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
+      // The note is committed now. Retain any newer text, even if refreshing fails.
+      setNoteBody((current) => (current === submittedNote ? "" : current));
       await refreshLeads();
-      if (!canApplyLeadDetail(targetLeadId)) return;
-
-      const refreshed = await loadLeadDetail(targetLeadId, { resetNote: true });
-      if (refreshed && canApplyLeadDetail(targetLeadId)) toast.success("跟進紀錄已新增");
+      if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
+      // A note-only save must not run loadLeadDetail, which resets field drafts.
+      const refreshed = await fetchAdminLead({ data: { id: targetLeadId } });
+      if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
+      if (!refreshed) throw new Error("跟進紀錄已儲存，但未能重新載入查詢");
+      setDetail(refreshed as AdminLeadDetail);
+      setDetailError(null);
+      toast.success("跟進紀錄已新增");
     } catch (err) {
-      if (canApplyLeadDetail(targetLeadId)) toast.error(errorText(err));
+      if (canApplyLeadDetail(targetLeadId) && requestId === detailRequestRef.current)
+        toast.error(errorText(err));
     } finally {
       setMutatingAction(null);
     }
@@ -613,7 +840,7 @@ function AdminLeads() {
 
   async function markStage(stage: LeadStage, label: string) {
     if (!draft) return;
-    await saveLead({ ...draft, stage }, `Lead 已標記為${label}`);
+    await saveLead({ ...draft, stage }, `客戶查詢已標記為${label}`);
   }
 
   // `markStage` submits the whole draft (budget/負責代理/備註/意圖 included), not
@@ -635,10 +862,12 @@ function AdminLeads() {
   }
 
   async function refreshAiProfile() {
-    if (!detail) return;
+    if (!detail || !isWorkspaceCurrent()) return;
 
     const targetLeadId = detail.id;
     const requestId = aiRequestRef.current + 1;
+    const runRequestId = aiRunRequestsRef.current.get(targetLeadId) ?? crypto.randomUUID();
+    aiRunRequestsRef.current.set(targetLeadId, runRequestId);
     aiRequestRef.current = requestId;
     setAiLoading(true);
     // This is the retry the error banner asks for, so it must clear the banner
@@ -646,10 +875,25 @@ function AdminLeads() {
     // the same time -- and set it again if the retry also fails.
     setAiError(null);
     try {
-      const profile = await analyzeAdminLeadAiProfile({ data: { leadId: targetLeadId } });
+      const profile = await analyzeAdminLeadAiProfile({
+        data: { leadId: targetLeadId, requestId: runRequestId },
+      });
       if (requestId !== aiRequestRef.current || !canApplyLeadDetail(targetLeadId)) return;
+      if (profile.analysis?.status !== "pending") aiRunRequestsRef.current.delete(targetLeadId);
       setAiProfile(profile as AdminLeadAiProfile);
-      toast.success("AI profile 已更新");
+      if (profile.analysis && profile.analysis.status !== "completed") {
+        setAiError(
+          profile.analysis.status === "denied"
+            ? "權限或負責同事已更新，結果未有保存。"
+            : "來源或分析狀態已更新，結果未有保存。請重新覆核。",
+        );
+        return;
+      }
+      toast.success(
+        profile.profile?.result_kind === "model_validated"
+          ? "模型分析已驗證及保存"
+          : "備用建議已保存，請由同事覆核",
+      );
     } catch (err) {
       if (canApplyLeadDetail(targetLeadId)) {
         setAiError(errorText(err));
@@ -663,7 +907,7 @@ function AdminLeads() {
   }
 
   async function decideAiTag(tagId: string, approve: boolean) {
-    if (!detail) return;
+    if (!detail || !isWorkspaceCurrent()) return;
 
     const targetLeadId = detail.id;
     setAiMutatingTagId(tagId);
@@ -685,7 +929,7 @@ function AdminLeads() {
             : current,
         );
       }
-      toast.success(approve ? "AI tag 已批准" : "AI tag 已拒絕");
+      toast.success(approve ? "AI 標籤 已批准" : "AI 標籤 已拒絕");
     } catch (err) {
       if (canApplyLeadDetail(targetLeadId)) toast.error(errorText(err));
     } finally {
@@ -694,250 +938,325 @@ function AdminLeads() {
   }
 
   const isMutating = mutatingAction !== null;
-  const panelTitle = detail?.name ?? detail?.phone ?? "Lead 詳情";
+  const panelTitle = detail?.name ?? detail?.phone ?? "客戶查詢詳情";
   const panelDescription = detail
     ? `${stageLabels[detail.stage] ?? detail.stage} · ${formatIntent(detail.intent)} · ${formatDate(
         detail.created_at,
       )}`
-    : "查看聯絡資料、Lead 欄位及 Activity 跟進紀錄。";
+    : "查看聯絡資料、查詢資料及 內部跟進紀錄。";
 
   return (
-    <AdminShell title="CRM" description="集中處理買樓、租樓及業主估價 leads。">
+    <AdminShell
+      contentWidth="standard"
+      title="客戶查詢"
+      description="集中處理買樓、租樓及業主估價查詢。"
+      actions={
+        <>
+          {" "}
+          <Button type="button" size="sm" variant="outline" onClick={() => setForwardOpen(true)}>
+            記錄人工轉交
+          </Button>
+          {canReviewIdentity ? (
+            <Button asChild size="sm" className="h-11 lg:h-9">
+              <Link to="/admin/leads/command-center">前往跟進工作台</Link>
+            </Button>
+          ) : null}
+        </>
+      }
+    >
       <AdminToolbar
         filters={
-          <>
-            <div className="relative min-w-[14rem] flex-1 sm:flex-none">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              {/* Bound to local state, not to the router. It used to be
+          reviewMode ? null : (
+            <>
+              <div className="relative min-w-[14rem] flex-1 sm:flex-none">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                {/* Bound to local state, not to the router. It used to be
                   controlled by `filters.query`, so every character round-tripped
                   through an async navigation and anything typed faster than the
                   router committed was computed against a stale value and lost --
                   which a Chinese IME does constantly. */}
-              <Input
-                value={queryDraft}
-                onChange={(event) => setQueryDraft(event.target.value)}
-                className="h-11 pl-9 lg:h-9"
-                placeholder="搜尋客戶、電話、放盤"
-                aria-label="搜尋 leads"
-              />
-            </div>
+                <Input
+                  value={queryDraft}
+                  onChange={(event) => setQueryDraft(event.target.value)}
+                  onCompositionStart={() => {
+                    queryCompositionActive.current = true;
+                    setQueryIsComposing(true);
+                  }}
+                  onCompositionEnd={(event) => {
+                    queryCompositionActive.current = false;
+                    setQueryDraft(event.currentTarget.value);
+                    setQueryIsComposing(false);
+                  }}
+                  className="h-11 pl-9 lg:h-9"
+                  placeholder="搜尋客戶、電話、放盤"
+                  aria-label="搜尋客戶查詢"
+                />
+              </div>
 
-            <Select value={filters.stage} onValueChange={(value) => setFilter("stage", value)}>
-              <SelectTrigger className="h-11 w-[8.5rem] lg:h-9" aria-label="階段">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部階段</SelectItem>
-                {stageOptions.map((stage) => (
-                  <SelectItem key={stage.value} value={stage.value}>
-                    {stage.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              <Select value={filters.stage} onValueChange={(value) => setFilter("stage", value)}>
+                <SelectTrigger className="h-11 w-[8.5rem] lg:h-9" aria-label="階段">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部階段</SelectItem>
+                  {stageFilterOptions.map((stage) => (
+                    <SelectItem key={stage.value} value={stage.value}>
+                      {stage.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
 
-            <Select value={filters.intent} onValueChange={(value) => setFilter("intent", value)}>
-              <SelectTrigger className="h-11 w-[8rem] lg:h-9" aria-label="意圖">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部意圖</SelectItem>
-                {intentOptions.map((intent) => (
-                  <SelectItem key={intent} value={intent}>
-                    {formatIntent(intent)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              <Select
+                value={filters.agent_id}
+                onValueChange={(value) => setFilter("agent_id", value)}
+              >
+                <SelectTrigger className="h-11 w-[10rem] lg:h-9" aria-label="負責代理">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部代理</SelectItem>
+                  <SelectItem value="unassigned">未指派</SelectItem>
+                  {agents.map((agent) => (
+                    <SelectItem key={agent.id} value={agent.id}>
+                      {agentLabel(agent)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
 
-            <Select value={filters.source} onValueChange={(value) => setFilter("source", value)}>
-              <SelectTrigger className="h-11 w-[8rem] lg:h-9" aria-label="來源">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部來源</SelectItem>
-                {sourceOptions.map((source) => (
-                  <SelectItem key={source} value={source}>
-                    {formatSource(source)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={filters.agent_id}
-              onValueChange={(value) => setFilter("agent_id", value)}
-            >
-              <SelectTrigger className="h-11 w-[10rem] lg:h-9" aria-label="負責代理">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部代理</SelectItem>
-                <SelectItem value="unassigned">未指定代理</SelectItem>
-                {agents.map((agent) => (
-                  <SelectItem key={agent.id} value={agent.id}>
-                    {agentLabel(agent)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={filters.optIn}
-              onValueChange={(value) => setFilter("optIn", value as OptInFilter)}
-            >
-              <SelectTrigger className="h-11 w-[9rem] lg:h-9" aria-label="WhatsApp opt-in">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部 WhatsApp</SelectItem>
-                <SelectItem value="yes">已 Opt-in</SelectItem>
-                <SelectItem value="no">未 Opt-in</SelectItem>
-              </SelectContent>
-            </Select>
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-11 lg:h-9"
-              onClick={() => setFilters(defaultFilters)}
-            >
-              <RotateCcw className="h-4 w-4" />
-              重設
-            </Button>
-          </>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-11 lg:h-9"
+                onClick={resetFilters}
+              >
+                <RotateCcw className="h-4 w-4" />
+                重設
+              </Button>
+            </>
+          )
         }
         actions={
           <>
-            <Button asChild size="sm" className="h-11 lg:h-9">
-              <Link to="/admin/leads/command-center">前往 Command Center</Link>
-            </Button>
             {/* `listAdminLeads` is capped at LIMIT 100 server-side and every
                 filter here runs client-side over that slice, so a bare
                 "{n} Leads" read as a total and made filtering look like it had
                 deleted older leads. Say what the number actually is, and admit
                 the cap when we are sitting on it. */}
-            <Badge variant="secondary" className="h-11 rounded-md px-3 lg:h-9">
-              顯示 {filteredRows.length} 筆
-              {(rows?.length ?? 0) >= LEAD_ROW_LIMIT ? `（最近 ${LEAD_ROW_LIMIT} 筆內）` : ""}
-            </Badge>
+            {reviewMode ? null : (
+              <Badge variant="secondary" className="h-11 rounded-md px-3 lg:h-9">
+                顯示 {filteredRows.length} 筆 / 共 {totalRows} 筆
+              </Badge>
+            )}
           </>
         }
       />
 
-      {error ? <AdminError message={error} /> : null}
-      {loadingRows && !rows ? <Skeleton className="h-72 w-full" /> : null}
-      {rows && filteredRows.length === 0 ? (
-        <AdminEmptyState
-          title={rows.length === 0 ? "未有 Leads" : "已載入的 Leads 中沒有符合條件的項目"}
-          description={
-            rows.length === 0
-              ? "新的網站查詢會在這裡出現。"
-              : rows.length >= LEAD_ROW_LIMIT
-                ? `篩選只涵蓋最近更新的 ${LEAD_ROW_LIMIT} 筆 Lead，較舊的未有載入。請調整條件，或改用搜尋。`
-                : "調整篩選條件再查看。"
-          }
-          action={
-            rows.length > 0 ? (
-              <Button variant="outline" size="sm" onClick={() => setFilters(defaultFilters)}>
-                <RotateCcw className="h-4 w-4" />
-                清除篩選
-              </Button>
-            ) : undefined
-          }
+      <div className="mb-3 flex flex-wrap gap-2" aria-label="快速篩選">
+        <Button
+          variant={filters.stage === "new" ? "secondary" : "outline"}
+          aria-pressed={filters.stage === "new"}
+          onClick={() => setFilters((current) => quickLeadFilter(current, "new"))}
+        >
+          新查詢
+        </Button>
+        <Button
+          variant={filters.agent_id === "unassigned" ? "secondary" : "outline"}
+          aria-pressed={filters.agent_id === "unassigned"}
+          onClick={() => setFilters((current) => quickLeadFilter(current, "unassigned"))}
+        >
+          未指派代理
+        </Button>
+        {canReviewIdentity ? (
+          <Button
+            variant={reviewMode ? "secondary" : "outline"}
+            aria-pressed={reviewMode}
+            onClick={() =>
+              setFilters((current) =>
+                current.review === "identity"
+                  ? { ...current, review: undefined, item: undefined }
+                  : { ...current, review: "identity", lead: undefined },
+              )
+            }
+          >
+            可能重複客戶（{identityReviewsOpen}）
+          </Button>
+        ) : null}
+      </div>
+      {reviewMode ? null : (
+        <details className="mb-4 rounded-lg border p-3">
+          <summary className="cursor-pointer text-sm font-medium">
+            進階篩選
+            {filters.intent !== "all" || filters.source !== "all" || filters.optIn !== "all"
+              ? "（已套用）"
+              : ""}
+          </summary>
+          <div className="mt-3 flex flex-wrap gap-3">
+            <AdminStatusSelect
+              ariaLabel="意圖篩選"
+              value={filters.intent}
+              options={[{ value: "all", label: "全部意圖" }, ...intentFilterOptions]}
+              onChange={(value) => setFilter("intent", value)}
+            />
+            <AdminStatusSelect
+              ariaLabel="來源篩選"
+              value={filters.source}
+              options={[{ value: "all", label: "全部來源" }, ...sourceFilterOptions]}
+              onChange={(value) => setFilter("source", value)}
+            />
+            <Select
+              value={filters.optIn}
+              onValueChange={(value) => setFilter("optIn", value as OptInFilter)}
+            >
+              <SelectTrigger className="h-11 w-[9rem] lg:h-9" aria-label="WhatsApp 推廣同意">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部推廣同意狀態</SelectItem>
+                <SelectItem value="yes">已同意推廣</SelectItem>
+                <SelectItem value="no">未有推廣同意</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </details>
+      )}
+      {reviewMode ? (
+        <ContactIdentityReviewList
+          focusId={filters.item ?? null}
+          onResolved={() => {
+            if (attentionIdentity) void adminAttentionStore.refresh(attentionIdentity);
+          }}
         />
-      ) : null}
-      {/* Reassigning or re-staging leads was one open -> save -> refetch cycle
+      ) : (
+        <>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              disabled={!filters.cursor || loadingRows}
+              onClick={() => setFilters((current) => ({ ...current, cursor: undefined }))}
+            >
+              第一頁
+            </Button>
+            <Button
+              variant="outline"
+              disabled={!nextCursor || loadingRows}
+              onClick={() =>
+                setFilters((current) => ({ ...current, cursor: nextCursor ?? undefined }))
+              }
+            >
+              下一頁
+            </Button>
+          </div>
+          {error ? <AdminError message={error} /> : null}
+          {loadingRows && !rows ? <Skeleton className="h-72 w-full" /> : null}
+          {rows && filteredRows.length === 0 ? (
+            <AdminEmptyState
+              title="沒有符合條件的客戶查詢"
+              description="搜尋及篩選已套用至全部可查看的查詢。可清除篩選再試。"
+              action={
+                <Button variant="outline" size="sm" onClick={resetFilters}>
+                  <RotateCcw className="h-4 w-4" />
+                  清除篩選
+                </Button>
+              }
+            />
+          ) : null}
+          {/* Reassigning or re-staging leads was one open -> save -> refetch cycle
             per lead, each refetching the whole list. */}
-      {selectedVisibleIds.length > 0 ? (
-        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 p-3">
-          <span className="text-sm font-medium">已選 {selectedVisibleIds.length} 個 Lead</span>
-          <AdminStatusSelect
-            ariaLabel="批量設定階段"
-            value={bulkStage}
-            placeholder="改為階段…"
-            options={stageOptions.map((stage) => ({ value: stage.value, label: stage.label }))}
-            onChange={setBulkStage}
-          />
-          <Select value={bulkAgentId} onValueChange={setBulkAgentId}>
-            <SelectTrigger className="h-11 w-44 lg:h-9" aria-label="批量指派負責代理">
-              <SelectValue placeholder="指派代理…" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="none">取消指派</SelectItem>
-              {agents.map((agent) => (
-                <SelectItem key={agent.id} value={agent.id}>
-                  {agent.name ?? agent.email ?? agent.id}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            type="button"
-            size="sm"
-            className="h-11 lg:h-9"
-            disabled={(!bulkStage && !bulkAgentId) || bulkPending}
-            onClick={() => setBulkConfirmOpen(true)}
-          >
-            套用
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-11 lg:h-9"
-            onClick={() => setSelectedIds(new Set())}
-          >
-            清除選取
-          </Button>
-        </div>
-      ) : null}
+          {selectedVisibleIds.length > 0 ? (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 p-3">
+              <span className="text-sm font-medium">
+                已選 {selectedVisibleIds.length} 筆客戶查詢
+              </span>
+              <AdminStatusSelect
+                ariaLabel="批量設定階段"
+                value={bulkStage}
+                placeholder="改為階段…"
+                options={stageOptions.map((stage) => ({ value: stage.value, label: stage.label }))}
+                onChange={setBulkStage}
+              />
+              <Select value={bulkAgentId} onValueChange={setBulkAgentId}>
+                <SelectTrigger className="h-11 w-44 lg:h-9" aria-label="批量指派負責代理">
+                  <SelectValue placeholder="指派代理…" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">取消指派</SelectItem>
+                  {bulkAssignableAgents(agents).map((agent) => (
+                    <SelectItem key={agent.id} value={agent.id}>
+                      {agent.name ?? agent.email ?? agent.id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                size="sm"
+                className="h-11 lg:h-9"
+                disabled={(!bulkStage && !bulkAgentId) || bulkPending}
+                onClick={() => setBulkConfirmOpen(true)}
+              >
+                套用
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-11 lg:h-9"
+                onClick={() => setSelectedIds(new Set())}
+              >
+                清除選取
+              </Button>
+            </div>
+          ) : null}
 
-      {filteredRows.length > 0 ? (
-        <Card>
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <Table className="min-w-[920px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-10">
-                      <Checkbox
-                        aria-label="全選本頁 Leads"
-                        checked={allVisibleSelected}
-                        onCheckedChange={(checked) => toggleSelectAll(checked === true)}
-                      />
-                    </TableHead>
-                    <TableHead className="w-[28%]">客戶</TableHead>
-                    <TableHead>意圖</TableHead>
-                    <TableHead>來源</TableHead>
-                    <TableHead>相關放盤</TableHead>
-                    <TableHead className="text-right">預算</TableHead>
-                    <TableHead>階段</TableHead>
-                    {/* The 負責代理 filter existed with no matching column, so an
+          {filteredRows.length > 0 ? (
+            <Card>
+              <CardContent className="p-0">
+                <div className="min-w-0">
+                  <Table containerLabel="客戶查詢列表" className="min-w-[920px]">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-10">
+                          <Checkbox
+                            aria-label="全選本頁客戶查詢"
+                            checked={allVisibleSelected}
+                            onCheckedChange={(checked) => toggleSelectAll(checked === true)}
+                          />
+                        </TableHead>
+                        <TableHead className="w-[28%]">客戶</TableHead>
+                        <TableHead>意圖</TableHead>
+                        <TableHead>來源</TableHead>
+                        <TableHead>相關放盤</TableHead>
+                        <TableHead className="text-right">預算</TableHead>
+                        <TableHead>階段</TableHead>
+                        {/* The 負責代理 filter existed with no matching column, so an
                         agent could filter by assignment but never see or verify
                         it. */}
-                    <TableHead>負責代理</TableHead>
-                    <TableHead>WhatsApp</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredRows.map((lead) => (
-                    <LeadRow
-                      key={lead.id}
-                      lead={lead}
-                      agents={agents}
-                      selected={selectedIds.has(lead.id)}
-                      onToggleSelected={toggleSelected}
-                      onOpen={openLead}
-                    />
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
-      ) : null}
+                        <TableHead>負責代理</TableHead>
+                        <TableHead>WhatsApp</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredRows.map((lead) => (
+                        <LeadRow
+                          key={lead.id}
+                          lead={lead}
+                          agents={agents}
+                          selected={selectedIds.has(lead.id)}
+                          onToggleSelected={toggleSelected}
+                          onOpen={openLead}
+                        />
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+          ) : null}
+        </>
+      )}
 
       <AdminDetailPanel
         open={panelOpen}
@@ -946,25 +1265,32 @@ function AdminLeads() {
         onOpenChange={(open) => (open ? handlePanelOpenChange(true) : requestPanelClose())}
         footer={
           detail && draft ? (
-            <div className="flex w-full flex-col gap-2 sm:flex-row sm:justify-end">
+            <div className="flex w-full flex-wrap items-center justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"
                 disabled={isMutating || draft.stage === "closed_lost"}
-                onClick={() => requestMarkStage("closed_lost", "失敗")}
+                onClick={() => requestMarkStage("closed_lost", stageLabels.closed_lost)}
               >
                 <XCircle className="h-4 w-4" />
-                標記失敗
+                結束（未成交）
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 disabled={isMutating || draft.stage === "closed_won"}
-                onClick={() => requestMarkStage("closed_won", "成交")}
+                onClick={() => requestMarkStage("closed_won", stageLabels.closed_won)}
               >
                 <Trophy className="h-4 w-4" />
-                標記成交
+                標記已成交
               </Button>
+              <p role="status" className="w-full text-sm text-muted-foreground">
+                {isMutating
+                  ? "儲存中…"
+                  : isLeadDetailDirty
+                    ? "有未儲存的修改"
+                    : "目前沒有未儲存修改"}
+              </p>
               <Button type="button" disabled={isMutating} onClick={() => saveLead()}>
                 <Save className="h-4 w-4" />
                 {mutatingAction === "save" ? "儲存中…" : "儲存"}
@@ -975,6 +1301,12 @@ function AdminLeads() {
       >
         {detailLoading && !detail ? <Skeleton className="h-72 w-full" /> : null}
         {detailError ? <AdminError message={detailError} /> : null}
+        {conflictLeadId === detail?.id ? (
+          <LeadConflictNotice
+            reloading={detailLoading}
+            onReload={() => void loadLeadDetail(detail.id, { closeOnError: false })}
+          />
+        ) : null}
         {detail && draft ? (
           <LeadDetailEditor
             lead={detail}
@@ -988,6 +1320,7 @@ function AdminLeads() {
             aiMutatingTagId={aiMutatingTagId}
             disabled={isMutating}
             onDraftChange={updateDraft}
+            onReloadContact={() => reloadLeadContact(detail.id)}
             onNoteChange={(value) => {
               setNoteBody(value);
               if (noteError) setNoteError(null);
@@ -998,14 +1331,49 @@ function AdminLeads() {
             noteSaving={mutatingAction === "note"}
           />
         ) : null}
+        {detail?.source === "manual_forward" ? (
+          <ForwardedEnquiryEvidence leadId={detail.id} />
+        ) : null}
       </AdminDetailPanel>
+      <Dialog
+        open={forwardOpen}
+        onOpenChange={(open) => {
+          if (!forwardBusy) setForwardOpen(open);
+        }}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogTitle>記錄人工轉交查詢</DialogTitle>
+          <DialogDescription>
+            保存原文及來源；不會建立 WhatsApp 客戶對話或發送訊息。
+          </DialogDescription>
+          {forwardOpen ? (
+            <ForwardedEnquiryForm
+              key={user?.id}
+              draftKey={user?.id}
+              onBusyChange={setForwardBusy}
+              agents={agents.map((agent) => ({
+                id: agent.id,
+                name: agent.name,
+                active: agent.active,
+              }))}
+              onCancel={() => setForwardOpen(false)}
+              onSaved={(leadId) => {
+                if (!isWorkspaceCurrent()) return;
+                setForwardOpen(false);
+                void refreshLeads();
+                openLead(leadId);
+              }}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
       {unsavedLeadDialog}
       {leadRouteLeaveGuard}
       <AdminConfirmDialog
         open={bulkConfirmOpen}
         title="確認批量更新？"
-        description={`此操作會一次過修改 ${selectedVisibleIds.length} 個 Lead，無法一次過復原。`}
-        confirmLabel={`更新 ${selectedVisibleIds.length} 個 Lead`}
+        description={`此操作會一次過修改 ${selectedVisibleIds.length} 筆客戶查詢，無法一次過復原。`}
+        confirmLabel={`更新 ${selectedVisibleIds.length} 筆客戶查詢`}
         confirmVariant="destructive"
         isPending={bulkPending}
         onOpenChange={(open) => {
@@ -1036,7 +1404,7 @@ function AdminLeads() {
       <AdminConfirmDialog
         open={pendingStageAction !== null}
         title={`標記為${pendingStageAction?.label ?? ""}`}
-        description="此 Lead 有其他未儲存的修改（預算、負責代理、備註或意圖），會一併儲存。確定要繼續嗎？"
+        description="此客戶查詢 有其他未儲存的修改（預算、負責代理、備註或意圖），會一併儲存。確定要繼續嗎？"
         confirmLabel="確定並儲存"
         onOpenChange={(open) => {
           if (!open) setPendingStageAction(null);
@@ -1068,6 +1436,7 @@ function LeadRow({
   // screen reader announced only "開啟 X 詳情, button" and never the 意向/來源/
   // 預算/階段/opt-in cells. A real focusable control inside the Lead cell keeps
   // every column reachable by keyboard while still announcing per-column.
+  const listing = leadListingDisplay(lead);
   return (
     <TableRow className="hover:bg-muted/40" data-state={selected ? "selected" : undefined}>
       <TableCell>
@@ -1105,10 +1474,10 @@ function LeadRow({
       </TableCell>
       <TableCell>
         <p className="line-clamp-1" title={lead.property_title ?? undefined}>
-          {lead.property_title ?? lead.listing_no ?? "—"}
+          {listing.primary}
         </p>
-        {lead.listing_no ? (
-          <p className="text-xs text-muted-foreground">#{lead.listing_no}</p>
+        {listing.secondary ? (
+          <p className="text-xs text-muted-foreground">{listing.secondary}</p>
         ) : null}
       </TableCell>
       <TableCell className="whitespace-nowrap text-right tabular-nums">
@@ -1130,10 +1499,10 @@ function LeadRow({
         {lead.opt_in_whatsapp ? (
           <Badge variant="secondary">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            Opt-in
+            已同意推廣
           </Badge>
         ) : (
-          <Badge variant="outline">未 Opt-in</Badge>
+          <Badge variant="outline">未有推廣同意</Badge>
         )}
       </TableCell>
     </TableRow>
@@ -1153,6 +1522,7 @@ function LeadDetailEditor({
   disabled,
   noteSaving,
   onDraftChange,
+  onReloadContact,
   onNoteChange,
   onAddNote,
   onRefreshAiProfile,
@@ -1170,6 +1540,7 @@ function LeadDetailEditor({
   disabled: boolean;
   noteSaving: boolean;
   onDraftChange: <K extends keyof LeadDraft>(key: K, value: LeadDraft[K]) => void;
+  onReloadContact: () => Promise<boolean>;
   onNoteChange: (value: string) => void;
   onAddNote: () => void;
   onRefreshAiProfile: () => void;
@@ -1193,21 +1564,40 @@ function LeadDetailEditor({
             <dt className="text-muted-foreground">WhatsApp</dt>
             <dd>
               {lead.opt_in_whatsapp ? (
-                <Badge variant="secondary">已 Opt-in</Badge>
+                <Badge variant="secondary">已同意推廣</Badge>
               ) : (
-                <Badge variant="outline">未 Opt-in</Badge>
+                <Badge variant="outline">未有推廣同意</Badge>
               )}
             </dd>
           </div>
         </dl>
+        {lead.contact_id ? (
+          <LeadContactEditor
+            key={`${lead.id}:${lead.contact_id}`}
+            leadId={lead.id}
+            contactId={lead.contact_id}
+            name={lead.name}
+            email={lead.email}
+            disabled={disabled}
+            onReload={onReloadContact}
+          />
+        ) : (
+          <p className="mt-3 text-xs text-muted-foreground">
+            尚未連結已核實客戶聯絡資料；原文聯絡方式不會自動建立客戶身分。
+          </p>
+        )}
+        <RelatedLeadConversations
+          key={`${lead.id}:${lead.contact_id ?? "none"}`}
+          leadId={lead.id}
+        />
       </section>
 
       <section className="rounded-lg border p-4">
-        <h3 className="text-sm font-semibold">Lead 欄位</h3>
+        <h3 className="text-sm font-semibold">查詢資料</h3>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <Field label="階段">
             <AdminStatusSelect
-              ariaLabel="Lead 階段"
+              ariaLabel="查詢階段"
               value={draft.stage}
               options={stageOptions}
               disabled={disabled}
@@ -1227,13 +1617,15 @@ function LeadDetailEditor({
                 <SelectValue placeholder="選擇代理" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="none">未指定代理</SelectItem>
-                {agents.map((agent) => (
-                  <SelectItem key={agent.id} value={agent.id}>
-                    {agentLabel(agent)}
-                    {agent.active ? "" : "（停用）"}
-                  </SelectItem>
-                ))}
+                <SelectItem value="none">未指派</SelectItem>
+                {assignableAgents(agents, lead.assigned_agent_id).map(
+                  ({ agent, inactiveCurrent }) => (
+                    <SelectItem key={agent.id} value={agent.id}>
+                      {agentLabel(agent)}
+                      {inactiveCurrent ? "（已停用，請改派）" : ""}
+                    </SelectItem>
+                  ),
+                )}
               </SelectContent>
             </Select>
           </Field>
@@ -1291,8 +1683,8 @@ function LeadDetailEditor({
 
           <ReadonlyField
             label="相關放盤"
-            value={lead.property_title ?? lead.listing_no ?? "—"}
-            description={lead.listing_no ? `#${lead.listing_no}` : undefined}
+            value={leadListingDisplay(lead).primary}
+            description={leadListingDisplay(lead).secondary ?? undefined}
           />
 
           <ReadonlyField label="建立時間" value={formatDate(lead.created_at)} />
@@ -1307,8 +1699,9 @@ function LeadDetailEditor({
             />
           </Field>
 
-          <Field label="備註">
+          <Field label="內部備註（不會傳送給客戶）">
             <Textarea
+              aria-label="內部備註（不會傳送給客戶）"
               value={draft.note}
               rows={3}
               disabled={disabled}
@@ -1319,11 +1712,83 @@ function LeadDetailEditor({
       </section>
 
       <section className="rounded-lg border p-4">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold">內部跟進紀錄</h3>
+          <Badge variant="outline">{lead.activities.length}</Badge>
+        </div>
+
+        <p className="mt-2 text-sm text-muted-foreground">
+          只供團隊查看，不會傳送 WhatsApp。下方「儲存」會一併儲存查詢修改及這則紀錄。
+        </p>
+        <div className="mt-4 grid gap-3">
+          <Textarea
+            ref={noteInputRef}
+            aria-label="新增內部跟進紀錄"
+            aria-invalid={Boolean(noteError)}
+            aria-describedby={noteError ? "note-error" : undefined}
+            value={noteBody}
+            rows={3}
+            disabled={disabled}
+            placeholder="輸入內部跟進紀錄，不會傳送 WhatsApp"
+            onChange={(event) => onNoteChange(event.target.value)}
+          />
+          {noteError ? (
+            <p id="note-error" role="alert" className="text-sm text-destructive">
+              {noteError}
+            </p>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={disabled || noteSaving}
+            onClick={onAddNote}
+          >
+            <StickyNote className="h-4 w-4" />
+            {noteSaving ? "儲存中…" : "只儲存跟進紀錄"}
+          </Button>
+        </div>
+
+        <div className="mt-5 space-y-3">
+          {/* Only system flags (e.g. 疑似機械人) so far: still not followed up, rows shown below. */}
+          {lead.activities.length > 0 && leadTimelineHasNoFollowUp(lead.activities) ? (
+            <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+              未有跟進紀錄
+            </p>
+          ) : null}
+          {lead.activities.length === 0 ? (
+            <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+              未有跟進紀錄
+            </p>
+          ) : (
+            lead.activities.map((activity) => (
+              <article key={activity.id} className="rounded-lg border bg-muted/20 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Badge variant={activity.activity_type === "note" ? "secondary" : "outline"}>
+                    {formatActivityType(activity.activity_type)}
+                  </Badge>
+                  <time className="text-xs text-muted-foreground">
+                    {formatDate(activity.created_at)}
+                  </time>
+                </div>
+                <p className="mt-2 whitespace-pre-wrap text-sm">{activity.body ?? "—"}</p>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {activity.staff_name ?? "未記名"}
+                  {activity.due_at ? ` · 到期 ${formatDate(activity.due_at)}` : ""}
+                </p>
+              </article>
+            ))
+          )}
+        </div>
+      </section>
+
+      {lead.source === "live_agent" ? <LeadChatTranscript key={lead.id} leadId={lead.id} /> : null}
+
+      <section className="rounded-lg border p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <Sparkles className="h-4 w-4" />
-              AI Profile
+              AI 分析
             </h3>
             {aiProfile?.profile?.last_analyzed_at ? (
               <p className="mt-1 text-xs text-muted-foreground">
@@ -1353,8 +1818,36 @@ function LeadDetailEditor({
 
         {aiProfile?.profile ? (
           <div className="mt-4 grid gap-3 text-sm">
+            <p>
+              {
+                aiResultPresentation({
+                  method: aiProfile.analysis?.resultKind,
+                  status: aiProfile.analysis?.status,
+                }).label
+              }
+            </p>
+            <p className="text-xs text-muted-foreground">
+              來源時間：
+              {aiProfile.analysis?.startedAt
+                ? formatDate(aiProfile.analysis.startedAt)
+                : "未提供"}{" "}
+              · 版本：{aiProfile.analysis?.schemaVersion ?? "未提供"} · 費用：
+              {
+                aiResultPresentation({
+                  costAmount: aiProfile.analysis?.usage?.costAmount,
+                  costCurrency: aiProfile.analysis?.usage?.costCurrency,
+                }).cost
+              }
+            </p>
+            {aiResultPresentation({ status: aiProfile.analysis?.status }).blocker && (
+              <p role="status" className="text-destructive">
+                {aiResultPresentation({ status: aiProfile.analysis?.status }).blocker}
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="default">Score {aiProfile.profile.lead_score}</Badge>
+              <Badge variant="default">
+                跟進排序參考 {aiScoreLabel(aiProfile.profile.lead_score)}
+              </Badge>
               {aiProfile.profile.urgency ? (
                 <Badge variant="outline">{formatAiUrgency(aiProfile.profile.urgency)}</Badge>
               ) : null}
@@ -1362,6 +1855,9 @@ function LeadDetailEditor({
                 <Badge variant="outline">{formatAiTimeline(aiProfile.profile.timeline)}</Badge>
               ) : null}
             </div>
+            <p className="text-xs text-muted-foreground">
+              按查詢完整度、跟進狀態及規則排序，並非成交率。過時內容只供歷史參考。
+            </p>
             {aiProfile.profile.summary ? (
               <p className="whitespace-pre-wrap">{aiProfile.profile.summary}</p>
             ) : null}
@@ -1373,11 +1869,11 @@ function LeadDetailEditor({
           </div>
         ) : aiError ? (
           <p className="mt-4 rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
-            載入 AI profile 失敗，請重試。
+            {aiError}
           </p>
         ) : !aiLoading ? (
           <p className="mt-4 rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-            未有 AI profile
+            未有 AI 分析
           </p>
         ) : null}
 
@@ -1392,7 +1888,7 @@ function LeadDetailEditor({
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={aiTagVariant(tag.status)}>{tag.tag}</Badge>
                     <span className="text-xs text-muted-foreground">
-                      {formatAiTagStatus(tag.status)} · {Math.round(tag.confidence * 100)}%
+                      {formatAiTagStatus(tag.status)} · 模型自評（未校準）
                     </span>
                   </div>
                   {tag.reason ? (
@@ -1410,7 +1906,14 @@ function LeadDetailEditor({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={disabled || aiMutatingTagId === tag.id}
+                      disabled={
+                        disabled ||
+                        aiMutatingTagId === tag.id ||
+                        !aiResultPresentation({
+                          method: aiProfile.analysis?.resultKind,
+                          status: aiProfile.analysis?.status,
+                        }).canApply
+                      }
                       onClick={() => onAiTagDecision(tag.id, true)}
                     >
                       <CheckCircle2 className="h-4 w-4" />
@@ -1432,67 +1935,6 @@ function LeadDetailEditor({
             ))}
           </div>
         ) : null}
-      </section>
-
-      <section className="rounded-lg border p-4">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="text-sm font-semibold">Activity / 跟進紀錄</h3>
-          <Badge variant="outline">{lead.activities.length}</Badge>
-        </div>
-
-        <div className="mt-4 grid gap-3">
-          <Textarea
-            ref={noteInputRef}
-            aria-label="新增跟進 note"
-            aria-invalid={Boolean(noteError)}
-            aria-describedby={noteError ? "note-error" : undefined}
-            value={noteBody}
-            rows={3}
-            disabled={disabled}
-            placeholder="新增內部跟進 note"
-            onChange={(event) => onNoteChange(event.target.value)}
-          />
-          {noteError ? (
-            <p id="note-error" role="alert" className="text-sm text-destructive">
-              {noteError}
-            </p>
-          ) : null}
-          <Button
-            type="button"
-            variant="outline"
-            disabled={disabled || noteSaving}
-            onClick={onAddNote}
-          >
-            <StickyNote className="h-4 w-4" />
-            {noteSaving ? "新增中…" : "新增跟進"}
-          </Button>
-        </div>
-
-        <div className="mt-5 space-y-3">
-          {lead.activities.length === 0 ? (
-            <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-              未有跟進紀錄
-            </p>
-          ) : (
-            lead.activities.map((activity) => (
-              <article key={activity.id} className="rounded-lg border bg-muted/20 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Badge variant={activity.activity_type === "note" ? "secondary" : "outline"}>
-                    {formatActivityType(activity.activity_type)}
-                  </Badge>
-                  <time className="text-xs text-muted-foreground">
-                    {formatDate(activity.created_at)}
-                  </time>
-                </div>
-                <p className="mt-2 whitespace-pre-wrap text-sm">{activity.body ?? "—"}</p>
-                <p className="mt-2 text-xs text-muted-foreground">
-                  {activity.staff_name ?? "未記名"}
-                  {activity.due_at ? ` · 到期 ${formatDate(activity.due_at)}` : ""}
-                </p>
-              </article>
-            ))
-          )}
-        </div>
       </section>
     </div>
   );
@@ -1555,44 +1997,6 @@ function uniqueValues(rows: AdminLeadRow[] | null, key: "intent" | "source") {
   );
 }
 
-function filterLeads(rows: AdminLeadRow[], filters: LeadFilters) {
-  const query = filters.query.trim().toLowerCase();
-
-  return rows.filter((lead) => {
-    if (filters.stage !== "all" && lead.stage !== filters.stage) return false;
-    if (filters.intent !== "all" && lead.intent !== filters.intent) return false;
-    if (filters.source !== "all" && lead.source !== filters.source) return false;
-    if (filters.optIn === "yes" && lead.opt_in_whatsapp !== true) return false;
-    if (filters.optIn === "no" && lead.opt_in_whatsapp === true) return false;
-
-    if (filters.agent_id !== "all") {
-      if (filters.agent_id === "unassigned") {
-        if (lead.assigned_agent_id !== null) return false;
-      } else if (lead.assigned_agent_id !== filters.agent_id) {
-        return false;
-      }
-    }
-
-    if (!query) return true;
-
-    return [
-      lead.name,
-      lead.phone,
-      lead.email,
-      lead.intent,
-      lead.source,
-      lead.note,
-      lead.listing_no,
-      lead.property_title,
-      stageLabels[lead.stage],
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(query);
-  });
-}
-
 function leadToDraft(lead: AdminLeadDetail): LeadDraft {
   return {
     stage: lead.stage as LeadStage,
@@ -1605,7 +2009,7 @@ function leadToDraft(lead: AdminLeadDetail): LeadDraft {
   };
 }
 
-function draftToInput(id: string, draft: LeadDraft): AdminLeadUpdateInput {
+function draftToInput(id: string, draft: LeadDraft, expectedVersion: string): AdminLeadUpdateInput {
   return {
     id,
     stage: draft.stage,
@@ -1615,6 +2019,7 @@ function draftToInput(id: string, draft: LeadDraft): AdminLeadUpdateInput {
     preferred_estates: parsePreferredEstates(draft.preferred_estates),
     assigned_agent_id: draft.assigned_agent_id,
     note: draft.note.trim() || null,
+    expected_version: expectedVersion,
   };
 }
 
@@ -1650,36 +2055,25 @@ function formatSource(source: string) {
 }
 
 function formatBudget(lead: AdminLeadRow) {
-  if (lead.budget_min && lead.budget_max) {
-    return `${formatMoney(lead.budget_min)} - ${formatMoney(lead.budget_max)}`;
-  }
-  if (lead.budget_min) return `${formatMoney(lead.budget_min)}+`;
-  if (lead.budget_max) return `<= ${formatMoney(lead.budget_max)}`;
+  const min = lead.budget_min ? leadBudgetAmount(lead.budget_min, lead.intent) : null;
+  const max = lead.budget_max ? leadBudgetAmount(lead.budget_max, lead.intent) : null;
+  if (min && max) return `${min} - ${max}`;
+  if (min) return `${min}+`;
+  if (max) return `<= ${max}`;
   return "—";
 }
 
-function formatMoney(value: number) {
-  return `$${Number(value).toLocaleString("zh-HK")}`;
-}
-
 function formatDate(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("zh-HK", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatHkDateTime(value) ?? value;
 }
 
 function formatActivityType(type: string) {
   const labels: Record<string, string> = {
-    note: "Note",
+    note: "內部備註",
     call: "電話",
     viewing: "睇樓",
     follow_up: "跟進",
+    suspected_bot: "疑似機械人",
   };
   return labels[type] ?? type;
 }
@@ -1730,7 +2124,9 @@ function assertNoMutationError(result: unknown) {
 }
 
 function errorText(error: unknown) {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return String(error);
+  // Bulk codes stay raw: the caller maps them through bulkErrorLabels.
+  const raw = error instanceof Error ? error.message : error;
+  if (typeof raw === "string" && Object.prototype.hasOwnProperty.call(bulkErrorLabels, raw))
+    return raw;
+  return adminErrorMessage(error);
 }

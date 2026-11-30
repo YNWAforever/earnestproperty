@@ -37,12 +37,18 @@ function providerData(value: unknown) {
   return asRecord(body.data ?? body);
 }
 
-function forwardedHeaders(request: Request) {
+function forwardedHeaders() {
   const headers = new Headers({ accept: "application/json", "content-type": "application/json" });
-  for (const header of ["cookie", "authorization"]) {
-    const value = request.headers.get(header);
-    if (value) headers.set(header, value);
-  }
+  // Deliberately no `authorization`: no credential this server can forward is
+  // accepted by Neon Auth's authenticated endpoints (its docs make admin
+  // operations cookie-session only, and every attempt was rejected 401 live),
+  // which is why the default lifecycle dependencies serve identity reads,
+  // session revocation and invitations from the local neon_auth tables
+  // instead -- see staff-lifecycle.server.ts. The calls left on this adapter
+  // (request-password-reset) are public and need no credential. No `cookie`
+  // either: the Neon Auth session cookie lives on neon.tech and never reaches
+  // this site, so the only cookies here are visitor ones (GA and the like)
+  // that Neon Auth has no business receiving.
   return headers;
 }
 
@@ -84,20 +90,40 @@ export function createStaffIdentityProvider(input: {
     parse: (body: unknown) => T;
   }) {
     if (!authBaseUrl) throw new StaffIdentityProviderError("PROVIDER_CAPABILITY_UNAVAILABLE", 503);
-    const url = new URL(input.path, `${authBaseUrl.replace(/\/$/, "")}/`);
+    // The path MUST be joined as a relative reference. Neon Auth base URLs carry a
+    // path of their own (".../neondb/auth"), and a leading slash would make the
+    // reference root-relative -- silently discarding that prefix and pointing every
+    // call at the wrong endpoint. Strip leading slashes so the base path survives.
+    const url = new URL(input.path.replace(/^\/+/, ""), `${authBaseUrl.replace(/\/$/, "")}/`);
     for (const [key, value] of Object.entries(input.query ?? {})) url.searchParams.set(key, value);
     const method = input.method ?? "POST";
     let response: Response;
     try {
       response = await fetchImpl(url.toString(), {
         method,
-        headers: forwardedHeaders(input.request),
+        headers: forwardedHeaders(),
         ...(method === "POST" ? { body: JSON.stringify(input.body ?? {}) } : {}),
       });
     } catch {
       throw new StaffIdentityProviderError("PROVIDER_UNAVAILABLE", 503);
     }
     if (!response.ok) {
+      // Log credential shape and provider status, never provider response content.
+      const authHeader = input.request.headers.get("authorization");
+      const cookieHeader = input.request.headers.get("cookie");
+      const bearerToken = authHeader?.replace(/^Bearer\s+/i, "") ?? null;
+      console.error("[neon-auth-diag]", {
+        path: input.path,
+        method,
+        providerStatus: response.status,
+        hasAuthorizationHeader: Boolean(authHeader),
+        authorizationLooksBearer: authHeader?.startsWith("Bearer ") ?? false,
+        bearerTokenLength: bearerToken?.length ?? null,
+        bearerTokenHasDot: bearerToken?.includes(".") ?? null,
+        hasCookieHeader: Boolean(cookieHeader),
+        cookieHeaderLength: cookieHeader?.length ?? null,
+        cookieHasNeonAuthSessionName: cookieHeader?.includes("neon-auth.session_token") ?? false,
+      });
       throw new StaffIdentityProviderError(
         mapProviderOutcome({ status: response.status, resource: input.resource }),
         response.status,

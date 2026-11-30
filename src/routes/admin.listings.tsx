@@ -1,450 +1,491 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { Plus } from "lucide-react";
-import { toast } from "sonner";
-
-import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
-import { AdminConfirmDialog } from "@/components/admin/AdminConfirmDialog";
-import { AdminPropertyTable } from "@/components/admin/AdminPropertyTable";
-import { AdminError, AdminShell } from "@/components/admin/AdminShell";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createFileRoute, Link, useBlocker } from "@tanstack/react-router";
 import { AdminToolbar } from "@/components/admin/AdminToolbar";
-import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
+import { AdminShell, AdminError } from "@/components/admin/AdminShell";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
+import { staffSessionStore, useStaffSession } from "@/components/admin/staff-session";
+import { fetchAdminAgents, fetchAdminEstateOptions } from "@/lib/neon/admin-data";
+import { fetchAdminPropertyGroups } from "@/lib/neon/admin-properties";
+import { snapshotWhatsappLinkOffers } from "@/lib/neon/whatsapp-link-selection";
 import {
-  fetchAdminAgents,
-  fetchAdminEstateOptions,
-  fetchAdminListingsFiltered,
-  fetchAdminPublicListingAliases,
-  updateAdminPropertyStatus,
-} from "@/lib/neon/admin-data";
-import type {
-  AdminAgentRow,
-  AdminListingFiltersInput,
-  AdminListingRow,
-  AdminPropertyInput,
-} from "@/lib/neon/admin-data.types";
+  linkOffersFromGroups,
+  linkSeedKey,
+  type LinkOfferSelection,
+} from "@/lib/admin/whatsapp-link-selection";
+import type { PropertyGroupFilters, PropertyGroupPage } from "@/lib/neon/admin-properties.types";
+import { propertyStatusLabels, canSelectProperty } from "@/lib/admin/property-management-ui";
+import { AdminPropertyTable } from "@/components/admin/AdminPropertyTable";
+import { AdminPropertyBulkActions } from "@/components/admin/AdminPropertyBulkActions";
+import { staffActionErrorText } from "@/components/admin/admin-error-text";
+import { nativeFieldClassName } from "@/components/ui/native-field";
+import { cn } from "@/lib/utils";
 
-type Estate = { id: string; name_zh: string; district_slug: string };
-type ListingStatus = AdminPropertyInput["status"];
-type ListingFilters = {
-  q: string;
-  status: string;
-  deal_type: "all" | "sale" | "rent";
-  estate_id: string;
-  featured: "all" | "yes" | "no";
-  agent_id: string;
-  limit: number;
-};
-
-const LISTING_PAGE_SIZE = 80;
-
-const defaultFilters: ListingFilters = {
-  q: "",
-  status: "all",
-  deal_type: "all",
-  estate_id: "all",
-  featured: "all",
-  agent_id: "all",
-  limit: LISTING_PAGE_SIZE,
-};
-
-const statusLabels: Record<string, string> = {
-  all: "全部狀態",
-  draft: "草稿",
-  active: "公開",
-  sold: "已售",
-  rented: "已租",
-  offline: "下架",
-};
-
-// Filters used to live in local useState, so a reload or Back from an edit page
-// reset the agent's whole working view, and no filtered list was shareable.
-// Only non-default values are written, so a plain /admin/listings stays clean.
-function parseListingSearch(search: Record<string, unknown>): Partial<ListingFilters> {
-  const result: Partial<ListingFilters> = {};
-  for (const key of ["status", "deal_type", "estate_id", "featured", "agent_id"] as const) {
-    const value = search[key];
-    if (typeof value === "string" && value !== defaultFilters[key]) {
-      result[key] = value as never;
-    }
+function parseListingSearch(search: Record<string, unknown>): PropertyGroupFilters {
+  const result: PropertyGroupFilters = {};
+  if (typeof search.q === "string" && search.q.trim()) result.q = search.q.trim().slice(0, 200);
+  if (
+    ["all", "active", "draft", "offline", "inactive", "sold", "rented"].includes(
+      String(search.status),
+    )
+  )
+    result.status = search.status as PropertyGroupFilters["status"];
+  if (search.publication === "public") result.publication = "public";
+  const deal = search.deal ?? search.deal_type;
+  if (deal === "sale" || deal === "rent") result.deal = deal;
+  for (const [key, legacy] of [
+    ["estateId", "estate_id"],
+    ["agentId", "agent_id"],
+  ] as const) {
+    const value = search[key] ?? search[legacy];
+    if (typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value)) result[key] = value;
   }
-  if (typeof search.q === "string" && search.q.trim()) result.q = search.q;
-  const limit = Number(search.limit);
-  if (Number.isFinite(limit) && limit > LISTING_PAGE_SIZE) {
-    result.limit = Math.min(limit, 200);
-  }
+  if (
+    ["updated", "propertyNo", "estate", "area", "salePrice", "rentPrice"].includes(
+      String(search.sort),
+    )
+  )
+    result.sort = search.sort as PropertyGroupFilters["sort"];
+  if (search.direction === "asc" || search.direction === "desc")
+    result.direction = search.direction;
+  if ([30, 50, 100].includes(Number(search.pageSize))) result.pageSize = Number(search.pageSize);
+  const page = Number(search.page);
+  if (Number.isInteger(page) && page > 1) result.page = page;
   return result;
 }
-
 export const Route = createFileRoute("/admin/listings")({
   validateSearch: parseListingSearch,
   head: () => ({
-    meta: [{ title: "放盤｜Earnest Admin" }, { name: "robots", content: "noindex" }],
+    meta: [{ title: "樓盤管理｜Earnest Admin" }, { name: "robots", content: "noindex" }],
   }),
   component: AdminListings,
 });
-
 function AdminListings() {
   const { user } = useNeonAuth();
-  // One lookup per page load for "which profile does this staff member share as",
-  // instead of a request per row.
-  const { context: shareContext } = useAgentShareContext();
-  const [rows, setRows] = useState<AdminListingRow[] | null>(null);
-  // `listing_no` -> canonical public listing number, for share/preview links.
-  // Missing rows (ambiguous groups, or the alias tables not yet deployed) fall
-  // back to the listing number, which the public page redirects anyway.
-  const [listingAliases, setListingAliases] = useState<Record<string, string>>({});
-  const [estates, setEstates] = useState<Estate[]>([]);
-  const [agents, setAgents] = useState<AdminAgentRow[]>([]);
+  const { session } = useStaffSession(user?.id ?? null);
+  if (!user || session?.status !== "ok")
+    return (
+      <AdminShell
+        contentWidth="standard"
+        title="樓盤管理"
+        description="一個樓編號，一個管理頁。出售與出租的價格和狀態獨立管理。"
+      >
+        {null}
+      </AdminShell>
+    );
+  const identity = JSON.stringify([user.id, session.staffId, [...session.roles].sort()]);
+  return <AdminListingsWorkspace key={identity} identity={identity} />;
+}
+function AdminListingsWorkspace({ identity }: { identity: string }) {
+  const { user } = useNeonAuth();
+  const { session } = useStaffSession(user?.id ?? null);
+  // Link pages and the snapshot behind 全部符合篩選 are admin/manager on the server; an agent
+  // would only be offered buttons that end in 403.
+  const canMakeLinks =
+    session?.status === "ok" && session.roles.some((r) => r === "admin" || r === "manager");
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const filters: ListingFilters = useMemo(() => ({ ...defaultFilters, ...search }), [search]);
-
-  function setFilters(updater: (current: ListingFilters) => ListingFilters, replace = false) {
+  const [data, setData] = useState<PropertyGroupPage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [linkBusy, setLinkBusy] = useState(false);
+  // A submitted batch cannot be cancelled by leaving; preserve its outcome UI,
+  // including same-path filter/page history changes until all responses settle.
+  useBlocker({
+    shouldBlockFn: () => bulkBusy,
+    enableBeforeUnload: () => bulkBusy,
+    disabled: !bulkBusy,
+    withResolver: false,
+  });
+  useEffect(() => {
+    setSelected(new Set());
+  }, [search]);
+  const sequence = useRef(0);
+  const active = useRef(false);
+  const lifetime = useRef(0);
+  useLayoutEffect(() => {
+    active.current = true;
+    const epoch = ++lifetime.current;
+    return () => {
+      active.current = false;
+      lifetime.current = epoch + 1;
+      sequence.current++;
+    };
+  }, []);
+  const isWorkspaceCurrent = useCallback(
+    (epoch = lifetime.current) => {
+      const current = staffSessionStore.getSnapshot();
+      return (
+        active.current &&
+        lifetime.current === epoch &&
+        current.session?.status === "ok" &&
+        JSON.stringify([
+          current.userId,
+          current.session.staffId,
+          [...current.session.roles].sort(),
+        ]) === identity
+      );
+    },
+    [identity],
+  );
+  const [query, setQuery] = useState(search.q ?? "");
+  const [estates, setEstates] = useState<{ id: string; name_zh: string }[]>([]);
+  const [agents, setAgents] = useState<{ id: string; name: string | null; email: string | null }[]>(
+    [],
+  );
+  function filter(patch: Partial<PropertyGroupFilters>) {
+    if (!isWorkspaceCurrent()) return;
     void navigate({
-      search: parseListingSearch(updater(filters)),
-      replace,
+      search: parseListingSearch({ ...search, ...patch, page: 1 }),
+      replace: true,
       resetScroll: false,
     });
   }
-  const [error, setError] = useState<string | null>(null);
-  const [loadingRows, setLoadingRows] = useState(false);
-  const [mutatingId, setMutatingId] = useState<string | null>(null);
-  // The search box types into this and pushes to `filters.q` debounced, so a
-  // keystroke does not fire a server round-trip.
-  const [queryDraft, setQueryDraft] = useState(filters.q);
-  const [pendingStatusChange, setPendingStatusChange] = useState<{
-    listing: AdminListingRow;
-    status: ListingStatus;
-    successLabel: string;
-  } | null>(null);
-  const requestIdRef = useRef(0);
-
-  const refreshListings = useCallback(async () => {
-    if (!user) return;
-
-    const requestId = requestIdRef.current + 1;
-    requestIdRef.current = requestId;
-    setLoadingRows(true);
-    try {
-      const data = await fetchAdminListingsFiltered({ data: filters as AdminListingFiltersInput });
-      if (requestId !== requestIdRef.current) return;
-      const nextRows = data as AdminListingRow[];
-      setRows(nextRows);
-      setError(null);
-
-      // Links are usable without this lookup (they simply 301 once), so a failure
-      // must never surface as an error on the listings screen.
-      void fetchAdminPublicListingAliases({
-        data: { listingNos: nextRows.map((row) => row.listing_no) },
-      })
-        .then((aliases) => {
-          if (requestId === requestIdRef.current) setListingAliases(aliases);
-        })
-        .catch(() => {
-          if (requestId === requestIdRef.current) setListingAliases({});
-        });
-    } catch (err) {
-      if (requestId !== requestIdRef.current) return;
-      setError(errorText(err));
-    } finally {
-      if (requestId === requestIdRef.current) setLoadingRows(false);
-    }
-  }, [filters, user]);
-
   useEffect(() => {
-    if (!user) return;
-    Promise.all([fetchAdminEstateOptions(), fetchAdminAgents()])
-      .then(([estateData, agentData]) => {
-        setEstates(estateData as Estate[]);
-        setAgents(agentData as AdminAgentRow[]);
-      })
-      .catch((err) => setError(errorText(err)));
-  }, [user]);
-
+    setQuery(search.q ?? "");
+  }, [search.q]);
   useEffect(() => {
-    refreshListings();
-  }, [refreshListings]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      if (filters.q === queryDraft.trim()) return;
-      setFilters(
-        (current) => ({ ...current, q: queryDraft.trim(), limit: LISTING_PAGE_SIZE }),
-        true,
-      );
+    const timer = setTimeout(() => {
+      if (query.trim() !== (search.q ?? "")) filter({ q: query });
     }, 300);
-    return () => window.clearTimeout(timer);
-    // setFilters is redeclared each render; depending on it would re-arm the
-    // timer continuously.
+    return () => clearTimeout(timer);
+    // URL changes are deliberately debounced only for the query.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryDraft, filters.q]);
-
+  }, [query, search.q]);
   useEffect(() => {
-    setQueryDraft(filters.q);
-  }, [filters.q]);
+    if (!user || !isWorkspaceCurrent()) return;
+    let cancelled = false;
+    Promise.all([fetchAdminEstateOptions(), fetchAdminAgents()])
+      .then(([e, a]) => {
+        if (!cancelled && isWorkspaceCurrent()) {
+          setEstates(e);
+          setAgents(a);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && isWorkspaceCurrent()) setError("篩選選項未能載入，請重新整理。");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, isWorkspaceCurrent]);
+  useEffect(() => {
+    if (!user || !isWorkspaceCurrent()) return;
+    const request = ++sequence.current;
+    setBusy(true);
 
-  function setFilter<K extends keyof ListingFilters>(key: K, value: ListingFilters[K]) {
-    // Any filter change resets paging: keeping an expanded limit across a filter
-    // switch would silently show a different slice than the count implies.
-    setFilters((current) => ({ ...current, [key]: value, limit: LISTING_PAGE_SIZE }), true);
-  }
-
-  async function handleStatusChange() {
-    if (!pendingStatusChange) return;
-    const { listing, status, successLabel } = pendingStatusChange;
-    setMutatingId(`${listing.id}:${status}`);
+    setError(null);
+    fetchAdminPropertyGroups({ data: search })
+      .then((result) => {
+        if (sequence.current === request && isWorkspaceCurrent()) {
+          setData(result);
+          setSelected(
+            (current) =>
+              new Set(
+                [...current].filter((no) => result.rows.some((row) => row.propertyNo === no)),
+              ),
+          );
+        }
+      })
+      .catch((e) => {
+        if (sequence.current === request && isWorkspaceCurrent()) {
+          setData(null);
+          setError(e instanceof Error ? e.message : "未能載入物業");
+        }
+      })
+      .finally(() => {
+        if (sequence.current === request && isWorkspaceCurrent()) setBusy(false);
+      });
+    return () => {
+      sequence.current = request + 1;
+    };
+  }, [user, search, retry, isWorkspaceCurrent]);
+  function openLinkWizard(offers: LinkOfferSelection[], scope: string) {
+    if (!isWorkspaceCurrent()) return;
+    if (!offers.length) {
+      setError("所選範圍沒有目前公開的租售盤。");
+      return;
+    }
+    if (offers.length > 1000) {
+      setError("展開後超過 1000 筆，請縮小篩選。");
+      return;
+    }
     try {
-      const result = await updateAdminPropertyStatus({ data: { id: listing.id, status } });
-      assertNoMutationError(result);
-      await refreshListings();
-      setPendingStatusChange(null);
-      toast.success(`${listing.listing_no} ${successLabel}`);
-    } catch (err) {
-      toast.error(errorText(err));
-    } finally {
-      setMutatingId(null);
+      sessionStorage.setItem(
+        linkSeedKey,
+        JSON.stringify({ offers, scope, capturedAt: new Date().toISOString() }),
+      );
+      window.location.assign("/admin/whatsapp-links");
+    } catch {
+      setError("未能保存樓盤選取，請允許此網站使用瀏覽器儲存空間後重試。尚未建立連結。");
     }
   }
-
+  const selectClass = cn(nativeFieldClassName, "w-auto min-w-0");
   return (
-    <AdminShell title="放盤" description="管理售盤、租盤、相片、代理及發布狀態。">
+    <AdminShell
+      contentWidth="standard"
+      title="樓盤管理"
+      description="一個樓編號，一個管理頁。出售與出租的價格和狀態獨立管理。"
+      actions={
+        <Button asChild disabled={bulkBusy}>
+          <Link
+            to="/admin/listings/new"
+            aria-disabled={bulkBusy}
+            tabIndex={bulkBusy ? -1 : undefined}
+            onClick={(event) => {
+              if (bulkBusy) event.preventDefault();
+            }}
+          >
+            新增物業／放盤
+          </Link>
+        </Button>
+      }
+    >
+      {canMakeLinks ? (
+        <p className="mb-4">
+          <Link to="/admin/property-sync" className="text-sm underline">
+            查看盤源同步及待處理紀錄
+          </Link>
+        </p>
+      ) : null}
       <AdminToolbar
+        disabled={bulkBusy}
         filters={
           <>
-            {/* The server has supported `q` end to end all along; the page just
-                never offered a box, so a listing outside the 80-row window was
-                unreachable and read as deleted. */}
             <Input
-              value={queryDraft}
-              onChange={(event) => setQueryDraft(event.target.value)}
-              placeholder="搜尋編號、標題或屋苑"
-              aria-label="搜尋放盤"
-              className="h-11 w-full sm:w-56 lg:h-9"
+              aria-label="搜尋物業"
+              placeholder="搜尋樓編號、舊放盤編號或屋苑"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="h-11 w-full sm:w-72"
             />
-            <Select value={filters.status} onValueChange={(value) => setFilter("status", value)}>
-              <SelectTrigger className="h-11 w-[8.5rem] lg:h-9" aria-label="狀態">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {["all", "draft", "active", "sold", "rented", "offline"].map((status) => (
-                  <SelectItem key={status} value={status}>
-                    {statusLabels[status]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={filters.deal_type}
-              onValueChange={(value) =>
-                setFilter("deal_type", value as ListingFilters["deal_type"])
+            <select
+              className={selectClass}
+              aria-label="狀態"
+              value={search.status ?? "active"}
+              onChange={(e) => filter({ status: e.target.value as PropertyGroupFilters["status"] })}
+            >
+              <option value="active">目前公開</option>
+              <option value="all">全部（含已結束）</option>
+              {["draft", "offline", "inactive", "sold", "rented"].map((s) => (
+                <option key={s} value={s}>
+                  {propertyStatusLabels[s]}
+                </option>
+              ))}
+            </select>
+            <select
+              className={selectClass}
+              aria-label="刊登範圍"
+              value={search.publication ?? "all"}
+              onChange={(e) =>
+                filter({ publication: e.target.value as PropertyGroupFilters["publication"] })
               }
             >
-              <SelectTrigger className="h-11 w-[7rem] lg:h-9" aria-label="類型">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部類型</SelectItem>
-                <SelectItem value="sale">售盤</SelectItem>
-                <SelectItem value="rent">租盤</SelectItem>
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={filters.estate_id}
-              onValueChange={(value) => setFilter("estate_id", value)}
+              <option value="all">所有管理紀錄</option>
+              <option value="public">有公開樓編</option>
+            </select>
+            <select
+              className={selectClass}
+              aria-label="放盤類型"
+              value={search.deal ?? "all"}
+              onChange={(e) => filter({ deal: e.target.value as "all" | "sale" | "rent" })}
             >
-              <SelectTrigger className="h-11 w-[10rem] lg:h-9" aria-label="屋苑">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部屋苑</SelectItem>
-                {estates.map((estate) => (
-                  <SelectItem key={estate.id} value={estate.id}>
-                    {estate.name_zh}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={filters.featured}
-              onValueChange={(value) => setFilter("featured", value as ListingFilters["featured"])}
+              <option value="all">出售及出租</option>
+              <option value="sale">出售</option>
+              <option value="rent">出租</option>
+            </select>
+            <select
+              className={selectClass}
+              aria-label="屋苑"
+              value={search.estateId ?? ""}
+              onChange={(e) => filter({ estateId: e.target.value || undefined })}
             >
-              <SelectTrigger className="h-11 w-[8rem] lg:h-9" aria-label="精選">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部精選</SelectItem>
-                <SelectItem value="yes">只看精選</SelectItem>
-                <SelectItem value="no">非精選</SelectItem>
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={filters.agent_id}
-              onValueChange={(value) => setFilter("agent_id", value)}
+              <option value="">全部屋苑</option>
+              {estates.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name_zh}
+                </option>
+              ))}
+            </select>
+            <select
+              className={selectClass}
+              aria-label="代理"
+              value={search.agentId ?? ""}
+              onChange={(e) => filter({ agentId: e.target.value || undefined })}
             >
-              <SelectTrigger className="h-11 w-[10rem] lg:h-9" aria-label="代理">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部代理</SelectItem>
-                {agents.map((agent) => (
-                  <SelectItem key={agent.id} value={agent.id}>
-                    {agent.name ?? agent.email ?? "未命名代理"}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-11 lg:h-9"
-              onClick={() => setFilters(() => defaultFilters, true)}
+              <option value="">全部代理</option>
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name ?? a.email ?? "未命名代理"}
+                </option>
+              ))}
+            </select>
+            <select
+              className={selectClass}
+              aria-label="排序欄位"
+              value={search.sort ?? "updated"}
+              onChange={(e) => filter({ sort: e.target.value as PropertyGroupFilters["sort"] })}
             >
+              <option value="updated">更新時間</option>
+              <option value="propertyNo">樓編</option>
+              <option value="estate">屋苑</option>
+              <option value="area">實用面積</option>
+              <option value="salePrice">售價</option>
+              <option value="rentPrice">租金</option>
+            </select>
+            <select
+              className={selectClass}
+              aria-label="排序方向"
+              value={search.direction ?? "desc"}
+              onChange={(e) => filter({ direction: e.target.value as "asc" | "desc" })}
+            >
+              <option value="desc">由高至低／由新至舊</option>
+              <option value="asc">由低至高／由舊至新</option>
+            </select>
+            <select
+              className={selectClass}
+              aria-label="每頁物業數量"
+              value={search.pageSize ?? 30}
+              onChange={(e) => filter({ pageSize: Number(e.target.value) })}
+            >
+              {[30, 50, 100].map((n) => (
+                <option key={n} value={n}>
+                  每頁 {n} 個
+                </option>
+              ))}
+            </select>
+            <Button variant="ghost" onClick={() => void navigate({ search: {}, replace: true })}>
               重設
             </Button>
           </>
         }
-        actions={
-          <Button asChild size="sm" className="h-11 lg:h-9">
-            <Link to="/admin/listings/new">
-              <Plus className="mr-2 h-4 w-4" />
-              新增放盤
-            </Link>
-          </Button>
-        }
       />
-
-      {error ? <AdminError message={error} /> : null}
-      {loadingRows && !rows ? <Skeleton className="h-72 w-full" /> : null}
-      {rows && rows.length === 0 ? (
-        <AdminEmptyState
-          title="未有符合條件的放盤"
-          description="調整篩選或新增一個售盤 / 租盤。"
-          action={
-            <Button asChild>
-              <Link to="/admin/listings/new">新增放盤</Link>
-            </Button>
-          }
-        />
-      ) : null}
-      {rows && rows.length > 0 ? (
-        <Card>
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <AdminPropertyTable
-                rows={rows}
-                statusLabels={statusLabels}
-                mutatingId={mutatingId}
-                shareContext={shareContext}
-                listingAliases={listingAliases}
-                onStatusChange={(listing, status, successLabel) =>
-                  setPendingStatusChange({ listing, status, successLabel })
-                }
-              />
-            </div>
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {rows && rows.length > 0 ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          {/* Showed at most 80 of ~398 rows with no count and no pagination, so
-              a listing further down the list read as deleted. */}
-          <p className="text-sm text-muted-foreground">
-            顯示 {rows.length} 筆
-            {rows.length >= filters.limit ? `（上限 ${filters.limit} 筆，可能還有更多）` : ""}
-          </p>
-          {rows.length >= filters.limit ? (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={loadingRows}
-              onClick={() =>
-                setFilters(
-                  (current) => ({
-                    ...current,
-                    limit: Math.min(current.limit + LISTING_PAGE_SIZE, 200),
-                  }),
-                  true,
-                )
-              }
-            >
-              {loadingRows ? "載入中…" : "載入更多"}
-            </Button>
-          ) : null}
+      {error ? (
+        <div className="mb-4">
+          <AdminError message={error} />
+          <Button variant="outline" onClick={() => setRetry((v) => v + 1)}>
+            重新載入
+          </Button>
         </div>
       ) : null}
-
-      {/* 下架 and 已售／已租 used to fire on one click, sitting one button away
-          from 編輯 -- a mis-tap on a tablet pulled a live listing off the public
-          site with only a green toast as feedback and no undo control. */}
-      <AdminConfirmDialog
-        open={pendingStatusChange !== null}
-        title={
-          pendingStatusChange?.status === "offline" ? "確認下架此放盤？" : "確認更新放盤狀態？"
-        }
-        description={
-          pendingStatusChange?.status === "offline"
-            ? "下架後此放盤會即時從公開網站移除。你可以之後在編輯頁重新設為公開。"
-            : "標記為已售／已租後，此放盤會從公開搜尋結果移除。"
-        }
-        confirmLabel="確認"
-        confirmVariant="destructive"
-        isPending={mutatingId !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingStatusChange(null);
-        }}
-        onConfirm={() => void handleStatusChange()}
-      >
-        {pendingStatusChange ? (
-          <dl className="grid gap-1 rounded-md border bg-muted/40 p-3 text-sm">
-            <div className="flex flex-wrap justify-between gap-2">
-              <dt className="text-muted-foreground">放盤編號</dt>
-              <dd className="font-medium">{pendingStatusChange.listing.listing_no}</dd>
+      {busy ? (
+        <p role="status" className="p-8 text-center">
+          正在載入物業…
+        </p>
+      ) : null}
+      {data ? (
+        <>
+          <p className="mb-3 text-sm text-muted-foreground">
+            共 {data.total} 個物業 · 同一物業的租售只計一次
+          </p>
+          {canMakeLinks ? (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm">
+              <span>
+                連結建立範圍：本頁已選 {selected.size} 個；全部符合目前篩選 {data.total} 個物業。
+              </span>
+              <Button
+                variant="outline"
+                disabled={linkBusy || busy || bulkBusy || !data.total || data.total > 1000}
+                onClick={() => {
+                  const epoch = lifetime.current;
+                  if (!isWorkspaceCurrent(epoch)) return;
+                  setLinkBusy(true);
+                  setError(null);
+                  void snapshotWhatsappLinkOffers({ ...search, page: 1, pageSize: 100 })
+                    .then((snapshot) => {
+                      if (isWorkspaceCurrent(epoch))
+                        openLinkWizard(
+                          snapshot.offers,
+                          `全部符合篩選 ${snapshot.totalProperties} 個物業；展開 ${snapshot.activeOffers} 筆租售`,
+                        );
+                    })
+                    .catch((cause) => {
+                      if (isWorkspaceCurrent(epoch))
+                        setError(staffActionErrorText(cause, "未能擷取符合篩選的樓盤"));
+                    })
+                    .finally(() => {
+                      if (isWorkspaceCurrent(epoch)) setLinkBusy(false);
+                    });
+                }}
+              >
+                下一步：預覽 WhatsApp 連結（全部符合篩選）
+              </Button>
+              {data.total > 1000 ? <span>超過 1000 個物業，請縮小篩選。</span> : null}
+              {linkBusy ? <span role="status">正在擷取實際放盤 ID…</span> : null}
             </div>
-            <div className="flex flex-wrap justify-between gap-2">
-              <dt className="text-muted-foreground">標題</dt>
-              <dd className="max-w-[60%] truncate">{pendingStatusChange.listing.title_zh}</dd>
-            </div>
-            <div className="flex flex-wrap justify-between gap-2">
-              <dt className="text-muted-foreground">新狀態</dt>
-              <dd className="font-semibold">
-                {statusLabels[pendingStatusChange.status] ?? pendingStatusChange.status}
-              </dd>
-            </div>
-          </dl>
-        ) : null}
-      </AdminConfirmDialog>
+          ) : null}
+          <AdminPropertyBulkActions
+            key={JSON.stringify(search)}
+            rows={data.rows.filter((row) => selected.has(row.propertyNo))}
+            agents={agents}
+            disabled={busy || bulkBusy}
+            isWorkspaceCurrent={isWorkspaceCurrent}
+            onBusy={setBulkBusy}
+            onClear={() => setSelected(new Set())}
+            onReload={() => setRetry((v) => v + 1)}
+            onWhatsappLinks={
+              canMakeLinks
+                ? (rows) =>
+                    openLinkWizard(linkOffersFromGroups(rows), `本頁已選 ${rows.length} 個物業`)
+                : undefined
+            }
+            onSettled={(results) => {
+              setSelected(
+                (current) =>
+                  new Set(
+                    [...current].filter((no) => !results.some((r) => r.propertyNo === no && r.ok)),
+                  ),
+              );
+              setRetry((v) => v + 1);
+            }}
+          />
+          <AdminPropertyTable
+            rows={data.rows}
+            selected={selected}
+            disabled={busy || bulkBusy}
+            onToggle={(no) =>
+              setSelected((current) => {
+                const next = new Set(current);
+                if (next.has(no)) next.delete(no);
+                else next.add(no);
+                return next;
+              })
+            }
+            onToggleAll={() =>
+              setSelected((current) => {
+                const eligible = data.rows.filter(canSelectProperty).map((row) => row.propertyNo);
+                return eligible.every((no) => current.has(no)) ? new Set() : new Set(eligible);
+              })
+            }
+          />
+          {data.rows.length === 0 ? (
+            <p className="rounded-lg border p-8 text-center">沒有符合條件的物業，請調整篩選。</p>
+          ) : null}
+          <div className="mt-4 flex items-center justify-between gap-3">
+            <Button
+              variant="outline"
+              disabled={data.page <= 1 || busy || bulkBusy}
+              onClick={() => void navigate({ search: { ...search, page: data.page - 1 } })}
+            >
+              上一頁
+            </Button>
+            <span className="text-sm">
+              第 {data.page}／{Math.max(1, Math.ceil(data.total / data.pageSize))} 頁
+            </span>
+            <Button
+              variant="outline"
+              disabled={data.page * data.pageSize >= data.total || busy || bulkBusy}
+              onClick={() => void navigate({ search: { ...search, page: data.page + 1 } })}
+            >
+              下一頁
+            </Button>
+          </div>
+        </>
+      ) : null}
     </AdminShell>
   );
-}
-
-function assertNoMutationError(result: unknown) {
-  if (!result || typeof result !== "object") return;
-  const maybeError = (result as { error?: unknown }).error;
-  if (maybeError) throw new Error(String(maybeError));
-  if ((result as { ok?: unknown }).ok === false) throw new Error("更新失敗");
-}
-
-function errorText(error: unknown) {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return String(error);
 }

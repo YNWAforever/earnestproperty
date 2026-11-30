@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AdminTeamMember } from "@/lib/neon/admin-team.types";
 
@@ -10,9 +11,11 @@ function memberName(member: AdminTeamMember) {
 }
 
 function updatedAt(value: string) {
-  return new Intl.DateTimeFormat("zh-HK", { dateStyle: "medium", timeStyle: "short" }).format(
-    new Date(value),
-  );
+  return new Intl.DateTimeFormat("zh-HK", {
+    timeZone: "Asia/Hong_Kong",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
 }
 
 export function AdminTeamTable({
@@ -25,7 +28,13 @@ export function AdminTeamTable({
   onSelect: (memberId: string) => void;
 }) {
   return (
-    <div className="hidden overflow-hidden rounded-lg border bg-card shadow-sm md:block">
+    <div
+      role="region"
+      aria-label="團隊成員目錄"
+      tabIndex={0}
+      data-admin-table-region
+      className="hidden min-w-0 overflow-x-auto rounded-lg border bg-card shadow-sm md:block"
+    >
       <table className="w-full text-left text-sm">
         <caption className="sr-only">團隊成員目錄</caption>
         <thead className="bg-muted/50 text-xs text-muted-foreground">
@@ -60,13 +69,16 @@ export function AdminTeamTable({
                 key={member.id}
               >
                 <td className="px-4 py-3">
-                  <button
-                    className="text-left font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => onSelect(member.id)}
-                    type="button"
-                  >
-                    {memberName(member)}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      className="text-left font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => onSelect(member.id)}
+                      type="button"
+                    >
+                      {memberName(member)}
+                    </button>
+                    {member.isDutyManager ? <Badge variant="secondary">值班經理</Badge> : null}
+                  </div>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {member.email ?? "未提供電郵"}
                   </p>

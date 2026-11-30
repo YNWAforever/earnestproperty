@@ -51,6 +51,11 @@ incoming AS MATERIALIZED (
     expected_manual_url text
   )
 ),
+-- Feeds only the run totals. It reads the statement snapshot, i.e. the rows as
+-- they were before this run. No FOR UPDATE: the final SELECT is what first reads
+-- it, after upserted has already changed those rows, and a row lock on a row this
+-- statement changed is skipped, so every re-synced video looked new.
+-- upserted's ON CONFLICT takes the row locks the writes need.
 existing AS MATERIALIZED (
   -- Counts use the pre-upsert statement snapshot. A locking read can skip
   -- tuples already updated by the sibling upsert within this statement.
@@ -106,6 +111,13 @@ upserted AS (
     youtube_last_seen_at = EXCLUDED.youtube_last_seen_at,
     youtube_missing_full_runs = 0,
     updated_at = EXCLUDED.updated_at
+  WHERE $4::text = 'full'
+     OR (cms_videos.title, cms_videos.video_url, cms_videos.youtube_published_at,
+         cms_videos.youtube_managed, cms_videos.youtube_available,
+         cms_videos.youtube_missing_full_runs)
+        IS DISTINCT FROM
+        (EXCLUDED.title, EXCLUDED.video_url, EXCLUDED.youtube_published_at,
+         true, true, 0::smallint)
   RETURNING id, youtube_video_id
 ),
 missing_before AS MATERIALIZED (

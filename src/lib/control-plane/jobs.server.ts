@@ -1,3 +1,5 @@
+import "@tanstack/react-start/server-only";
+import { wakeAfterCommit, laneForJob } from "./job-wake.server.ts";
 import {
   getJobHandler,
   isRetryableJobError,
@@ -39,7 +41,7 @@ function cleanIdempotencyKey(value: string) {
   return key;
 }
 
-export async function enqueueJob(input: {
+export type EnqueueJobInput = {
   jobType: string;
   payloadVersion: number;
   payload: unknown;
@@ -47,18 +49,24 @@ export async function enqueueJob(input: {
   actorStaffId?: string | null;
   maxAttempts?: number;
   runAfter?: Date;
-}) {
+};
+/** Validation is shared by standalone and transaction-participating enqueue callers. */
+export function buildEnqueueJobStatement(
+  input: EnqueueJobInput,
+  options: { requireEnquiryEvent?: boolean } = {},
+) {
   const parsed = parseRegisteredJobPayload(input.jobType, input.payloadVersion, input.payload);
-  const { queryRows } = await import("../neon/db.server.ts");
-  const rows = await queryRows<JobRow>(
-    `INSERT INTO ops_jobs
-      (job_type, payload_version, payload, status, max_attempts, run_after,
-       idempotency_key, actor_staff_id)
-     VALUES ($1, $2, $3::jsonb, 'queued', $4, $5, $6, $7)
-     ON CONFLICT (idempotency_key) DO UPDATE
-       SET idempotency_key = EXCLUDED.idempotency_key
-     RETURNING *`,
-    [
+  if (options.requireEnquiryEvent && input.jobType !== "woztell.enquiry.process")
+    throw validationError("Enquiry prerequisite requires an enquiry processing job.");
+  const values = options.requireEnquiryEvent
+    ? "SELECT $1,$2,$3::jsonb,'queued',$4,$5,$6,$7 WHERE EXISTS (SELECT 1 FROM whatsapp_enquiry_events WHERE id=($3::jsonb->>'eventId')::uuid)"
+    : "VALUES ($1,$2,$3::jsonb,'queued',$4,$5,$6,$7)";
+  return {
+    statement: `INSERT INTO ops_jobs
+ (job_type,payload_version,payload,status,max_attempts,run_after,idempotency_key,actor_staff_id)
+ ${values}
+ ON CONFLICT (idempotency_key) DO NOTHING RETURNING *`,
+    params: [
       input.jobType,
       input.payloadVersion,
       JSON.stringify(parsed.payload),
@@ -67,26 +75,46 @@ export async function enqueueJob(input: {
       cleanIdempotencyKey(input.idempotencyKey),
       input.actorStaffId ?? null,
     ],
-  );
-  return rows[0];
+  };
+}
+export async function enqueueJob(input: EnqueueJobInput, options: { wake?: boolean } = {}) {
+  const statement = buildEnqueueJobStatement(input);
+  const { queryRows } = await import("../neon/db.server.ts");
+  const inserted = (await queryRows<JobRow>(statement.statement, statement.params))[0];
+  if (inserted) {
+    if (options.wake !== false) wakeAfterCommit(laneForJob(inserted.job_type));
+    return inserted;
+  }
+  return (
+    await queryRows<JobRow>("SELECT * FROM ops_jobs WHERE idempotency_key=$1", [
+      cleanIdempotencyKey(input.idempotencyKey),
+    ])
+  )[0];
 }
 
-export async function claimJobs(input: {
-  workerId: string;
-  limit?: number;
-  leaseSeconds?: number;
-}) {
-  const { queryRows } = await import("../neon/db.server.ts");
+export async function claimJobs(
+  input: {
+    workerId: string;
+    limit?: number;
+    leaseSeconds?: number;
+    lane?: "general" | "service";
+    capabilities?: string[];
+  },
+  injectedQuery?: typeof import("../neon/db.server.ts").queryRows,
+) {
+  const queryRows = injectedQuery ?? (await import("../neon/db.server.ts")).queryRows;
   const workerId = cleanWorkerId(input.workerId);
   const limit = Math.min(Math.max(Math.trunc(input.limit ?? 10), 1), 100);
   const leaseSeconds = Math.min(Math.max(Math.trunc(input.leaseSeconds ?? 60), 5), 3_600);
   return queryRows<JobRow>(
-    `WITH candidates AS (
+    `WITH capability AS MATERIALIZED (SELECT set_config('app.wa_worker_capabilities',to_json($5::text[])::text,true) AS value), candidates AS (
        SELECT id
-       FROM ops_jobs
-       WHERE status = 'queued' AND run_after <= now()
+       FROM ops_jobs CROSS JOIN capability
+       WHERE capability.value IS NOT NULL AND status = 'queued' AND run_after <= now()
+       AND CASE WHEN $4='service' THEN (job_type || '@' || payload_version::text)=ANY($5::text[])
+        ELSE NOT ((job_type LIKE 'woztell.enquiry.%' AND NOT(job_type='woztell.enquiry.process' AND payload_version=1)) OR (job_type='woztell.reply.deliver' AND payload_version=2)) END
        ORDER BY run_after, created_at
-       FOR UPDATE SKIP LOCKED
+       FOR UPDATE OF ops_jobs SKIP LOCKED
        LIMIT $1
      )
      UPDATE ops_jobs AS job
@@ -98,7 +126,7 @@ export async function claimJobs(input: {
      FROM candidates
      WHERE job.id = candidates.id
      RETURNING job.*`,
-    [limit, workerId, leaseSeconds],
+    [limit, workerId, leaseSeconds, input.lane ?? "general", input.capabilities ?? []],
   );
 }
 export async function renewJobLease(input: {
@@ -272,6 +300,7 @@ export async function retryJob(jobId: string, audit?: JobCommandAudit) {
      SELECT * FROM retried`,
     [jobId, audit?.actorStaffId ?? null, audit?.requestId ?? null],
   );
+  if (rows[0]) wakeAfterCommit(laneForJob(rows[0].job_type));
   return rows[0] ?? null;
 }
 
@@ -324,12 +353,96 @@ export async function cancelJob(input: {
 }
 
 export async function recoverExpiredLeases() {
-  const { queryRows } = await import("../neon/db.server.ts");
-  return queryRows<JobRow>(
+  const { queryRows, transactionRows } = await import("../neon/db.server.ts");
+
+  // Discover without taking job locks. Campaign dispatch/cancellation lock the campaign first.
+  // Recheck job ownership in a fresh statement after obtaining that same campaign lock.
+  const terminalCandidates = await queryRows<JobRow & { previous_worker: string | null }>(
+    `/* terminal_campaign_candidates */
+     SELECT j.*, COALESCE(j.lease_owner, a.worker_id) AS previous_worker
+     FROM ops_jobs j LEFT JOIN ops_job_attempts a ON a.job_id=j.id AND a.attempt_number=j.attempt_count
+     WHERE j.job_type='woztell.campaign.deliver' AND j.attempt_count >= j.max_attempts
+       AND ((j.status='running' AND j.lease_expires_at < clock_timestamp()) OR
+         (j.status='failed' AND j.last_error_code='LEASE_EXPIRED' AND a.error_code='LEASE_EXPIRED'
+           AND EXISTS(SELECT 1 FROM whatsapp_campaign_recipients r WHERE r.status='sending'
+             AND r.claim_job_id=j.id AND r.claim_worker_id=a.worker_id AND r.claim_attempt=j.attempt_count)))
+     ORDER BY j.id LIMIT 100`,
+  );
+  const terminalRecovered: JobRow[] = [];
+  for (const candidate of terminalCandidates) {
+    const params = [candidate.id, candidate.previous_worker, candidate.attempt_count];
+    const results = await transactionRows([
+      {
+        statement: `SELECT c.id FROM whatsapp_campaigns c JOIN ops_jobs j
+          ON c.id::text=j.payload->>'campaignId' WHERE j.id=$1::uuid FOR UPDATE OF c`,
+        params: [candidate.id],
+      },
+      {
+        statement: `WITH candidate AS (
+          SELECT j.id, $2::text AS previous_worker FROM ops_jobs j
+          WHERE j.id=$1::uuid AND j.job_type='woztell.campaign.deliver'
+            AND j.attempt_count = $3 AND j.attempt_count >= j.max_attempts
+            AND ((j.status='running' AND j.lease_owner=$2 AND j.lease_expires_at < clock_timestamp())
+              OR (j.status='failed' AND j.last_error_code='LEASE_EXPIRED' AND EXISTS (
+                SELECT 1 FROM ops_job_attempts a WHERE a.job_id=j.id AND a.attempt_number=$3
+                  AND a.worker_id=$2 AND a.error_code='LEASE_EXPIRED')))
+          FOR UPDATE OF j
+        ), recovered AS (
+          UPDATE ops_jobs j SET status='failed', lease_owner=NULL, lease_expires_at=NULL,
+            last_error_code='LEASE_EXPIRED', last_error_summary='The worker lease expired before completion.', updated_at=now()
+          FROM candidate WHERE j.id=candidate.id RETURNING j.*,candidate.previous_worker
+        ), recipients AS (
+          UPDATE whatsapp_campaign_recipients r
+          SET status=CASE WHEN r.dispatch_started_at IS NULL AND c.status='cancelled' THEN 'cancelled' ELSE 'failed' END,
+            error=CASE WHEN r.dispatch_started_at IS NOT NULL THEN 'WOZTELL_DELIVERY_UNKNOWN'
+              WHEN c.status='cancelled' THEN 'WOZTELL_CAMPAIGN_CANCELLED'
+              ELSE 'WOZTELL_DELIVERY_ATTEMPTS_EXHAUSTED' END
+          FROM recovered, whatsapp_campaigns c
+          WHERE r.campaign_id=c.id AND c.id::text=recovered.payload->>'campaignId'
+            AND r.status='sending' AND r.claim_job_id = recovered.id
+            AND r.claim_worker_id = recovered.previous_worker AND r.claim_attempt = recovered.attempt_count
+            AND (r.dispatch_started_at IS NULL OR (r.dispatch_job_id=recovered.id
+              AND r.dispatch_worker_id=recovered.previous_worker AND r.dispatch_attempt=recovered.attempt_count))
+          RETURNING r.id,r.campaign_id,r.status,r.error,r.dispatch_started_at,recovered.id AS job_id,recovered.attempt_count
+        ), recipient_audit AS (
+          INSERT INTO audit_logs(action,subject_type,subject_id,metadata)
+          SELECT 'campaign.lease_recovered','campaign_recipient',id,
+            jsonb_build_object('campaignId',campaign_id,'jobId',job_id,'attempt',attempt_count,
+              'status',status,'error',error,'reserved',dispatch_started_at IS NOT NULL)
+          FROM recipients RETURNING id
+        ), attempt AS (
+          INSERT INTO ops_job_attempts(job_id,attempt_number,worker_id,outcome,error_code,error_summary,finished_at)
+          SELECT id,attempt_count,COALESCE(previous_worker,'expired-worker'),'failed','LEASE_EXPIRED',
+            'The worker lease expired before completion.',now() FROM recovered
+          ON CONFLICT(job_id,attempt_number) DO NOTHING RETURNING id
+        ) SELECT * FROM recovered`,
+        params,
+      },
+      {
+        // Read counts only after the recipient writes. Do not overwrite cancellation or
+        // another queued/live job's campaign. No handler/provider dispatch is invoked.
+        statement: `UPDATE whatsapp_campaigns c SET status='failed',updated_at=now()
+          FROM ops_jobs j WHERE j.id=$1::uuid AND c.id::text=j.payload->>'campaignId'
+            AND j.status='failed' AND j.last_error_code='LEASE_EXPIRED' AND j.attempt_count=$3
+            AND c.status IN ('queued','sending')
+            AND EXISTS(SELECT 1 FROM ops_job_attempts a WHERE a.job_id=j.id AND a.attempt_number=$3
+              AND a.worker_id=$2 AND a.error_code='LEASE_EXPIRED')
+            AND NOT EXISTS(SELECT 1 FROM ops_jobs other WHERE other.id<>j.id
+              AND other.job_type='woztell.campaign.deliver' AND other.payload->>'campaignId'=c.id::text
+              AND (other.status='queued' OR (other.status='running' AND other.lease_expires_at>clock_timestamp())))
+            AND NOT EXISTS(SELECT 1 FROM whatsapp_campaign_recipients r WHERE r.campaign_id=c.id AND r.status='sending')
+          RETURNING c.id`,
+        params,
+      },
+    ]);
+    terminalRecovered.push(...(results[1] as JobRow[]));
+  }
+  const recovered = await queryRows<JobRow>(
     `WITH expired AS (
        SELECT id, lease_owner
        FROM ops_jobs
        WHERE status = 'running' AND lease_expires_at < now()
+         AND NOT (job_type='woztell.campaign.deliver' AND attempt_count >= max_attempts)
        FOR UPDATE SKIP LOCKED
      ), recovered AS (
        UPDATE ops_jobs AS job
@@ -357,6 +470,7 @@ export async function recoverExpiredLeases() {
             idempotency_key, actor_staff_id, created_at, updated_at
      FROM recovered`,
   );
+  return [...terminalRecovered, ...recovered];
 }
 
 type JobListCursor = { createdAt: string; id: string };
@@ -448,6 +562,8 @@ export async function listJobs(
   input: {
     status?: JobRow["status"];
     jobType?: string;
+    /** Read specific jobs by id (already validated, at most 25). */
+    ids?: string[];
     cursor?: string;
     limit?: number;
   } = {},
@@ -467,6 +583,7 @@ export async function listJobs(
      FROM ops_jobs
      WHERE ($1::text IS NULL OR status = $1)
        AND ($2::text IS NULL OR job_type = $2)
+       AND ($6::uuid[] IS NULL OR id = ANY($6::uuid[]))
        AND (
          $3::timestamptz IS NULL
          OR (created_at, id) < ($3::timestamptz, $4::uuid)
@@ -479,6 +596,7 @@ export async function listJobs(
       cursor?.createdAt ?? null,
       cursor?.id ?? null,
       limit + 1,
+      input.ids?.length ? input.ids.slice(0, 25) : null,
     ],
   );
   const page = rows.slice(0, limit);
@@ -535,8 +653,11 @@ export async function runClaimedJobs(input: {
   workerId: string;
   limit?: number;
   leaseSeconds?: number;
+  lane?: "general" | "service";
+  capabilities?: string[];
 }) {
-  await recoverExpiredLeases();
+  if (input.lane === "service") await recoverExpiredServiceLeases();
+  else await recoverExpiredLeases();
   // Drain more than one job per invocation -- forcing limit:1 meant a backlog
   // shrank by one per tick while the response still reported claimed:1, so the
   // queue looked healthy while it fell further behind.
@@ -586,6 +707,7 @@ export async function runClaimedJobs(input: {
       await registered.handler.run(registered.payload, {
         jobId: job.id,
         attempt: job.attempt_count,
+        workerId: input.workerId,
         checkpoint: heartbeat.checkpoint,
       });
       const leaseOwned = await heartbeat.stop();
@@ -597,6 +719,20 @@ export async function runClaimedJobs(input: {
       else counts.cancelled += 1;
     } catch (error) {
       await heartbeat.stop();
+      if (error && typeof error === "object" && "code" in error && error.code === "JOB_DEFERRED") {
+        const { queryRows } = await import("../neon/db.server.ts");
+        const deferred = await queryRows(
+          `UPDATE ops_jobs SET status='queued', run_after=now()+interval '60 seconds',
+             attempt_count=GREATEST(attempt_count-1,0), lease_owner=NULL, lease_expires_at=NULL,
+             last_error_code='JOB_DEFERRED', last_error_summary='Waiting for another live delivery lease.', updated_at=now()
+           WHERE id=$1::uuid AND status='running' AND lease_owner=$2 AND lease_expires_at>=now()
+           RETURNING id`,
+          [job.id, input.workerId],
+        );
+        if (deferred[0]) counts.retried += 1;
+        else counts.cancelled += 1;
+        continue;
+      }
       const failed = await failJob({
         jobId: job.id,
         workerId: input.workerId,
@@ -614,4 +750,24 @@ export async function runClaimedJobs(input: {
 
 export function hasRegisteredJobHandler(jobType: string, payloadVersion: number) {
   return getJobHandler(jobType, payloadVersion) !== null;
+}
+
+/**
+ * Keep service recovery bounded and independent from campaign/history recovery work.
+ * FX-08: a reply intent still `dispatching` whose job lease expired, or whose job is already
+ * terminal, becomes `unknown` (staff payload v1 as well as service payload v2). It is never
+ * re-queued or resent, and a manager can then resolve it after the usual minimum age.
+ */
+export async function recoverExpiredServiceLeases(
+  injectedQuery?: typeof import("../neon/db.server.ts").queryRows,
+) {
+  const query = injectedQuery ?? (await import("../neon/db.server.ts")).queryRows;
+  return query(`WITH expired AS (SELECT id FROM ops_jobs WHERE status='running' AND lease_expires_at<clock_timestamp() AND (job_type LIKE 'woztell.enquiry.%' OR job_type='woztell.reply.deliver') ORDER BY lease_expires_at FOR UPDATE SKIP LOCKED LIMIT 100),
+ recovered AS (UPDATE ops_jobs j SET status=CASE WHEN attempt_count<max_attempts THEN 'queued' ELSE 'failed' END,lease_owner=NULL,lease_expires_at=NULL,last_error_code='LEASE_EXPIRED',updated_at=now() FROM expired e WHERE j.id=e.id RETURNING j.*),
+ uncertain AS (UPDATE whatsapp_outbound_intents o SET state='unknown',error='WOZTELL_DELIVERY_UNKNOWN',updated_at=now() FROM recovered j WHERE j.job_type='woztell.reply.deliver' AND j.payload_version=2 AND j.payload->>'actionId'=o.service_action_id::text AND o.state='dispatching' RETURNING o.*),
+ action AS (UPDATE whatsapp_service_actions a SET state='unknown',block_reason='WOZTELL_DELIVERY_UNKNOWN',updated_at=now() FROM uncertain o WHERE a.id=o.service_action_id RETURNING a.id),
+ transcript AS (UPDATE whatsapp_messages m SET status='unknown',error='WOZTELL_DELIVERY_UNKNOWN' FROM uncertain o WHERE m.id=o.message_id RETURNING m.id),
+ staff_uncertain AS (UPDATE whatsapp_outbound_intents o SET state='unknown',error='WOZTELL_DELIVERY_UNKNOWN',updated_at=now() FROM ops_jobs j LEFT JOIN recovered r ON r.id=j.id WHERE o.state='dispatching' AND o.actor_type='staff' AND j.idempotency_key='woztell.reply:'||o.id AND j.job_type='woztell.reply.deliver' AND j.payload_version=1 AND j.payload->>'intentId'=o.id::text AND (r.id IS NOT NULL OR j.status IN ('failed','cancelled','succeeded')) RETURNING o.*),
+ staff_transcript AS (UPDATE whatsapp_messages m SET status='unknown',error='WOZTELL_DELIVERY_UNKNOWN' FROM staff_uncertain o WHERE m.id=o.message_id RETURNING m.id)
+ SELECT id FROM recovered`);
 }

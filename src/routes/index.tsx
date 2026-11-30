@@ -1,3 +1,9 @@
+import {
+  publicPropertyNo,
+  propertyPriceSummary,
+  propertyDealLabel,
+  publicPropertyTitle,
+} from "@/lib/property-public";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import {
@@ -16,8 +22,8 @@ import {
   Users,
   Newspaper,
   Store,
-  TrendingUp,
   Video,
+  UserRound,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,35 +35,55 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
+import { FaqList } from "@/components/site/FaqList";
 import { IntentWhatsAppCTA } from "@/components/site/IntentWhatsAppCTA";
 import { OwnerValuationPanel } from "@/components/site/OwnerValuationPanel";
+import { EmptyState } from "@/components/layout/EmptyState";
+import { CoreEstateGrid } from "@/components/site/EstateGroupGrid";
 import heroImage from "@/assets/hero-front.jpg";
-import logoMark from "@/assets/logo-earnest-mark.png";
-import { whatsappUrl, SITE_BRANCHES } from "@/config/site";
-import { coreEstates, estateFigure, CORE_ESTATES_PREVIEW_COUNT } from "@/content/core-estates";
+import responsiveImages from "@/lib/media/responsive-images.generated.json";
+const companyLogo = "/brand/earnest-company-logo-2026.jpg";
+import { whatsappUrl, SITE_BRANCHES, SITE_CONTACT } from "@/config/site";
+import { resolveWhatsappLinks } from "@/lib/neon/whatsapp-enquiries";
+import {
+  resolvePublicWaAction,
+  resolveWebsiteActions,
+  type PublicWaAction,
+} from "@/lib/whatsapp-enquiries/public-context";
+import {
+  coreEstates,
+  estateFigure,
+  CORE_ESTATES_PREVIEW_COUNT,
+  type CoreEstate,
+} from "@/content/core-estates";
+import {
+  CASTLE_PEAK_ROAD_OTHER_LABEL,
+  castlePeakRoadEstates,
+  castlePeakRoadOtherEstates,
+} from "@/content/castle-peak-road-estates";
 import { fetchNeonPublicAgentProfiles } from "@/lib/neon/public-data";
 import { toTelHref } from "@/lib/contact-links";
-import { SITE_URL, SITE_LOGO_URL, canonicalLink, pageSeo } from "@/content/seo";
+import { formatHkd } from "@/lib/format";
+import { AppImage } from "@/components/media/AppImage";
+import { canonicalLink, pageSeo, SITE_URL } from "@/content/seo";
 import {
   fetchCmsVideos,
   fetchEstates,
-  fetchFeaturedProperties,
+  fetchEstatesForAreaGroup,
+  fetchGoldStickyProperties,
+  fetchPropertyHkPromoProperties,
   fetchFaqs,
   fetchListingCountsByEstate,
-  type CmsVideo,
   type EstateSummary,
   type FeaturedProperty,
   type FaqItem,
 } from "@/lib/queries";
 import { renderableFaqs } from "@/lib/faq";
 import { getYouTubeVideoId, isYouTubeVideoUrl } from "@/lib/youtube-video-url.js";
+import { toHomeVideos, type HomeVideo } from "@/lib/home-videos.js";
+import { castlePeakRoadHomeFaqs } from "@/content/home-faq";
 import { jsonLdScript } from "@/lib/schema";
+import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
 
 // Vite resolves the import to a hashed, site-root-relative path. Facebook and X
 // reject a relative og:image outright, so it is absolutised here rather than in
@@ -65,16 +91,40 @@ import { jsonLdScript } from "@/lib/schema";
 // the import starts returning a full URL.
 const HERO_OG_IMAGE = new URL(heroImage, SITE_URL).href;
 
+// One row of three on desktop; more than that belongs on /videos.
+const HOME_VIDEO_COUNT = 3;
+
 export const Route = createFileRoute("/")({
   loader: async () => {
     // `fetchCmsVideos` reads the small curated cms_videos table. Deliberately NOT
     // `fetchVideosPageData()` (what /videos uses) -- that also runs a 36-row
     // searchListings pass to find listing videos, and the homepage can derive
-    // those for free from `featured`, which already selects `video_url`.
-    const [estates, featured, faqs, counts, agentProfiles, cmsVideos] = await Promise.all([
+    // those for free from the two listing bands, which already select `video_url`.
+    const [
+      estates,
+      castlePeakRoadDbEstates,
+      goldSticky,
+      propertyHkPromo,
+      faqs,
+      corridorFaqs,
+      counts,
+      agentProfiles,
+      cmsVideos,
+    ] = await Promise.all([
       fetchEstates(),
-      fetchFeaturedProperties(),
+      // Same live-figure merge as the 深井 / 青龍頭 group above, for the
+      // client's 青山公路區小欖至三聖 group. Both now resolve by approved
+      // canonical membership (client-area-presentation.ts) rather than by a
+      // single district_slug, so an approved estate whose DB district differs
+      // from its commercial grouping still reaches the homepage.
+      fetchEstatesForAreaGroup("castle-peak-road-west"),
+      fetchGoldStickyProperties(),
+      fetchPropertyHkPromoProperties(),
       fetchFaqs("district:sham-tseng"),
+      // Nothing seeds a 青山公路 scope (20260622060000_public_content.sql
+      // seeds only district:sham-tseng), so this is normally empty and the
+      // static set below is what renders. A CMS row still wins.
+      fetchFaqs("district:castle-peak-road").catch(() => [] as FaqItem[]),
       fetchListingCountsByEstate(),
       fetchNeonPublicAgentProfiles(),
       // Decorative video section: a real DB error here (fetchCmsVideos only
@@ -82,13 +132,50 @@ export const Route = createFileRoute("/")({
       // must not take down the whole homepage.
       fetchCmsVideos().catch(() => []),
     ]);
+    const seenListingIds = new Set(goldSticky.map((property) => property.id));
+    const homepageListings = [
+      ...goldSticky,
+      ...propertyHkPromo.filter((property) => !seenListingIds.has(property.id)),
+    ];
+    const offers = homepageListings
+      .filter((p) => publicPropertyNo(p))
+      .map((p) => ({
+        propertyId: p.id,
+        publicListingNo: publicPropertyNo(p),
+        dealType: p.deal_type === "rent" ? ("rent" as const) : ("sale" as const),
+        title: publicPropertyTitle(p),
+      }));
+    const listingEnquiryActions = await resolveWhatsappLinks({ data: { offers } })
+      .then((result) => result.actions)
+      .catch((error) => {
+        console.error("WA_TRACKING_RESOLVER_FAILED", error);
+        return resolveWebsiteActions(offers, [], SITE_CONTACT.whatsappPhone).actions;
+      });
     return {
       estates,
-      featured,
+      castlePeakRoadDbEstates,
+      goldSticky,
+      propertyHkPromo,
+      listingEnquiryActions,
       faqs,
+      corridorFaqs,
       counts: Object.fromEntries(counts),
       agents: agentProfiles.slice(0, 6),
-      cmsVideos,
+      // Three trimmed cards, not every channel video: YouTube descriptions were
+      // ~80 KB of the dehydrated loader data for a section that shows titles.
+      homeVideos: toHomeVideos(
+        homepageListings
+          .filter((p: FeaturedProperty) => isYouTubeVideoUrl(p.video_url))
+          .map((p: FeaturedProperty) => ({
+            key: `listing-${p.id}`,
+            title: publicPropertyTitle(p),
+            url: p.video_url as string,
+            eyebrow: `${p.estates?.name_zh ?? "深井 / 青山公路"} · ${propertyDealLabel(p)}`,
+            listingNo: publicPropertyNo(p),
+          })),
+        cmsVideos,
+        HOME_VIDEO_COUNT,
+      ),
     };
   },
   errorComponent: ({ error }) => (
@@ -99,6 +186,7 @@ export const Route = createFileRoute("/")({
       </p>
     </div>
   ),
+  headers: publicPageCacheHeaders,
   // Title and description come from the registry. They used to be duplicated
   // here with a divergent licence tail, so the rendered page and the sitemap
   // advertised two different descriptions for the same URL.
@@ -106,83 +194,57 @@ export const Route = createFileRoute("/")({
     meta: [
       { title: pageSeo.home.title },
       { name: "description", content: pageSeo.home.description },
-      { property: "og:title", content: "晉誠地產 Earnest Property｜深井 青山公路 汀九物業專家" },
+      // Was four hardcoded strings whose description was 58 units against the
+      // page's own 131 -- so the shared card was less than half the snippet,
+      // and it was copy pageSeo did not own.
+      { property: "og:title", content: pageSeo.home.title },
       {
         property: "og:description",
-        content: "深井 青山公路 汀九我哋比你更熟。即時搜尋買樓租樓全部真盤。",
+        content: pageSeo.home.description,
       },
+      { name: "twitter:title", content: pageSeo.home.title },
+      {
+        name: "twitter:description",
+        content: pageSeo.home.description,
+      },
+      { property: "og:url", content: SITE_URL },
       { property: "og:image", content: HERO_OG_IMAGE },
       { name: "twitter:image", content: HERO_OG_IMAGE },
     ],
-    links: [canonicalLink(pageSeo.home.path)],
+    links: [
+      canonicalLink(pageSeo.home.path),
+      { rel: "help", type: "text/plain", href: `${SITE_URL}/llms.txt`, title: "網站內容索引" },
+    ],
   }),
   component: HomePage,
 });
 
-// One row of three on desktop; more than that belongs on /videos.
-const HOME_VIDEO_COUNT = 3;
-
-type HomeVideo = {
-  key: string;
-  title: string;
-  url: string;
-  eyebrow: string;
-  /** Set for listing walkthroughs, so the card can deep-link to the property. */
-  listingNo: string | null;
-};
-
-// Staff sometimes promote a listing's own walkthrough to the official channel,
-// so the same YouTube video can appear once via `featured` and once via
-// `cmsVideos` -- dedupe by video id (falling back to the raw URL for anything
-// that isn't a recognised YouTube link) before the section is capped to three.
-function dedupeVideosByUrl(videos: HomeVideo[]): HomeVideo[] {
-  const seen = new Set<string>();
-  return videos.filter((video) => {
-    const id = getYouTubeVideoId(video.url) ?? video.url;
-    if (seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
-}
-
-// Card placeholders until 屋苑相片 land. Hues sit in a ±13° band around the brand
-// green (157°) so each estate stays distinguishable without drifting off-palette.
-const ESTATE_GRADIENTS: Record<string, string> = {
-  bellagio: "linear-gradient(135deg, oklch(0.62 0.1 159.5), oklch(0.4 0.09 156.5))",
-  "sea-crest-villa": "linear-gradient(135deg, oklch(0.65 0.09 169.5), oklch(0.42 0.08 162.5))",
-  "hong-kong-garden": "linear-gradient(135deg, oklch(0.68 0.08 144.5), oklch(0.44 0.07 152.5))",
-  "rhine-garden": "linear-gradient(135deg, oklch(0.6 0.1 164.5), oklch(0.4 0.09 156.5))",
-  "lido-garden": "linear-gradient(135deg, oklch(0.65 0.08 149.5), oklch(0.43 0.08 154.5))",
-};
-
 function HomePage() {
-  const { estates, featured, faqs: faqRows, counts, agents, cmsVideos } = Route.useLoaderData();
+  const {
+    estates,
+    castlePeakRoadDbEstates,
+    goldSticky,
+    propertyHkPromo,
+    listingEnquiryActions,
+    faqs: faqRows,
+    corridorFaqs: corridorFaqRows,
+    counts,
+    agents,
+    homeVideos,
+  } = Route.useLoaderData();
   const faqs = renderableFaqs(faqRows as FaqItem[]);
+  // The CMS wins when a 青山公路 scope exists; otherwise the derived set in
+  // src/content/home-faq.ts is what renders.
+  const corridorRows = corridorFaqRows as FaqItem[];
+  const corridorFaqs = renderableFaqs(
+    corridorRows.length > 0 ? corridorRows : [...castlePeakRoadHomeFaqs],
+  );
+  // One FAQPage for the page, not one per section: two FAQPage scripts on a
+  // single URL declare two competing FAQ entities for the same document.
+  const allFaqs = [...faqs, ...corridorFaqs];
   const navigate = useNavigate({ from: "/" });
   const [searchType, setSearchType] = useState("sale");
   const [searchKeyword, setSearchKeyword] = useState("");
-
-  // 精選樓盤影片 prefers real listing walkthroughs (derived free from `featured`,
-  // which already selects video_url) and tops up from the curated channel videos,
-  // so the section stays populated whichever of the two the client has filled in.
-  const homeVideos: HomeVideo[] = dedupeVideosByUrl([
-    ...featured
-      .filter((p: FeaturedProperty) => isYouTubeVideoUrl(p.video_url))
-      .map((p: FeaturedProperty) => ({
-        key: `listing-${p.id}`,
-        title: p.title_zh,
-        url: p.video_url as string,
-        eyebrow: `${p.estates?.name_zh ?? "深井 / 青山公路"} · ${p.deal_type === "rent" ? "租" : "售"}`,
-        listingNo: p.listing_no,
-      })),
-    ...cmsVideos.map((video: CmsVideo) => ({
-      key: `cms-${video.id}`,
-      title: video.title || "晉誠地產 YouTube影片",
-      url: video.video_url,
-      eyebrow: "官方頻道",
-      listingNo: null,
-    })),
-  ]).slice(0, HOME_VIDEO_COUNT);
 
   function submitHeroSearch() {
     navigate({
@@ -200,12 +262,17 @@ function HomePage() {
       {/* HERO — brand-led, search demoted to a small optional entry point */}
       <section className="relative isolate overflow-hidden">
         <div className="absolute inset-0 -z-10">
-          <img
+          <AppImage
             src={heroImage}
+            srcSet={responsiveImages["/hero-front.jpg"].srcSet}
+            // The tall mobile hero crops a landscape image: its source width exceeds the viewport.
+            sizes="(max-width: 1023px) 1440px, 100vw"
             alt="深井海岸線及屋苑景觀"
             className="h-full w-full object-cover"
             width={2048}
             height={1370}
+            loading="eager"
+            fetchPriority="high"
           />
           <div className="absolute inset-0 bg-gradient-to-r from-black/60 via-black/30 to-transparent" />
         </div>
@@ -218,10 +285,9 @@ function HomePage() {
               <MapPin className="h-3.5 w-3.5" />
               深井 · 青山公路 · 汀九
             </span>
-            <h1 className="mt-5 text-4xl font-bold leading-tight sm:text-5xl lg:text-6xl">
-              深井 青山公路 汀九買樓租樓
-              <br />
-              <span className="text-brand-bright">晉誠地產</span> ‧ 全部真盤
+            <h1 className="mt-5 break-keep text-balance text-4xl font-bold leading-tight sm:text-5xl lg:text-6xl">
+              深井 青山公路 汀九買樓租樓{" "}
+              <span className="whitespace-nowrap text-brand-bright">晉誠地產</span> ‧ 全部真盤
             </h1>
             <p className="mt-5 text-base leading-relaxed opacity-90 sm:text-lg">
               由熟悉深井、青山公路及汀九嘅持牌代理，為你提供買樓、租樓及放盤貼身服務。
@@ -283,43 +349,38 @@ function HomePage() {
         </div>
       </section>
 
-      {/* FEATURED LISTINGS — 精選筍盤置頂 (client p2): live stock is the first
-          thing after the hero, ahead of the evergreen estate directory. The
-          district-stats strip that used to sit above this was removed at the
-          client's request; bg-muted/40 still reads as a band against the hero
-          above and the plain estates section below. */}
+      {/* FEATURED LISTINGS — two title-only bands replace the single 最新放盤
+          feed. Source names stay off the page. Live stock stays the first
+          thing after the hero, ahead of the evergreen estate directory. */}
       <section className="bg-muted/40">
         <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
-          <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
-            <SectionHeader
-              title="精選筍盤"
-              desc="即日新放盤，隨時 WhatsApp 查詢及預約睇樓。"
-              className="text-left"
-            />
-            <Link
-              to="/district/sham-tseng"
-              className="text-sm font-medium text-primary hover:underline"
-            >
-              所有放盤 →
-            </Link>
-          </div>
-
-          {featured.length === 0 ? (
-            <p className="mt-8 text-center text-muted-foreground">暫時未有精選放盤，請稍後再試。</p>
-          ) : (
-            <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {featured.map((p: FeaturedProperty) => (
-                <PropertyCard key={p.id} property={p} />
-              ))}
-            </div>
-          )}
+          <HomepageListingBand
+            title="黃金必走盤"
+            listings={goldSticky}
+            enquiryActions={listingEnquiryActions}
+            emptyTitle="暫時未有黃金必走盤"
+            emptyDescription="請稍後再試，或直接 WhatsApp 我哋查詢。"
+            whatsappMessage="你好，想查詢黃金必走盤"
+          />
+        </div>
+      </section>
+      <section className="border-t border-border bg-muted/40">
+        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
+          <HomepageListingBand
+            title="筍盤推介"
+            listings={propertyHkPromo}
+            enquiryActions={listingEnquiryActions}
+            emptyTitle="暫時未有筍盤推介"
+            emptyDescription="請稍後再試，或直接 WhatsApp 我哋查詢。"
+            whatsappMessage="你好，想查詢筍盤推介"
+          />
         </div>
       </section>
 
-      {/* FEATURED VIDEOS — sits directly after 精選筍盤 so a buyer who just
-          scanned the live stock can immediately see the same listings walked
-          through on video. Hidden entirely when neither the CMS videos nor any
-          featured listing has a video, rather than shipping an empty band. */}
+      {/* FEATURED VIDEOS — sits directly after the two listing bands so a buyer
+          who just scanned the live stock can immediately see the same listings
+          walked through on video. Hidden entirely when neither the CMS videos
+          nor either band has a video, rather than shipping an empty band. */}
       {homeVideos.length > 0 ? (
         <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
           <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
@@ -347,7 +408,35 @@ function HomePage() {
       {/* CORE ESTATES */}
       <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
         <SectionHeader title="深井核心屋苑" desc="紮根深井青山公路廿多年，每個屋苑我哋都非常熟悉" />
-        <CoreEstateGrid estates={estates} counts={counts} />
+        <CoreEstateGrid
+          estates={estates}
+          counts={counts}
+          staticEstates={coreEstates}
+          districtLabel="深井"
+          // The client's amended ten-estate order (docx p3) is a specific
+          // agreed sequence; hiding its tail behind the shared eight-card
+          // preview made the amendment look unfinished. Scoped to this
+          // section -- the shared default is unchanged everywhere else.
+          previewCount={coreEstates.length}
+        />
+      </section>
+
+      {/* CASTLE PEAK ROAD ESTATES */}
+      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
+        <SectionHeader title="青山公路屋苑" desc="掃管笏、青山灣、小欖一帶屋苑，我哋同樣熟悉" />
+        <CoreEstateGrid
+          estates={castlePeakRoadDbEstates}
+          counts={counts}
+          staticEstates={castlePeakRoadEstates}
+          districtLabel="青山公路"
+          // Same reasoning as the 深井 group above: the client's amended
+          // western order (docx p2) must not be truncated by the shared
+          // eight-card preview, or the 其他 tile that closes it would be
+          // hidden behind an expander.
+          previewCount={castlePeakRoadEstates.length}
+          otherEstates={castlePeakRoadOtherEstates}
+          otherId="castle-peak-road-other-estates"
+        />
       </section>
 
       {/* WHY US */}
@@ -372,7 +461,7 @@ function HomePage() {
           <Feature
             icon={<MessageCircle className="h-5 w-5" />}
             title="即時 WhatsApp"
-            desc="一 click 直達負責代理，平均 5 分鐘內回覆。"
+            desc="WhatsApp 查詢樓盤，由團隊按可用人手跟進。"
           />
         </div>
       </section>
@@ -381,12 +470,11 @@ function HomePage() {
       <section className="bg-muted/40">
         <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
           <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
-            <SectionHeader
-              eyebrow="專業代理"
-              title="認識晉誠代理團隊"
-              desc="熟悉深井、青山公路及汀九市場，直接 WhatsApp 查詢。"
-              className="text-left"
-            />
+            {/* No `desc` -- the tagline this used to carry ("熟悉深井、青山
+                公路及汀九市場，直接 WhatsApp 查詢。") restated the hero/WHY US
+                claims; the agent cards below demonstrate "real, licensed
+                people" better than a repeated sentence would. */}
+            <SectionHeader eyebrow="專業代理" title="認識晉誠代理團隊" className="text-left" />
             <Button asChild variant="outline">
               <Link to="/agents">
                 查看全部代理
@@ -398,24 +486,42 @@ function HomePage() {
           <div className="mt-8 grid gap-5 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
             {agents.map((agent) => {
               const name = agent.name_zh || agent.name_en || "晉誠地產代理";
-              return (
-                <div key={agent.id} className="text-center">
+              const card = (
+                <>
                   <div className="mx-auto aspect-square w-full overflow-hidden rounded-full bg-muted">
-                    {agent.avatar_url ? (
-                      <img
-                        src={agent.avatar_url}
-                        alt={`${name} 個人相片`}
-                        loading="lazy"
-                        width={160}
-                        height={160}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : null}
+                    <AppImage
+                      src={agent.avatar_url}
+                      alt={`${name} 個人相片`}
+                      width={160}
+                      height={160}
+                      className="h-full w-full object-cover"
+                      fallback={
+                        <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+                          <UserRound className="h-9 w-9" aria-hidden="true" />
+                        </div>
+                      }
+                    />
                   </div>
                   <p className="mt-2 text-sm font-semibold">{name}</p>
                   {agent.job_title ? (
-                    <p className="text-xs text-muted-foreground">{agent.job_title}</p>
+                    <p className="text-sm text-muted-foreground">{agent.job_title}</p>
                   ) : null}
+                </>
+              );
+              // Six portraits with no click target read as decoration; /about's
+              // equivalent preview already links each person to their profile.
+              return agent.public_slug ? (
+                <Link
+                  key={agent.id}
+                  to="/agents/$slug"
+                  params={{ slug: agent.public_slug }}
+                  className="group text-center"
+                >
+                  {card}
+                </Link>
+              ) : (
+                <div key={agent.id} className="text-center">
+                  {card}
                 </div>
               );
             })}
@@ -426,18 +532,12 @@ function HomePage() {
       {/* MARKET INFO */}
       <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
         <SectionHeader eyebrow="市場資訊" title="最新樓市動態" />
-        <div className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-10 grid gap-5 sm:grid-cols-2">
           <Feature
             icon={<Newspaper className="h-5 w-5" />}
             title="市場分析"
             desc="深井、青山公路、汀九樓市觀察。"
             href="/blog"
-          />
-          <Feature
-            icon={<TrendingUp className="h-5 w-5" />}
-            title="成交快訊"
-            desc="追蹤近期成交及區內價格走勢。"
-            href="/transactions"
           />
           <Feature
             icon={<Building2 className="h-5 w-5" />}
@@ -452,23 +552,22 @@ function HomePage() {
       <section className="border-y border-border bg-card">
         <div className="mx-auto grid max-w-7xl gap-8 px-4 py-16 sm:px-6 sm:py-20 lg:grid-cols-[1fr_auto] lg:items-center lg:px-8">
           <div>
-            <div className="flex items-center gap-3">
-              <img
-                src={logoMark}
-                alt=""
-                width={44}
-                height={44}
-                className="h-11 w-11 object-contain"
+            <div className="flex flex-wrap items-center gap-3">
+              <AppImage
+                src={companyLogo}
+                alt="晉誠地產 Earnest Property"
+                width={1200}
+                height={400}
+                className="h-auto w-[210px] object-contain"
               />
               <p className="text-sm font-semibold text-primary">關於晉誠地產</p>
             </div>
+            {/* One-line teaser only -- the full trust pitch already lives in
+                the hero subhead and the WHY US tiles above; /about carries
+                the fuller version below the fold for anyone who wants it. */}
             <h2 className="mt-3 text-2xl font-bold sm:text-3xl">
-              深井、青山公路物業專家，全部真盤、即時回覆、持牌可靠
+              想知多啲晉誠點解咁熟深井、青山公路？
             </h2>
-            <p className="mt-4 max-w-2xl text-muted-foreground">
-              我哋係一間以深井、青山公路為核心的本地地產代理，日常接觸同管理區內真實買賣、租務和業主委託。
-              對每個屋苑座向、樓層景觀、車位、會所和近期叫價都有第一手理解。
-            </p>
           </div>
           <Button asChild variant="outline" className="w-fit">
             <Link to="/about">
@@ -490,16 +589,20 @@ function HomePage() {
                 key={branch.id}
                 className="overflow-hidden rounded-lg border border-border bg-card"
               >
-                {branch.photo ? (
-                  <img
-                    src={branch.photo}
-                    alt={`${branch.name}舖面`}
-                    loading="lazy"
-                    width={branch.photoWidth}
-                    height={branch.photoHeight}
-                    className="h-64 w-full object-cover sm:h-72"
-                  />
-                ) : null}
+                <AppImage
+                  src={branch.photo}
+                  loading="lazy"
+                  sizes="(min-width: 1280px) 400px, (min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw"
+                  alt={`${branch.name}舖面`}
+                  // photoWidth/photoHeight are optional in SiteBranch (a branch may
+                  // ship without a photo at all) -- AppImage's width/height are
+                  // required intrinsic-size hints, not the rendered box (that's
+                  // fixed by className below), so these fallbacks are never seen,
+                  // only used to satisfy the type when src is also absent.
+                  width={branch.photoWidth ?? 1600}
+                  height={branch.photoHeight ?? 1200}
+                  className="h-64 w-full object-cover sm:h-72"
+                />
                 <div className="p-5">
                   <h3 className="text-lg font-semibold text-primary">
                     <Store className="mr-2 inline h-4 w-4" />
@@ -530,34 +633,59 @@ function HomePage() {
         <section className="bg-card border-y border-border">
           <div className="mx-auto max-w-3xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
             <SectionHeader eyebrow="常見問題" title="深井買樓租樓 FAQ" />
-            <Accordion type="single" collapsible className="mt-8">
-              {faqs.map((f: FaqItem, i: number) => (
-                <AccordionItem key={i} value={`faq-${i}`}>
-                  <AccordionTrigger className="text-left text-base font-medium">
-                    {f.question}
-                  </AccordionTrigger>
-                  <AccordionContent className="text-sm leading-relaxed text-muted-foreground">
-                    {f.answer}
-                  </AccordionContent>
-                </AccordionItem>
-              ))}
-            </Accordion>
-            <script
-              type="application/ld+json"
-              dangerouslySetInnerHTML={{
-                __html: jsonLdScript({
-                  "@context": "https://schema.org",
-                  "@type": "FAQPage",
-                  mainEntity: faqs.map((f: FaqItem) => ({
-                    "@type": "Question",
-                    name: f.question,
-                    acceptedAnswer: { "@type": "Answer", text: f.answer },
-                  })),
-                }),
-              }}
+            <FaqList
+              items={faqs}
+              group="home-sham-tseng-faq"
+              className="mt-8"
+              questionClassName="text-base"
             />
           </div>
         </section>
+      )}
+
+      {/* 青山公路屋苑買樓租樓 FAQ — the corridor counterpart to the 深井 set
+          above. Its questions are deliberately different from
+          castlePeakRoadHub.faqs, which /castle-peak-road already publishes. */}
+      {corridorFaqs.length > 0 && (
+        <section className="border-b border-border">
+          <div className="mx-auto max-w-3xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
+            <SectionHeader eyebrow="常見問題" title="青山公路屋苑買樓租樓 FAQ" />
+            <FaqList
+              items={corridorFaqs}
+              group="home-corridor-faq"
+              className="mt-8"
+              questionClassName="text-base"
+            />
+            <div className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm">
+              <Link to="/castle-peak-road" className="font-medium text-primary hover:underline">
+                青山公路置業指南 →
+              </Link>
+              <Link to="/district/sham-tseng" className="font-medium text-primary hover:underline">
+                深井地區攻略 →
+              </Link>
+              <Link to="/estate-reviews" className="font-medium text-primary hover:underline">
+                屋苑開箱文章 →
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {allFaqs.length > 0 && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: jsonLdScript({
+              "@context": "https://schema.org",
+              "@type": "FAQPage",
+              mainEntity: allFaqs.map((f: FaqItem) => ({
+                "@type": "Question",
+                name: f.question,
+                acceptedAnswer: { "@type": "Answer", text: f.answer },
+              })),
+            }),
+          }}
+        />
       )}
 
       <OwnerValuationPanel
@@ -569,14 +697,14 @@ function HomePage() {
       />
 
       {/* CTA BAND */}
-      <section className="border-y border-border bg-card">
+      <section className="border-y border-border bg-card defer-render">
         <div className="mx-auto flex max-w-7xl flex-col items-center gap-5 px-4 py-14 text-center sm:px-6 lg:flex-row lg:justify-between lg:text-left lg:px-8">
           <div>
             <h2 className="text-2xl font-bold text-foreground sm:text-3xl">
               準備搵深井 青山公路筍盤？
             </h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              即時 WhatsApp 我哋持牌代理，5 分鐘內專人回覆。
+              WhatsApp 查詢樓盤，由晉誠地產團隊跟進。
             </p>
           </div>
           <div className="w-full max-w-xl">
@@ -590,160 +718,73 @@ function HomePage() {
           </div>
         </div>
       </section>
-
-      {/* Organization JSON-LD */}
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: jsonLdScript({
-            "@context": "https://schema.org",
-            "@type": "RealEstateAgent",
-            name: "晉誠地產 Earnest Property",
-            description: "深井．青山公路．汀九物業專家",
-            url: SITE_URL,
-            logo: SITE_LOGO_URL,
-            address: {
-              "@type": "PostalAddress",
-              streetAddress: "新界深井青山公路深井段 23 號麗都花園地下 5A 舖",
-              addressRegion: "新界",
-              addressCountry: "HK",
-            },
-            areaServed: ["深井 Sham Tseng", "青山公路 Castle Peak Road", "汀九 Ting Kau"],
-            identifier: "C-018613",
-          }),
-        }}
-      />
     </div>
   );
 }
 
-/**
- * The client's ten approved estates (docx p13/p15), not just the five the DB
- * knows about. Live figures are merged in by slug; the five the client added
- * have none, so their cards show 「—」 and do not link — they have no page, and
- * linking to an empty one is worse than not linking at all.
- */
-function CoreEstateGrid({
-  estates,
-  counts,
+function HomepageListingBand({
+  title,
+  listings,
+  enquiryActions,
+  emptyTitle,
+  emptyDescription,
+  whatsappMessage,
 }: {
-  estates: EstateSummary[];
-  counts: Record<string, number>;
+  title: string;
+  listings: FeaturedProperty[];
+  enquiryActions: Array<PublicWaAction & { propertyId: string }>;
+  emptyTitle: string;
+  emptyDescription: string;
+  whatsappMessage: string;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const live = new Map(estates.map((estate) => [estate.slug, estate]));
-  // Estates without a detail page (hasPage: false) also have no figures and no
-  // photo, so rendering them left a dead, non-clickable gradient box next to
-  // real cards. Filter them out of the homepage grid entirely rather than
-  // shipping five thin pages just to make them clickable -- core-estates.ts
-  // itself is untouched, so the full client-approved list is ready the
-  // moment real slugs and pages exist for the rest.
-  const linkableEstates = coreEstates.filter((estate) => estate.hasPage);
-  const visible = expanded ? linkableEstates : linkableEstates.slice(0, CORE_ESTATES_PREVIEW_COUNT);
-
   return (
-    <>
-      <div className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-        {visible.map((estate, index) => {
-          const dbRow = live.get(estate.slug);
-          const units = dbRow?.total_units ?? estate.units;
-          const psf = dbRow ? Number(dbRow.avg_saleable_psf) : estate.avgPsf;
-          const listingCount = dbRow ? counts[estate.slug] : estate.listingCount;
-          const meta = [estate.district, `${estateFigure(units)} 個單位`]
-            .filter(Boolean)
-            .join(" · ");
-
-          const card = (
-            <>
-              <div
-                className="relative h-48 overflow-hidden"
-                style={
-                  estate.photo
-                    ? undefined
-                    : { background: ESTATE_GRADIENTS[estate.slug] ?? ESTATE_GRADIENTS.bellagio }
-                }
-              >
-                {estate.photo ? (
-                  <img
-                    src={estate.photo}
-                    alt={`${estate.name} 深井 放盤`}
-                    width={1600}
-                    height={900}
-                    // The first row is above the fold on desktop; the rest are not.
-                    loading={index < 4 ? "eager" : "lazy"}
-                    className="h-full w-full object-cover"
-                  />
-                ) : null}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
-                <Building2 className="absolute right-4 top-4 h-8 w-8 text-primary-foreground/40" />
-                <div className="absolute bottom-4 left-5 text-primary-foreground">
-                  <h3 className="text-2xl font-bold">{estate.name}</h3>
-                  <p className="text-xs opacity-80">{meta}</p>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3 p-5">
-                <div>
-                  <p className="text-[11px] text-muted-foreground">平均實呎</p>
-                  <p className="text-base font-semibold text-primary">
-                    {psf === null || psf === undefined || !Number.isFinite(psf)
-                      ? "—"
-                      : `$${estateFigure(psf)}`}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] text-muted-foreground">最新放盤</p>
-                  <p className="text-base font-semibold text-primary">
-                    {listingCount === null || listingCount === undefined
-                      ? "—"
-                      : `${listingCount} 個`}
-                  </p>
-                </div>
-                {estate.hasPage ? (
-                  <div className="col-span-2 mt-1 flex items-center justify-between border-t border-border pt-3 text-sm font-medium text-primary">
-                    <span>瀏覽屋苑詳情</span>
-                    <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-                  </div>
-                ) : null}
-              </div>
-            </>
-          );
-
-          const shell =
-            "group relative overflow-hidden rounded-2xl border border-border bg-card shadow-card";
-
-          return estate.hasPage ? (
-            <Link
-              key={estate.slug}
-              to="/estate/$slug"
-              params={{ slug: estate.slug }}
-              className={`${shell} transition-all hover:-translate-y-1 hover:shadow-elegant`}
-            >
-              {card}
-            </Link>
-          ) : (
-            <div key={estate.slug} className={shell}>
-              {card}
-            </div>
-          );
-        })}
+    <div>
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
+        <SectionHeader title={title} className="text-left" />
+        <Link to="/listings" className="text-sm font-medium text-primary hover:underline">
+          所有放盤 →
+        </Link>
       </div>
 
-      {linkableEstates.length > CORE_ESTATES_PREVIEW_COUNT && !expanded ? (
-        <div className="mt-8 flex justify-center">
-          <Button variant="outline" onClick={() => setExpanded(true)}>
-            查看更多屋苑
-          </Button>
+      {listings.length === 0 ? (
+        <EmptyState
+          className="mt-8"
+          icon={Building2}
+          title={emptyTitle}
+          description={emptyDescription}
+          action={
+            <a href={whatsappUrl(whatsappMessage)} target="_blank" rel="noopener noreferrer">
+              <Button variant="outline">
+                <MessageCircle className="h-4 w-4" />
+                WhatsApp 查詢
+              </Button>
+            </a>
+          }
+        />
+      ) : (
+        <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {listings.map((property) => (
+            <PropertyCard
+              key={property.id}
+              property={property}
+              enquiryAction={enquiryActions.find((action) => action.propertyId === property.id)}
+            />
+          ))}
         </div>
-      ) : null}
-    </>
+      )}
+    </div>
   );
 }
 
+// Left-aligned by default: with `text-center` as the default, headings
+// alternated centre/left down the page depending on whether a section also
+// carried a right-hand action. Pass className="text-center" explicitly when a
+// section is genuinely centred.
 function SectionHeader({
   eyebrow,
   title,
   desc,
-  className = "text-center",
+  className = "text-left",
 }: {
   eyebrow?: string;
   title: string;
@@ -755,7 +796,7 @@ function SectionHeader({
       {eyebrow ? (
         <p className="text-sm font-semibold uppercase tracking-widest text-coral">{eyebrow}</p>
       ) : null}
-      <h2 className="mt-2 text-3xl font-bold tracking-tight text-primary sm:text-4xl">{title}</h2>
+      <h2 className="mt-2 text-3xl font-bold text-primary sm:text-4xl">{title}</h2>
       {desc && <p className="mt-3 text-base text-muted-foreground">{desc}</p>}
     </div>
   );
@@ -809,18 +850,15 @@ function HomeVideoCard({ video }: { video: HomeVideo }) {
 
   const media = (
     <div className="relative aspect-video overflow-hidden bg-primary/10">
-      {thumbnail ? (
-        // Decorative: the card's own title/eyebrow/CTA text already labels the
-        // link, so a repeated "<title> 影片預覽" alt would be announced twice.
-        <img
-          src={thumbnail}
-          alt=""
-          loading="lazy"
-          width={480}
-          height={360}
-          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-        />
-      ) : null}
+      {/* Decorative: the card's own title/eyebrow/CTA text already labels the
+          link, so a repeated "<title> 影片預覽" alt would be announced twice. */}
+      <AppImage
+        src={thumbnail}
+        alt=""
+        width={480}
+        height={360}
+        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+      />
       <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
       {/* The ring pulses only while hovered, so the affordance animates in
           response to the pointer instead of drawing the eye unprompted. */}
@@ -848,7 +886,7 @@ function HomeVideoCard({ video }: { video: HomeVideo }) {
   );
 
   const cardClass =
-    "group block overflow-hidden rounded-xl border border-border bg-card shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-elegant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
+    "group block overflow-hidden rounded-xl border border-border bg-card shadow-card transition-[color,background-color,border-color,box-shadow,translate] duration-300 hover:-translate-y-1 hover:shadow-elegant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
   if (video.listingNo) {
     return (
@@ -872,6 +910,8 @@ function HomeVideoCard({ video }: { video: HomeVideo }) {
 }
 
 type PropertyItem = {
+  public_listing_no?: string;
+  offerings?: import("@/lib/property-public").PublicOffering[];
   id: string;
   listing_no: string;
   title_zh: string;
@@ -883,71 +923,95 @@ type PropertyItem = {
   bathrooms: number | null;
   features: string[] | null;
   images?: string[] | null;
+  image_variants?: FeaturedProperty["image_variants"];
   video_url?: string | null;
+  // Real record timestamps also cover new ingestion rows without legacy metadata.
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_seen_at?: string | null;
+  source_site?: string | null;
   estates?: { name_zh: string; slug: string } | null;
 };
 
-function PropertyCard({ property }: { property: PropertyItem }) {
+function PropertyCard({
+  property,
+  enquiryAction,
+}: {
+  property: PropertyItem;
+  enquiryAction?: PublicWaAction;
+}) {
   const isRent = property.deal_type === "rent";
-  const priceDisplay = isRent
-    ? `$${((property.rent ?? 0) / 1000).toFixed(0)}K`
-    : `$${((property.price ?? 0) / 10000).toFixed(0)}萬`;
+  const whatsappAction =
+    enquiryAction ??
+    resolvePublicWaAction(
+      {
+        propertyId: property.id,
+        publicListingNo: publicPropertyNo(property),
+        dealType: property.deal_type === "rent" ? "rent" : "sale",
+        title: publicPropertyTitle(property),
+      },
+      null,
+      SITE_CONTACT.whatsappPhone,
+    );
+  const priceDisplay = propertyPriceSummary(property);
   const psf =
     !isRent && property.price && property.saleable_area
       ? Math.round(property.price / property.saleable_area)
       : null;
-  const tag = property.features?.[0] ?? "精選";
+  const tag = property.features?.[0] ?? "放盤";
 
   // The card used to render a bare gradient and ignore `images` entirely, so
   // listings with real photography still looked like placeholders. Showing the
   // cover shot with a media count is the credibility win; the gradient stays as
   // the fallback for listings the MLS import left without photos.
   const photoCount = property.images?.length ?? 0;
-  // Falls back to the gradient/Building2 placeholder if the photo host 404s or
-  // blocks hotlinking -- without this, `cover` stayed truthy forever and the
-  // fallback below could never render.
-  const [coverFailed, setCoverFailed] = useState(false);
-  const cover = coverFailed ? null : (property.images?.[0] ?? null);
+  // AppImage's own internal onError/fallback handling now covers what
+  // coverFailed used to do locally -- see AppImage.tsx.
+  const cover = property.images?.[0] ?? null;
   // `video_url` is shared with VR-tour links (matterport/kuula) elsewhere in
-  // this codebase (see property.$listingNo.tsx's isVrUrl) -- a bare truthiness
+  // this codebase (see the shared verifiedVrTourUrl classifier) -- a bare truthiness
   // check badged those as "影片" too, promising a video tab the listing page
   // doesn't have.
   const hasVideo = isYouTubeVideoUrl(property.video_url);
 
   return (
-    <div className="group flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-elegant">
+    <div className="group flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card transition-[color,background-color,border-color,box-shadow,translate] duration-300 hover:-translate-y-1 hover:shadow-elegant">
       {/* Decorative/mouse-only: the title link below is the sole keyboard and
           screen-reader path to the listing, so this photo doesn't need (and
           shouldn't have) its own focus stop or announced name. */}
       <Link
         to="/property/$listingNo"
-        params={{ listingNo: property.listing_no }}
+        params={{ listingNo: publicPropertyNo(property) }}
+        search={{ deal: property.deal_type === "rent" ? "rent" : "sale" }}
         tabIndex={-1}
         aria-hidden="true"
         className="relative block h-48 overflow-hidden bg-gradient-to-br from-primary/40 to-primary"
       >
-        {cover ? (
-          <img
-            src={cover}
-            alt={`${property.title_zh} 相片`}
-            loading="lazy"
-            width={640}
-            height={480}
-            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-            onError={() => setCoverFailed(true)}
-          />
-        ) : null}
+        <AppImage
+          src={cover}
+          variantSet={cover ? property.image_variants?.[cover] : null}
+          sizes="(min-width: 1280px) 384px, (min-width: 640px) 50vw, 100vw"
+          alt={`${publicPropertyTitle(property)} 相片`}
+          width={640}
+          height={480}
+          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+          // No cover (MLS-imported listings can lack photos) or a runtime error
+          // must let the parent Link's gradient-to-br placeholder and Building2
+          // icon show through -- AppImage's opaque default fallback would
+          // otherwise paint over both.
+          fallback={<></>}
+        />
         {/* Scrim strong enough to hold text contrast regardless of how bright
             the underlying photo is. */}
         <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/75 to-transparent" />
         <div className="absolute left-3 top-3 flex gap-2">
-          <span className="rounded-full bg-foreground/90 px-2.5 py-1 text-[11px] font-semibold text-background">
-            {isRent ? "租 Rent" : "售 Sale"}
+          <span className="rounded-full bg-foreground/90 px-2.5 py-1 text-xs font-semibold text-background">
+            {propertyDealLabel(property)}
           </span>
           {/* Opaque: this used to be bg-card/90 over a fixed gradient, but now
               sits over an arbitrary photo, where the 90%-alpha fill could drop
               its contrast below AA on a dark cover. */}
-          <span className="rounded-full bg-card px-2.5 py-1 text-[11px] font-semibold text-primary">
+          <span className="rounded-full bg-card px-2.5 py-1 text-xs font-semibold text-primary">
             {tag}
           </span>
         </div>
@@ -962,7 +1026,7 @@ function PropertyCard({ property }: { property: PropertyItem }) {
             {photoCount > 0 ? (
               <Badge
                 variant="outline"
-                className="gap-1 rounded-full border-transparent bg-foreground/80 px-2 py-1 text-[11px] font-semibold text-background backdrop-blur"
+                className="gap-1 rounded-full border-transparent bg-foreground/80 px-2 py-1 text-xs font-semibold text-background backdrop-blur"
               >
                 <Camera className="h-3 w-3" aria-hidden="true" />
                 {photoCount}
@@ -971,7 +1035,7 @@ function PropertyCard({ property }: { property: PropertyItem }) {
             {hasVideo ? (
               <Badge
                 variant="outline"
-                className="gap-1 rounded-full border-transparent bg-coral px-2 py-1 text-[11px] font-semibold text-coral-foreground"
+                className="gap-1 rounded-full border-transparent bg-coral px-2 py-1 text-xs font-semibold text-coral-foreground"
               >
                 <Video className="h-3 w-3" aria-hidden="true" />
                 影片
@@ -982,7 +1046,7 @@ function PropertyCard({ property }: { property: PropertyItem }) {
         <div className="absolute bottom-3 left-3 right-3 flex items-end justify-between gap-2 text-primary-foreground">
           <p className="text-xs">{property.estates?.name_zh ?? ""}</p>
           {photoCount > 1 || hasVideo ? (
-            <span className="text-[11px] font-medium">
+            <span className="text-xs font-medium">
               查看更多{photoCount > 1 ? "相片" : ""}
               {photoCount > 1 && hasVideo ? "、" : ""}
               {hasVideo ? "影片" : ""}
@@ -994,16 +1058,20 @@ function PropertyCard({ property }: { property: PropertyItem }) {
         <h3 className="text-base font-semibold text-primary">
           <Link
             to="/property/$listingNo"
-            params={{ listingNo: property.listing_no }}
+            params={{ listingNo: publicPropertyNo(property) }}
+            search={{ deal: property.deal_type === "rent" ? "rent" : "sale" }}
             className="rounded-sm underline decoration-primary/40 underline-offset-4 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {property.title_zh}
+            {publicPropertyTitle(property)}
           </Link>
         </h3>
         <div className="mt-3 flex items-baseline gap-2">
           <span className="text-2xl font-bold text-coral">{priceDisplay}</span>
           <span className="text-xs text-muted-foreground">
-            {isRent ? "/月" : psf ? ` · 實呎 $${psf.toLocaleString()}` : ""}
+            {/* `psf ?` guards the raw number, not formatHkd's return -- a negative
+                property.price (no DB CHECK stops one; see 872c338/f9eeeb2) would
+                make formatHkd(psf) return null, rendering the literal text "null". */}
+            {!isRent && psf ? ` · 實呎 ${formatHkd(psf)}` : ""}
           </span>
         </div>
         <div className="mt-4 flex items-center gap-4 border-t border-border pt-4 text-sm text-muted-foreground">
@@ -1018,8 +1086,8 @@ function PropertyCard({ property }: { property: PropertyItem }) {
           </span>
         </div>
         <a
-          href={whatsappUrl(`你好，我想查詢樓盤 ${property.listing_no} (${property.title_zh})`)}
-          target="_blank"
+          href={whatsappAction.href}
+          target={whatsappAction.mode === "contact" ? undefined : "_blank"}
           rel="noopener noreferrer"
           className="mt-4"
         >

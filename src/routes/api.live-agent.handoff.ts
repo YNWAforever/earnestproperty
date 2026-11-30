@@ -2,6 +2,10 @@ import "@tanstack/react-start/server-only";
 
 import { createFileRoute } from "@tanstack/react-router";
 
+import { liveAgentPhoneErrorMessage, validateHandoffPhone } from "@/lib/ai/live-agent";
+import { readPublicJsonBody } from "@/lib/ai/read-public-json-body";
+import { leadBudgetError } from "@/lib/admin/lead-budget";
+
 import {
   LiveAgentPublicError,
   isLiveAgentSessionId,
@@ -16,7 +20,13 @@ export const Route = createFileRoute("/api/live-agent/handoff")({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        const body = await readJsonBody(request);
+        let body: Record<string, unknown>;
+        try {
+          body = await readPublicJsonBody(request);
+        } catch (error) {
+          if (error instanceof Response) return error;
+          throw error;
+        }
         if (typeof body.sessionId !== "string" || typeof body.accessToken !== "string") {
           return Response.json({ error: "Invalid handoff session" }, { status: 400 });
         }
@@ -27,6 +37,27 @@ export const Route = createFileRoute("/api/live-agent/handoff")({
           return Response.json({ error: "Invalid handoff session" }, { status: 400 });
         }
 
+        const rawBudgetMin = body.budget_min;
+        const rawBudgetMax = body.budget_max;
+        if (
+          (rawBudgetMin != null && typeof rawBudgetMin !== "number") ||
+          (rawBudgetMax != null && typeof rawBudgetMax !== "number")
+        ) {
+          return Response.json({ error: "Invalid handoff budget" }, { status: 400 });
+        }
+        const budgetMin = typeof rawBudgetMin === "number" ? rawBudgetMin : null;
+        const budgetMax = typeof rawBudgetMax === "number" ? rawBudgetMax : null;
+        if (leadBudgetError(budgetMin, budgetMax)) {
+          return Response.json({ error: "Invalid handoff budget" }, { status: 400 });
+        }
+        const rawPhone = typeof body.phone === "string" ? body.phone : null;
+        const phoneCheck = validateHandoffPhone(rawPhone);
+        if (!phoneCheck.ok) {
+          return Response.json(
+            { error: liveAgentPhoneErrorMessage(phoneCheck.code), code: phoneCheck.code },
+            { status: 400 },
+          );
+        }
         try {
           await enforceRateLimit({
             key: `live-agent:handoff:ip:${clientIpFromRequest(request)}`,
@@ -38,11 +69,11 @@ export const Route = createFileRoute("/api/live-agent/handoff")({
             sessionId,
             accessToken,
             name: typeof body.name === "string" ? body.name : null,
-            phone: typeof body.phone === "string" ? body.phone : null,
+            phone: rawPhone,
             email: typeof body.email === "string" ? body.email : null,
             intent: typeof body.intent === "string" ? body.intent : null,
-            budget_min: typeof body.budget_min === "number" ? body.budget_min : null,
-            budget_max: typeof body.budget_max === "number" ? body.budget_max : null,
+            budget_min: budgetMin,
+            budget_max: budgetMax,
             preferred_estates: Array.isArray(body.preferred_estates)
               ? body.preferred_estates.map(String)
               : [],
@@ -54,7 +85,10 @@ export const Route = createFileRoute("/api/live-agent/handoff")({
           if (err instanceof Response) return err;
           if (err instanceof LiveAgentPublicError) {
             const status = err.status;
-            return Response.json({ error: err.message }, { status });
+            return Response.json(
+              err.code ? { error: err.message, code: err.code } : { error: err.message },
+              { status },
+            );
           }
           // Log before swallowing. A 500 here means a real visitor asked for a
           // human and did not get one, and the cause was previously discarded
@@ -67,10 +101,3 @@ export const Route = createFileRoute("/api/live-agent/handoff")({
     },
   },
 });
-
-async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
-  const body = await request.json().catch(() => ({}));
-  return body && typeof body === "object" && !Array.isArray(body)
-    ? (body as Record<string, unknown>)
-    : {};
-}

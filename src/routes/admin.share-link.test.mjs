@@ -39,7 +39,7 @@ test("admin share-link endpoint is staff-gated and resolves the caller server-si
   const block = sliceBetween(
     client,
     "const fetchAgentShareLinkContextServer",
-    "const fetchAdminPublicListingAliasesServer",
+    "const fetchAdminWoztellStatusServer",
   );
 
   assert.match(block, /createServerFn\(\{ method: "GET" \}\)/);
@@ -67,61 +67,10 @@ test("admin share-link endpoint is staff-gated and resolves the caller server-si
   assert.match(types, /selectableAgents: ShareAgentProfile\[\]/);
 });
 
-test("admin share and preview links use the canonical public listing number", () => {
-  const client = read(clientFile);
-  const clientBlock = sliceBetween(
-    client,
-    "const fetchAdminPublicListingAliasesServer",
-    "const fetchAdminWoztellStatusServer",
-  );
-  assert.match(clientBlock, /requireStaff\(\["admin", "manager", "agent"\]\)/);
-  assert.match(clientBlock, /fetchAdminPublicListingAliases\(data\)/);
-  assert.match(clientBlock, /z\.array\(z\.string\(\)\.trim\(\)\.min\(1\)\.max\(64\)\)\.max\(200\)/);
-  assert.match(client, /export async function fetchAdminPublicListingAliases\(/);
-
-  const server = read(serverFile);
-  const serverBlock = sliceBetween(
-    server,
-    "export async function fetchAdminPublicListingAliases",
-    "export async function fetchAgentShareLinkContext",
-  );
-  // Same rule as the public page: the alias is only safe when exactly one active
-  // offering carries the public number.
-  assert.match(serverBlock, /property_public_members/);
-  assert.match(serverBlock, /counts\.active_members = 1/);
-  assert.match(serverBlock, /p\.status = 'active'/);
-  assert.match(serverBlock, /p\.listing_no = ANY\(\$1::text\[\]\)/);
-  // Rollout: the alias tables live outside this repo's migrations, so a missing
-  // table yields "no aliases" instead of breaking the listings screen.
-  assert.match(serverBlock, /isMissingPublicListingIdentityError/);
-  assert.match(serverBlock, /return \{\};/);
-
-  assert.match(read(typesFile), /export type AdminPublicListingAliases = Record<string, string>/);
-
-  const button = read(buttonFile);
-  assert.match(button, /publicListingNo\?: string \| null/);
-  assert.match(
-    button,
-    /const shareListingNo = \(publicListingNo \?\? ""\)\.trim\(\) \|\| listingNo/,
-  );
-  assert.match(button, /listingNo: shareListingNo/);
-
+test("share and preview use the same public property number", () => {
   const table = read(tableFile);
-  assert.match(table, /listingAliases\?: Record<string, string>/);
-  assert.match(table, /publicListingNo=\{listingAliases\[listing\.listing_no\] \?\? null\}/);
-  assert.match(table, /publicListingNo=\{publicListingNo\}/);
-  assert.match(table, /params=\{\{ listingNo: publicPath \}\}/);
-
-  const route = read("src/routes/admin.listings.tsx");
-  assert.match(route, /fetchAdminPublicListingAliases\(\{/);
-  assert.match(route, /listingAliases=\{listingAliases\}/);
-
-  const detail = read("src/routes/admin.listings_.$id.tsx");
-  assert.match(
-    detail,
-    /fetchAdminPublicListingAliases\(\{ data: \{ listingNos: \[listingNo\] \} \}\)/,
-  );
-  assert.match(detail, /publicListingNo=\{publicListingNo\}/);
+  assert.match(table, /listingNo=\{row.propertyNo\}/);
+  assert.match(table, /params=\{\{ listingNo: row.propertyNo \}\}/);
 });
 
 test("share context SQL only ever exposes active + published public profiles", () => {
@@ -233,66 +182,16 @@ test("the share button enforces agent / admin / manager role behaviour", () => {
   assert.match(button, /function canPickAnyAgent\(roles: AgentShareLinkContext\["roles"\]\)/);
 });
 
-test("listings table renders one share button per row", () => {
+test("both listing table layouts and the property workspace expose branded links", () => {
   const table = read(tableFile);
-
-  assert.match(table, /export function AdminPropertyTable\(/);
-  assert.match(table, /<AgentShareLinkButton/);
-  assert.match(table, /listingNo=\{listing\.listing_no\}/);
-  assert.match(table, /status=\{listing\.status\}/);
-  assert.match(table, /context=\{shareContext\}/);
-  assert.match(table, /size="sm"/);
-  // The button is defined once inside the per-row component, so exactly one
-  // instance renders for every listing the table maps.
-  assert.equal((table.match(/<AgentShareLinkButton/g) ?? []).length, 1);
-  assert.match(table, /\{rows\.map\(\(listing\) => \(/);
-  // Single-offering rows must not append a deal param they do not have.
-  assert.doesNotMatch(table, /<AgentShareLinkButton[\s\S]*?deal=/);
-  // The row action group still lives with the row.
-  for (const label of ["公開預覽", "下架", "已售", "已租", "編輯"]) {
-    assert.match(table, new RegExp(label), `table should still render ${label}`);
-  }
-});
-
-test("listings route delegates the table and still owns filters, paging and confirmation", () => {
-  const route = read("src/routes/admin.listings.tsx");
-
-  assert.match(route, /useAgentShareContext\(\)/);
-  assert.match(route, /<AdminPropertyTable/);
-  assert.match(route, /rows=\{rows\}/);
-  assert.match(route, /shareContext=\{shareContext\}/);
-  assert.match(route, /onStatusChange=\{/);
-  // Unchanged route responsibilities.
-  assert.match(route, /overflow-x-auto/);
-  assert.match(route, /requestIdRef/);
-  assert.match(route, /validateSearch/);
-  assert.match(route, /AdminConfirmDialog/);
-  // The row markup moved out instead of being duplicated.
-  assert.doesNotMatch(route, /function ListingRow/);
-  assert.doesNotMatch(route, /function formatPrice/);
-});
-
-test("listing detail page shows the share link above the edit form", () => {
+  assert.equal(table.split("<Actions row={row} context={context} />").length - 1, 2);
+  assert.match(table, /useAgentShareContext\(\)/);
+  assert.match(table, /<AgentShareLinkButton[\s\S]*?listingNo=\{row.propertyNo\}/);
   const detail = read("src/routes/admin.listings_.$id.tsx");
-
-  const buttonIndex = detail.indexOf("<AgentShareLinkButton");
-  const formIndex = detail.indexOf("<PropertyForm");
-  assert.ok(buttonIndex > -1, "detail page must render AgentShareLinkButton");
-  assert.ok(formIndex > -1, "detail page must still render PropertyForm");
-  assert.ok(buttonIndex < formIndex, "the share link belongs above the edit form");
-
-  assert.match(detail, /showUrl/);
-  assert.match(detail, /listingNo=\{property\.listing_no \?\? ""\}/);
-  assert.match(detail, /context=\{shareContext\}/);
-  // This page edits one specific offering, and the public page already knows the
-  // deal type, so the single-offering URL is the exact link to hand out. `deal` is
-  // reserved for a listing advertised for sale AND rent at the same time.
-  const buttonJsx = detail.slice(buttonIndex, detail.indexOf("/>", buttonIndex));
-  assert.doesNotMatch(buttonJsx, /\bdeal=/);
-  // Existing async-race guards must not be disturbed by the new component.
-  assert.match(detail, /let cancelled = false/);
-  assert.match(detail, /if \(cancelled\) return/);
-  assert.match(detail, /cancelled = true/);
+  assert.match(
+    detail,
+    /<AgentShareLinkButton[\s\S]*?listingNo=\{property.propertyNo\}[\s\S]*?<AdminPropertyWorkspace/,
+  );
 });
 
 test("share context hook loads for signed-in staff without throwing", () => {

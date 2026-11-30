@@ -1,6 +1,9 @@
+import "@tanstack/react-start/server-only";
 // Explicit .js extension: plain-JS module with a .d.ts sibling, so the
 // node --test suite imports it without a build step.
 import { MIGRATION_VERSIONS, pendingMigrations } from "./migration-versions.js";
+import { assessJobQueueHealth, jobQueueThresholds } from "./job-queue-health.ts";
+import { providerChannelId } from "../whatsapp-enquiries/wa-config.server.ts";
 
 export type HealthStatus = "healthy" | "degraded" | "failed";
 
@@ -9,6 +12,8 @@ export type HealthCheck = {
   required: boolean;
   status: HealthStatus;
   details?: Record<string, boolean>;
+  /** Counts and ages shown on the row instead of the configured summary. */
+  facts?: Record<string, number | null>;
 };
 
 export type ControlPlaneHealth = {
@@ -63,16 +68,15 @@ function present(value: string | undefined) {
   return Boolean(value?.trim());
 }
 
-function environmentChecks(): HealthCheck[] {
+export function environmentChecks(): HealthCheck[] {
   // Split into two checks. A single "ai" key that only inspected OPENCODE_GO_*
   // reported healthy while AI_GATEWAY_API_KEY was unset -- and the gateway is
-  // what backs generateAiText/embedAiTexts (src/lib/ai/config.server.ts), so
+  // what backs generateAiJson (src/lib/ai/config.server.ts), so
   // every AI call was returning AI_DISABLED behind a green dashboard. The two
   // providers are configured independently and fail independently.
   const aiGateway = {
     apiKey: present(process.env.AI_GATEWAY_API_KEY),
     model: present(process.env.AI_GATEWAY_MODEL),
-    embeddingModel: present(process.env.AI_GATEWAY_EMBEDDING_MODEL),
   };
   const aiCopilot = {
     baseUrl: present(process.env.OPENCODE_GO_BASE_URL),
@@ -82,20 +86,21 @@ function environmentChecks(): HealthCheck[] {
   const woztell = {
     enabled: process.env.WOZTELL_ENABLED === "true",
     accessToken: present(process.env.WOZTELL_BOT_ACCESS_TOKEN),
-    channelId: present(process.env.WOZTELL_CHANNEL_ID),
+    channelId: present(providerChannelId() ?? undefined),
+    appId: present(process.env.WOZTELL_APP_ID),
     channelSecret: present(process.env.WOZTELL_CHANNEL_SECRET),
   };
   const cronSecret = present(process.env.CRON_SECRET);
   const approvalSecret = present(process.env.CONTROL_PLANE_APPROVAL_SECRET);
 
-  const woztellComplete = woztell.accessToken && woztell.channelId && woztell.channelSecret;
+  const woztellComplete =
+    woztell.accessToken && woztell.appId && woztell.channelId && woztell.channelSecret;
   return [
     {
-      // Backs generateAiText/embedAiTexts. Unset => every AI call is AI_DISABLED.
+      // Backs CRM analysis only.
       key: "ai.gateway",
       required: false,
-      status:
-        aiGateway.apiKey && aiGateway.model && aiGateway.embeddingModel ? "healthy" : "degraded",
+      status: aiGateway.apiKey && aiGateway.model ? "healthy" : "degraded",
       details: aiGateway,
     },
     {
@@ -126,7 +131,9 @@ function environmentChecks(): HealthCheck[] {
   ];
 }
 
-export async function runControlPlaneHealthChecks(): Promise<ControlPlaneHealth> {
+export async function runControlPlaneHealthChecks({
+  now = new Date(),
+}: { now?: Date } = {}): Promise<ControlPlaneHealth> {
   const checks: HealthCheck[] = [];
   try {
     const { queryRows } = await import("../neon/db.server.ts");
@@ -201,6 +208,52 @@ export async function runControlPlaneHealthChecks(): Promise<ControlPlaneHealth>
       status: pending.size === 0 ? "healthy" : "degraded",
       details: migrationDetails,
     });
+
+    // FX-07: background work is overdue, or a lane's scheduled worker has gone
+    // quiet. Counts every job type, not only woztell.% (L-03). The grace comes
+    // from the HKT-clock helper, so future-scheduled jobs and retry backoffs are
+    // excluded by construction and the hourly night cadence does not cry wolf.
+    const thresholds = jobQueueThresholds(now);
+    try {
+      const [queue] = await queryRows<{
+        overdue_queued: unknown;
+        expired_leases: unknown;
+        service_seen_at: unknown;
+        general_seen_at: unknown;
+      }>(
+        `SELECT
+           count(*) FILTER (WHERE status='queued' AND run_after < now() - make_interval(mins => $1::int))::int AS overdue_queued,
+           count(*) FILTER (WHERE status='running' AND lease_expires_at < now() - make_interval(mins => $1::int))::int AS expired_leases,
+           (SELECT seen_at FROM whatsapp_service_worker_heartbeats WHERE worker_id='service-v2') AS service_seen_at,
+           (SELECT seen_at FROM whatsapp_service_worker_heartbeats WHERE worker_id='general-v1') AS general_seen_at
+         FROM ops_jobs`,
+        [thresholds.overdueGraceMinutes],
+      );
+      const seenAt = (value: unknown) => (value ? new Date(String(value)).toISOString() : null);
+      checks.push(
+        assessJobQueueHealth(
+          {
+            overdueQueued: Number(queue?.overdue_queued ?? 0),
+            expiredLeases: Number(queue?.expired_leases ?? 0),
+            serviceHeartbeatAt: seenAt(queue?.service_seen_at),
+            generalHeartbeatAt: seenAt(queue?.general_seen_at),
+            wakeConfigured: present(process.env.OPS_WAKE_URL),
+          },
+          now,
+          thresholds,
+        ),
+      );
+    } catch (error) {
+      // A database without the service-workflow migration has no heartbeat
+      // table. That degrades this row; it must not fail the database checks.
+      console.error("[health] JOBS_QUEUE_UNREADABLE", error instanceof Error ? error.message : "");
+      checks.push({
+        key: "jobs.queue",
+        required: false,
+        status: "degraded",
+        details: { readable: false },
+      });
+    }
   } catch {
     checks.push({ key: "database", required: true, status: "failed" });
   }

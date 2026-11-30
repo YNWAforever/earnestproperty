@@ -1,5 +1,6 @@
 import { Ellipsis, ChevronRight } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AdminTeamMember } from "@/lib/neon/admin-team.types";
 
@@ -45,6 +46,7 @@ export function AdminTeamMemberCard({
             {teamRoleLabel(role)}
           </span>
         ))}
+        {member.isDutyManager ? <Badge variant="secondary">值班經理</Badge> : null}
         <AdminTeamStatusBadge kind="access" value={member.accessState} />
         <AdminTeamStatusBadge kind="invitation" value={member.invitationState} />
         {member.needsAttention ? <AdminTeamStatusBadge kind="attention" value /> : null}
@@ -52,9 +54,11 @@ export function AdminTeamMemberCard({
       <div className="mt-4 flex items-center justify-between text-xs text-muted-foreground">
         <span>
           更新於{" "}
-          {new Intl.DateTimeFormat("zh-HK", { dateStyle: "medium", timeStyle: "short" }).format(
-            new Date(member.updatedAt),
-          )}
+          {new Intl.DateTimeFormat("zh-HK", {
+            timeZone: "Asia/Hong_Kong",
+            dateStyle: "medium",
+            timeStyle: "short",
+          }).format(new Date(member.updatedAt))}
         </span>
         <Button onClick={() => onSelect(member.id)} size="sm" type="button" variant="outline">
           查看詳情

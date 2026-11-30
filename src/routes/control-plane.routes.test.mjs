@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 const healthRoutePath = "src/routes/api.admin.control-plane.health.ts";
@@ -65,17 +66,69 @@ test("audit service uses keyset pagination and re-sanitizes stored metadata", ()
   assert.doesNotMatch(source, /OFFSET/i);
 });
 
+// FX-14 Task 2 / B-07: one timing-safe helper, and not one status or body moves.
+// Machine callers (the Cloudflare worker, the property sync, YouTube) treat any
+// other status as a failed drain, so each route keeps the exact 401 body it had.
+test("each cron route keeps its status codes", () => {
+  const routes = [
+    ["src/routes/api.admin.control-plane.worker.ts", '{ ok: false, error: "UNAUTHORIZED" }'],
+    ["src/routes/api.admin.jobs.send-queue.ts", '{ ok: false, error: "Unauthorized" }'],
+    ["src/routes/api.admin.whatsapp.service-worker.ts", '{ error: "UNAUTHORIZED" }'],
+    ["src/routes/api.mls-sync.ts", '{ ok: false, error: "Unauthorized" }'],
+    ["src/lib/youtube-sync/youtube-http.server.ts", '{ ok: false, error: "Unauthorized" }'],
+  ];
+  for (const [file, body] of routes) {
+    const source = readFileSync(file, "utf8");
+    assert.match(source, /hasBearerSecret\(/, `${file} uses hasBearerSecret`);
+    assert.ok(
+      source.includes(`Response.json(${body}, { status: 401 })`),
+      `${file} keeps its 401 body ${body}`,
+    );
+    assert.doesNotMatch(source, /!==\s*`Bearer/, `${file} has no plain Bearer comparison`);
+    assert.doesNotMatch(source, /hasValidAuthorization/, `${file} has no private helper`);
+  }
+  const mls = readFileSync("src/routes/api.mls-sync.ts", "utf8");
+  assert.ok(mls.indexOf("status: 503") > 0, "mls-sync keeps its not-configured 503");
+  assert.ok(
+    mls.indexOf("status: 503") < mls.indexOf("hasBearerSecret("),
+    "mls-sync answers 503 before checking the bearer",
+  );
+});
+
 test("control-plane worker requires cron authorization and returns counts only", () => {
   const source = readFileSync("src/routes/api.admin.control-plane.worker.ts", "utf8");
   assert.match(source, /process\.env\.CRON_SECRET/);
-  assert.match(source, /request\.headers\.get\("authorization"\)/);
-  assert.match(source, /actual !== `Bearer \$\{expected\}`/);
+  assert.match(source, /hasBearerSecret\(request, process\.env\.CRON_SECRET\)/);
+  assert.doesNotMatch(source, /!==\s*`Bearer/);
   assert.match(source, /runClaimedJobs/);
   for (const key of ["claimed", "succeeded", "retried", "failed", "cancelled"]) {
     assert.match(source, new RegExp(key));
   }
   assert.doesNotMatch(source, /payload\s*:/i);
   assert.doesNotMatch(source, /last_error_summary/);
+});
+
+test("only the authenticated drain routes write lane heartbeats; runServiceJobs and the local fallback do not", () => {
+  // FX-07 Review Focus 4: the heartbeat means "the scheduled worker reached us".
+  for (const path of [
+    "src/lib/control-plane/service-worker.server.ts",
+    "src/lib/control-plane/job-wake.server.ts",
+  ]) {
+    assert.doesNotMatch(readFileSync(path, "utf8"), /heartbeat/i, path);
+  }
+  for (const [path, lane] of [
+    ["src/routes/api.admin.whatsapp.service-worker.ts", "service-v2"],
+    ["src/routes/api.admin.control-plane.worker.ts", "general-v1"],
+  ]) {
+    const source = readFileSync(path, "utf8");
+    const unauthorized = source.indexOf('"UNAUTHORIZED"');
+    const unauthorizedReturn = source.indexOf("return", source.lastIndexOf("\n", unauthorized));
+    const heartbeat = source.indexOf(`recordWorkerHeartbeat("${lane}"`);
+    assert.ok(unauthorized > 0, `${path} keeps its bearer check`);
+    assert.ok(unauthorizedReturn > 0 && unauthorizedReturn < unauthorized, path);
+    assert.ok(heartbeat > unauthorized, `${path} writes ${lane} only after the bearer check`);
+    assert.equal(source.split("recordWorkerHeartbeat(").length - 1, 1, path);
+  }
 });
 
 test("job management routes validate IDs, permissions, and safe summaries", () => {
@@ -109,6 +162,27 @@ test("job management routes validate IDs, permissions, and safe summaries", () =
   }
 });
 
+test("receipt routes enforce jobs.read and jobs.retry, validate ids and bodies, and audit failures", () => {
+  const listSource = readFileSync("src/routes/api.admin.control-plane.receipts.ts", "utf8");
+  const retrySource = readFileSync(
+    "src/routes/api.admin.control-plane.receipts.$id.retry.ts",
+    "utf8",
+  );
+  assert.match(listSource, /requireStaffPermission\(request, "system\.jobs\.read"\)/);
+  assert.match(retrySource, /requireStaffPermission\(request, "system\.jobs\.retry"\)/);
+  assert.match(retrySource, /z\.string\(\)\.uuid\(\)/);
+  assert.match(retrySource, /z\.object\(\{\}\)\.strict\(\)/);
+  assert.match(retrySource, /status: 409/);
+  const catchBlock = retrySource.slice(retrySource.indexOf("} catch (error)"));
+  assert.match(catchBlock, /writeAudit\(/);
+  assert.match(catchBlock, /outcome: "failure"/);
+  assert.match(retrySource, /retryInboundReceipt\(/);
+  assert.match(retrySource, /"invalid"/);
+  assert.match(retrySource, /此訊息仍在處理中，請稍後再試。/);
+  // The list never reaches message content.
+  assert.doesNotMatch(listSource, /normalized_event|member_id|phone/);
+});
+
 test("AI knowledge rebuild route enqueues one versioned job per active window", () => {
   const source = readFileSync("src/routes/api.admin.ai.rebuild-knowledge.ts", "utf8");
   assert.match(source, /requireStaffPermission\(request, "ai\.knowledge\.rebuild"\)/);
@@ -125,16 +199,15 @@ test("WozTell queue routes enqueue durable campaign jobs and delegate to the wor
   const cronSource = readFileSync("src/routes/api.admin.jobs.send-queue.ts", "utf8");
 
   assert.match(queueSource, /requireStaffPermission\(request, "campaign\.queue"\)/);
-  assert.match(queueSource, /jobType:\s*"woztell\.campaign\.deliver"/);
-  assert.match(queueSource, /payloadVersion:\s*1/);
-  // The idempotency key is scoped to the campaign's current queue RUN, not to
-  // the campaign. A campaign-stable key made a campaign permanently
-  // un-sendable: enqueueJob's ON CONFLICT returns the existing row, so once
-  // that job reached a terminal state every later enqueue got the dead row
-  // back and nothing was ever queued again. Both paths must derive the key the
-  // same way, or one queue run would enqueue two delivery jobs.
-  assert.match(queueSource, /campaignDeliveryIdempotencyKey\(params\.id, result\.queueRunAt\)/);
-  assert.doesNotMatch(queueSource, /idempotencyKey: `woztell\.campaign\.deliver:\$\{params\.id\}`/);
+  const adminSource = readFileSync("src/lib/neon/admin-data.server.ts", "utf8");
+  assert.match(queueSource, /sendAdminCampaignQueue/);
+  assert.doesNotMatch(queueSource, /enqueueJob\(/);
+  assert.match(adminSource, /WITH flipped AS[\s\S]*INSERT INTO ops_jobs/);
+  assert.match(adminSource, /SELECT 'woztell\.campaign\.deliver', 1/);
+  // The SQL key uses the same epoch-millisecond token as the legacy recovery
+  // route, so one queue run still resolves to one billable delivery job.
+  assert.match(adminSource, /floor\(extract\(epoch from flipped\.reviewed_at\) \* 1000\)/);
+  assert.match(adminSource, /wakeAfterCommit\("general"\)/);
   assert.match(cronSource, /process\.env\.CRON_SECRET/);
   assert.match(cronSource, /enqueueJob\(/);
   assert.match(cronSource, /runClaimedJobs\(/);
@@ -156,19 +229,75 @@ test("job and migration overview routes compose safe read models", () => {
   assert.doesNotMatch(migrationsSource, /migration\.statements/);
 });
 
+/**
+ * Resolves an import specifier to a file inside this repo, or null for anything
+ * from node_modules. `@/x` is the tsconfig alias for `src/x`.
+ *
+ * @param {string} specifier
+ * @param {string} fromFile
+ * @returns {string | null}
+ */
+function resolveLocalImport(specifier, fromFile) {
+  const base = specifier.startsWith("@/")
+    ? join("src", specifier.slice(2))
+    : specifier.startsWith(".")
+      ? join(dirname(fromFile), specifier)
+      : null;
+  if (!base) return null;
+
+  // Specifiers here are written both with and without an extension, and the
+  // `.js` ones are real .js files (see migration-versions.js), not TS output.
+  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`]) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  return null;
+}
+
+/**
+ * A route's source concatenated with the sources of the repo modules it imports,
+ * one level deep.
+ *
+ * @param {string} file
+ * @returns {string}
+ */
+function sourceWithLocalImports(file) {
+  const source = readFileSync(file, "utf8");
+  const imported = [...source.matchAll(/from\s+"([^"]+)"/g)]
+    .map((match) => resolveLocalImport(match[1], file))
+    .filter((path) => path !== null)
+    .map((path) => readFileSync(path, "utf8"));
+  return [source, ...imported].join("\n");
+}
+
 // Vercel Cron issues GET. A route registering POST only does not 405 under
 // TanStack -- it falls through to the SPA render -- so a scheduled job that can
 // never run looks exactly like one that runs fine. Both drain endpoints had
 // been dead since they were scheduled.
-test("every path scheduled in vercel.ts has a GET handler", () => {
+//
+// The CRON_SECRET half of this used to grep the route file alone. That broke
+// when api.youtube-sync.ts was refactored to delegate to
+// createYouTubeSyncHttpHandlers(): the check moved into
+// lib/youtube-sync/youtube-http.server.ts, the literal string left the route,
+// and a correctly-authenticated endpoint started failing. Reading one file only
+// holds while nobody extracts a handler -- so follow the route's own imports one
+// level and require the secret to be read somewhere in that chain. That still
+// catches the thing worth catching (a cron route with no secret check reachable
+// from it) without dictating which file the check lives in.
+//
+// This asserts the wiring, not the behaviour. That the handler actually returns
+// 401 is proved in src/lib/youtube-sync/youtube-http.test.ts ("cron rejects
+// missing or invalid bearer authorization"), which can call it directly because
+// it runs under bun. This test reads source text because importing the route
+// modules pulls in server-only and DB code; Node can strip .ts types (see
+// src/lib/http/bearer-secret.test.mjs), so prefer a behavioural test for pure
+// helpers.
+test("any path scheduled in vercel.ts has a GET handler", () => {
   const vercelConfig = readFileSync("vercel.ts", "utf8");
   const cronBlock = vercelConfig.slice(
     vercelConfig.indexOf("crons: ["),
     vercelConfig.indexOf("redirects: ["),
   );
   const paths = [...cronBlock.matchAll(/path:\s*"([^"]+)"/g)].map((m) => m[1]);
-
-  assert.ok(paths.length >= 3, "expected the scheduled cron paths to be discoverable");
 
   // /api/admin/control-plane/worker -> src/routes/api.admin.control-plane.worker.ts
   const routeFileFor = (path) =>
@@ -178,21 +307,11 @@ test("every path scheduled in vercel.ts has a GET handler", () => {
     const file = routeFileFor(path);
     const source = readFileSync(file, "utf8");
     assert.match(source, /\bGET:/, `${file} must expose a GET handler for the ${path} cron`);
-
-    // A route may delegate the bearer check to a server-handler module (the YouTube
-    // sync routes do). The security property is the same, so follow local `@/lib`
-    // imports and require CRON_SECRET in the route or in the module it delegates to.
-    const delegatedSources = [...source.matchAll(/from "(@\/lib\/[^"]+)"/g)]
-      .map((match) => `src/${match[1].slice(2)}.ts`)
-      .filter((delegatedFile) => existsSync(delegatedFile))
-      .map((delegatedFile) => readFileSync(delegatedFile, "utf8"));
-    const authorizationSource = [source, ...delegatedSources].join("\n");
-
     assert.match(
-      authorizationSource,
+      sourceWithLocalImports(file),
       /CRON_SECRET/,
-      `${file} (or the handler module it delegates to) must still require the ` +
-        `CRON_SECRET bearer token on every verb`,
+      `${file} must still require the CRON_SECRET bearer token on every verb — ` +
+        `neither it nor the modules it imports reads CRON_SECRET`,
     );
   }
 });

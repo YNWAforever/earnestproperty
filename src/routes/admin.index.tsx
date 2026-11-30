@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
   Building2,
+  ClipboardList,
   ContactRound,
   HeartPulse,
   MessageCircle,
@@ -12,6 +13,8 @@ import {
 } from "lucide-react";
 
 import { AdminShell } from "@/components/admin/AdminShell";
+import { useStaffSession } from "@/components/admin/staff-session";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -21,7 +24,11 @@ import {
   fetchOperationsHealth,
 } from "@/lib/admin/operations/operations-client";
 import type { AuditPage, HealthData } from "@/lib/admin/operations/operations-types";
-import { fetchAdminOverview } from "@/lib/neon/admin-data";
+import { formatHkDateTime } from "@/lib/format";
+import { fetchAdminOverview, fetchAdminTodayTasks } from "@/lib/neon/admin-data";
+import type { AdminTodayTask } from "@/lib/neon/admin-data.types";
+import { HEALTH_STATUS_LABELS } from "@/lib/admin/glossary";
+import { hasPermission } from "@/lib/control-plane/role-permissions";
 import { listAdminTeam } from "@/lib/neon/admin-team";
 import type { AdminTeamList } from "@/lib/neon/admin-team.types";
 
@@ -32,35 +39,65 @@ type MetricTarget =
   | "/admin/listings"
   | "/admin/whatsapp"
   | "/admin/operations";
-type ReadState<T> = { data: T | null; error: string | null; loading: boolean };
+type ReadState<T> = {
+  data: T | null;
+  error: string | null;
+  loading: boolean;
+  identity?: string;
+  checkedAt?: string;
+};
 
 const initialReadState = <T,>(): ReadState<T> => ({ data: null, error: null, loading: true });
 
-function useOverviewRead<T>(enabled: boolean, read: () => Promise<T>) {
+function useOverviewRead<T>(identity: string | undefined, read: () => Promise<T>) {
   const [state, setState] = useState<ReadState<T>>(initialReadState);
+  const epoch = useRef(0);
+  const invalidateReads = useCallback(() => {
+    epoch.current += 1;
+  }, []);
   const refresh = useCallback(async () => {
-    if (!enabled) return;
-    setState((current) => ({ ...current, error: null, loading: current.data === null }));
+    if (!identity) return;
+    const request = ++epoch.current;
+    setState((current) => ({ ...current, identity, error: null, loading: current.data === null }));
     try {
-      setState({ data: await read(), error: null, loading: false });
-    } catch {
+      const data = await read();
+      if (request !== epoch.current) return;
+      setState({
+        data,
+        error: null,
+        loading: false,
+        identity,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      if (request !== epoch.current) return;
+      const status =
+        error instanceof Response
+          ? error.status
+          : error && typeof error === "object" && "status" in error
+            ? error.status
+            : null;
+      const denied = status === 401 || status === 403;
       setState((current) => ({
         ...current,
+        ...(denied ? { data: null, checkedAt: undefined } : {}),
         error: "暫時無法載入此營運資料，請稍後再試。",
         loading: false,
       }));
     }
-  }, [enabled, read]);
+  }, [identity, read]);
 
   useEffect(() => {
-    if (!enabled) {
-      setState(initialReadState());
-      return;
-    }
-    void refresh();
-  }, [enabled, refresh]);
+    invalidateReads();
+    setState(initialReadState());
+    if (identity) void refresh();
+    return invalidateReads;
+  }, [identity, refresh, invalidateReads]);
 
-  return [state, refresh] as const;
+  return [
+    state.identity === identity && identity ? state : initialReadState<T>(),
+    refresh,
+  ] as const;
 }
 
 export const Route = createFileRoute("/admin/")({
@@ -72,63 +109,110 @@ export const Route = createFileRoute("/admin/")({
 
 function AdminHome() {
   const { user } = useNeonAuth();
-  const enabled = Boolean(user);
+  const { session, loading } = useStaffSession(user?.id ?? null);
+  const identity =
+    user && !loading && session?.status === "ok"
+      ? JSON.stringify([user.id, session.staffId, [...session.roles].sort()])
+      : undefined;
   const readOverview = useCallback(() => fetchAdminOverview(), []);
+  const readToday = useCallback(() => fetchAdminTodayTasks(), []);
   const readTeam = useCallback(() => listAdminTeam({ data: { limit: 50 } }), []);
   const readHealth = useCallback(async () => (await fetchOperationsHealth()).data, []);
   const readActivity = useCallback(async () => (await fetchOperationsAudit({ limit: 5 })).data, []);
-  const [overview, refreshOverview] = useOverviewRead<Overview>(enabled, readOverview);
-  const [team, refreshTeam] = useOverviewRead<AdminTeamList>(enabled, readTeam);
-  const [health, refreshHealth] = useOverviewRead<HealthData>(enabled, readHealth);
-  const [activity, refreshActivity] = useOverviewRead<AuditPage>(enabled, readActivity);
+  const [overview, refreshOverview] = useOverviewRead<Overview>(identity, readOverview);
+  const [today, refreshToday] = useOverviewRead<AdminTodayTask[]>(identity, readToday);
+  // The team directory is read by admin and manager, the activity log by whoever holds
+  // audit.read. Everyone else never asks, so no card of theirs can fail with a 403.
+  const roles = session?.status === "ok" ? session.roles : [];
+  const canSeeTeam = roles.some((role) => role === "admin" || role === "manager");
+  const canSeeActivity = hasPermission(roles, "audit.read");
+  const [team, refreshTeam] = useOverviewRead<AdminTeamList>(
+    canSeeTeam ? identity : undefined,
+    readTeam,
+  );
+  const [health, refreshHealth] = useOverviewRead<HealthData>(identity, readHealth);
+  const [activity, refreshActivity] = useOverviewRead<AuditPage>(
+    canSeeActivity ? identity : undefined,
+    readActivity,
+  );
+  const isAdmin = roles.includes("admin");
   const attention = team.data?.members.filter((member) => member.needsAttention) ?? [];
   const staffActivity =
     activity.data?.rows.filter((entry) => entry.action.startsWith("staff.")) ?? [];
 
   const refreshAll = () => {
-    void Promise.all([refreshOverview(), refreshTeam(), refreshHealth(), refreshActivity()]);
+    void Promise.all([
+      refreshOverview(),
+      refreshToday(),
+      refreshTeam(),
+      refreshHealth(),
+      refreshActivity(),
+    ]);
   };
 
   return (
-    <AdminShell title="總覽" description="團隊、客戶查詢與系統狀態的即時工作起點。">
+    <AdminShell
+      contentWidth="standard"
+      title="總覽"
+      description="團隊、客戶查詢與系統狀態的即時工作起點。"
+      actions={
+        <Button onClick={refreshAll} size="sm" type="button" variant="outline">
+          <RefreshCw aria-hidden="true" />
+          重新整理
+        </Button>
+      }
+    >
       <section aria-labelledby="overview-metrics-heading">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 id="overview-metrics-heading" className="text-base font-semibold text-slate-950">
+            <h2 id="overview-metrics-heading" className="text-base font-semibold text-foreground">
               營運概況
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              重新進入頁面或手動整理時讀取最新資料。
+              客戶資料範圍：
+              {overview.data?.scope === "own"
+                ? "我負責的查詢與對話"
+                : overview.data?.scope === "all"
+                  ? "全公司"
+                  : "待讀取"}
+              ；公開樓盤為全站資料。
+              {overview.checkedAt
+                ? ` 資料截至 ${new Date(overview.checkedAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong" })}（香港時間）。`
+                : ""}
             </p>
           </div>
-          <Button onClick={refreshAll} size="sm" type="button" variant="outline">
-            <RefreshCw aria-hidden="true" />
-            重新整理
-          </Button>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <OverviewMetricCard
-            icon={Users}
-            label="啟用團隊"
-            loading={team.loading}
-            error={team.error}
-            to="/admin/team"
-            value={team.data?.counts.active}
-          />
-          <OverviewMetricCard
-            icon={AlertTriangle}
-            label="待處理邀請"
-            loading={team.loading}
-            error={team.error}
-            to="/admin/team"
-            value={team.data?.counts.invited}
-          />
+          {canSeeTeam ? (
+            <>
+              <OverviewMetricCard
+                icon={Users}
+                label="啟用團隊"
+                loading={team.loading}
+                error={team.error}
+                checkedAt={team.checkedAt}
+                to="/admin/team"
+                value={team.data?.counts.active}
+              />
+              <OverviewMetricCard
+                icon={AlertTriangle}
+                label="待處理邀請"
+                loading={team.loading}
+                error={team.error}
+                checkedAt={team.checkedAt}
+                to="/admin/team"
+                value={team.data?.counts.invited}
+              />
+            </>
+          ) : null}
           <OverviewMetricCard
             icon={ContactRound}
             label="開放查詢"
             loading={overview.loading}
             error={overview.error}
+            checkedAt={overview.checkedAt}
             to="/admin/leads"
+            search={{ stage: "open" }}
             value={overview.data?.openLeads}
           />
           <OverviewMetricCard
@@ -136,91 +220,162 @@ function AdminHome() {
             label="系統健康"
             loading={health.loading}
             error={health.error}
+            checkedAt={health.checkedAt}
             to="/admin/operations"
             value={health.data ? healthLabel(health.data.status) : undefined}
           />
           <OverviewMetricCard
             icon={Building2}
-            label="公開放盤"
+            label="目前公開物業"
             loading={overview.loading}
             error={overview.error}
+            checkedAt={overview.checkedAt}
             to="/admin/listings"
-            value={overview.data?.properties}
+            search={{ publication: "public", status: "active" }}
+            value={overview.data?.publicProperties}
+          />
+          <OverviewMetricCard
+            icon={Building2}
+            label="公開租售盤"
+            loading={overview.loading}
+            error={overview.error}
+            checkedAt={overview.checkedAt}
+            to="/admin/listings"
+            search={{ publication: "public", status: "active" }}
+            value={overview.data?.publicOffers}
           />
           <OverviewMetricCard
             icon={MessageCircle}
             label="待處理對話"
             loading={overview.loading}
             error={overview.error}
+            checkedAt={overview.checkedAt}
             to="/admin/whatsapp"
+            search={{ status: "open" }}
             value={overview.data?.openConversations}
           />
         </div>
       </section>
 
-      <section className="mt-5 grid gap-4 lg:grid-cols-2">
+      <section className="mt-6 grid gap-6 lg:grid-cols-2">
         <OperationalCard
-          id="overview-attention"
-          title="需要跟進"
-          description="失敗、逾期或需要處理的帳戶邀請會保留在團隊工作台。"
-          icon={AlertTriangle}
-          loading={team.loading}
-          error={team.error}
+          id="overview-today"
+          title="今日待辦"
+          description="等候回覆的 WhatsApp 對話，以及逾 2 小時未有跟進的新查詢；最多顯示 10 項。"
+          icon={ClipboardList}
+          loading={today.loading}
+          error={today.error}
+          checkedAt={today.checkedAt}
         >
-          {attention.length ? (
+          {today.data?.length ? (
             <ul className="space-y-2 text-sm">
-              {attention.slice(0, 5).map((member) => (
-                <li
-                  className="flex items-center justify-between gap-3 rounded-md bg-amber-50 px-3 py-2"
-                  key={member.id}
-                >
-                  <span className="font-medium text-slate-900">
-                    {member.name?.trim() || "未命名成員"}
-                  </span>
-                  <span className="text-xs text-muted-foreground">需要檢查邀請或帳戶狀態</span>
+              {today.data.slice(0, 10).map((task) => (
+                <li key={`${task.kind}-${task.id}`}>
+                  <TodayTaskLink task={task} />
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-muted-foreground">目前沒有需要立即處理的團隊項目。</p>
+            <p className="text-sm text-muted-foreground">目前沒有待辦事項。</p>
           )}
         </OperationalCard>
-        <OperationalCard
-          id="overview-activity"
-          title="最近職員活動"
-          description="只顯示已淨化的操作名稱與結果；不顯示身分資料、要求內容或中繼資料。"
-          icon={ShieldCheck}
-          loading={activity.loading}
-          error={activity.error}
-        >
-          {staffActivity.length ? (
-            <ul className="space-y-2 text-sm">
-              {staffActivity.map((entry) => (
-                <li className="flex items-center justify-between gap-3" key={entry.id}>
-                  <span className="font-medium text-slate-900">
-                    {staffActivityLabel(entry.action)}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {entry.outcome === "success"
-                      ? "已完成"
-                      : entry.outcome === "failure"
-                        ? "需要檢查"
-                        : "已拒絕"}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-muted-foreground">目前沒有可安全顯示的最近活動。</p>
-          )}
-        </OperationalCard>
+        {isAdmin ? (
+          <OperationalCard
+            id="overview-attention"
+            title="需要跟進"
+            description="失敗、逾期或需要處理的帳戶邀請會保留在團隊工作台。"
+            icon={AlertTriangle}
+            loading={team.loading}
+            error={team.error}
+            checkedAt={team.checkedAt}
+          >
+            {attention.length ? (
+              <ul className="space-y-2 text-sm">
+                {attention.slice(0, 5).map((member) => (
+                  <li
+                    className="flex items-center justify-between gap-3 rounded-md bg-warning px-3 py-2"
+                    key={member.id}
+                  >
+                    <span className="font-medium text-foreground">
+                      {member.name?.trim() || "未命名成員"}
+                    </span>
+                    <span className="text-xs text-muted-foreground">需要檢查邀請或帳戶狀態</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">目前沒有需要立即處理的團隊項目。</p>
+            )}
+          </OperationalCard>
+        ) : null}
+        {canSeeActivity ? (
+          <OperationalCard
+            id="overview-activity"
+            title="最近職員活動"
+            description="只顯示已淨化的操作名稱與結果；不顯示身分資料、要求內容或中繼資料。"
+            icon={ShieldCheck}
+            loading={activity.loading}
+            error={activity.error}
+            checkedAt={activity.checkedAt}
+          >
+            {staffActivity.length ? (
+              <ul className="space-y-2 text-sm">
+                {staffActivity.map((entry) => (
+                  <li className="flex items-center justify-between gap-3" key={entry.id}>
+                    <span className="font-medium text-foreground">
+                      {staffActivityLabel(entry.action)}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {entry.outcome === "success"
+                        ? "已完成"
+                        : entry.outcome === "failure"
+                          ? "需要檢查"
+                          : "已拒絕"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">目前沒有可安全顯示的最近活動。</p>
+            )}
+          </OperationalCard>
+        ) : null}
       </section>
     </AdminShell>
   );
 }
 
+const todayTaskLabels: Record<AdminTodayTask["kind"], string> = {
+  conversation: "待回覆",
+  lead: "新查詢未跟進",
+};
+
+function TodayTaskLink({ task }: { task: AdminTodayTask }) {
+  const className =
+    "flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted px-3 py-2 transition hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  const content = (
+    <>
+      <Badge variant="secondary">{todayTaskLabels[task.kind]}</Badge>
+      <span className="min-w-0 break-words font-medium text-foreground">{task.title}</span>
+      <span className="text-xs text-muted-foreground">
+        自 {formatHkDateTime(task.waitingSince) ?? "—"}
+      </span>
+    </>
+  );
+
+  return task.kind === "conversation" ? (
+    <Link className={className} to="/admin/whatsapp" search={{ conversation: task.id }}>
+      {content}
+    </Link>
+  ) : (
+    <Link className={className} to="/admin/leads" search={{ lead: task.id }}>
+      {content}
+    </Link>
+  );
+}
+
 function healthLabel(status: HealthData["status"]) {
-  return status === "healthy" ? "正常" : status === "degraded" ? "降級" : "故障";
+  return HEALTH_STATUS_LABELS[status] ?? HEALTH_STATUS_LABELS.failed;
 }
 
 function staffActivityLabel(action: string) {
@@ -230,6 +385,7 @@ function staffActivityLabel(action: string) {
     "staff.password_reset.requested": "已要求重設密碼",
     "staff.session_revocation": "已撤銷工作階段",
     "staff.roles_changed": "已更新團隊角色",
+    "staff.identity_linked": "已連結成員登入帳戶",
     "staff.suspended": "已暫停團隊帳戶",
     "staff.reactivated": "已重新啟用團隊帳戶",
   };
@@ -244,30 +400,36 @@ function OverviewMetricCard({
   to,
   loading,
   error,
+  checkedAt,
+  search,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
   value: number | string | undefined;
   to: MetricTarget;
+  search?: { publication?: "public"; status?: "active" | "open"; stage?: "open" };
   loading: boolean;
   error: string | null;
+  checkedAt?: string;
 }) {
+  const shownValue = typeof value === "number" ? value.toLocaleString() : (value ?? "—");
+  const tileName = `${label}：${loading && value === undefined ? "載入中" : shownValue}`;
+
   return (
-    <Link to={to}>
-      <Card className="h-full border-slate-200 bg-card transition hover:border-primary/50 hover:shadow-sm focus-within:ring-2 focus-within:ring-ring">
+    <Link to={to} search={search} aria-label={tileName}>
+      <Card className="h-full border-border bg-card transition hover:border-primary/50 hover:shadow-sm focus-within:ring-2 focus-within:ring-ring">
         <CardContent className="flex items-start justify-between gap-3 p-4">
           <div>
             <p className="text-sm text-muted-foreground">{label}</p>
             {loading && value === undefined ? (
               <Skeleton className="mt-2 h-7 w-16" />
             ) : (
-              <p className="mt-1 text-2xl font-semibold text-slate-950">
-                {typeof value === "number" ? value.toLocaleString() : (value ?? "—")}
-              </p>
+              <p className="mt-1 text-2xl font-semibold text-foreground">{shownValue}</p>
             )}
             {error ? (
               <p className="mt-2 text-xs text-destructive" role="alert">
                 {error}
+                <LastSuccessfulRead checkedAt={checkedAt} />
               </p>
             ) : null}
           </div>
@@ -285,6 +447,7 @@ function OperationalCard({
   icon: Icon,
   loading,
   error,
+  checkedAt,
   children,
 }: {
   id: string;
@@ -293,10 +456,11 @@ function OperationalCard({
   icon: React.ComponentType<{ className?: string }>;
   loading: boolean;
   error: string | null;
+  checkedAt?: string;
   children: React.ReactNode;
 }) {
   return (
-    <Card aria-labelledby={id} className="border-slate-200">
+    <Card aria-labelledby={id} className="border-border">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base" id={id}>
           <Icon aria-hidden="true" className="h-4 w-4 text-primary" />
@@ -309,10 +473,20 @@ function OperationalCard({
         {error ? (
           <p className="text-sm text-destructive" role="alert">
             {error}
+            <LastSuccessfulRead checkedAt={checkedAt} />
           </p>
         ) : null}
         {!loading && !error ? children : null}
       </CardContent>
     </Card>
   );
+}
+
+function LastSuccessfulRead({ checkedAt }: { checkedAt?: string }) {
+  return checkedAt ? (
+    <span className="mt-1 block">
+      最後成功讀取 {new Date(checkedAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong" })}
+      （香港時間）。
+    </span>
+  ) : null;
 }

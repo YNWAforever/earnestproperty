@@ -1,24 +1,48 @@
 /**
- * The 深井核心屋苑 card list the client approved (docx p13/p15).
+ * The 深井核心屋苑 card list the client approved, re-ordered by the 2026-09-07
+ * feedback (網頁07092026.docx p3).
  *
  * The homepage previously rendered whatever `fetchEstates()` returned, which is
- * only the five estates that have a detail page. The client asked for five more
- * that have no page and no figures, so the card list is declared here and live
- * DB values are merged in by slug — rather than inventing rows in the estates
- * table for estates we know nothing about.
+ * only the estates whose DB row carries district_slug = "sham-tseng". The
+ * client asked for estates that have no page and no figures, and for 青龍頭
+ * estates whose row is district_slug = "tsing-lung-tau", so the card list is
+ * declared here and live DB values are merged in by slug — rather than
+ * inventing rows in the estates table, or falsifying an estate's real district
+ * to make a card appear.
  *
- * Order is the client's and is not alphabetical.
+ * Order is the client's and is not alphabetical. It now comes from
+ * client-area-presentation.ts so the same sequence backs the navigation
+ * shortcut, this card grid and the 青山公路 overview. Identity (slug, name,
+ * photo, district grouping, hasPage) is sourced from estate-registry.ts
+ * (DR-10) — this file only adds the homepage-card-specific fields
+ * (units/avgPsf/listingCount, always null here and merged from the live DB at
+ * render time).
  */
-export type CoreEstateDistrict = "深井" | "青山公路" | "汀九";
+import {
+  type ClientAreaEstateRef,
+  clientAreaEstateLabel,
+  getClientAreaGroup,
+} from "./client-area-presentation.ts";
+import { type EstateHomepageDistrict, getEstateEntry } from "./estate-registry.ts";
+
+export type CoreEstateDistrict = EstateHomepageDistrict;
 
 export type CoreEstate = {
   slug: string;
+  /**
+   * The label rendered on the card. Equals the registry's canonical `nameZh`
+   * unless the client asked for their own wording (帝御系列, 海韻台) -- see
+   * client-area-presentation.ts's `presentationLabel`. Identity is still the
+   * slug, so a presentation label never forks the estate.
+   */
   name: string;
   /** null until the client supplies a figure — the card renders 「—」, never 0. */
   units: number | null;
   avgPsf: number | null;
   listingCount: number | null;
   photo: string | null;
+  /** Attribution line for `photo`, when it's CC-licensed rather than client-supplied. */
+  photoCredit?: string;
   /**
    * null where the client has not said and the repo has no evidence. The spec's
    * schema does not allow null here, but guessing a district would put a false
@@ -29,137 +53,67 @@ export type CoreEstate = {
   hasPage: boolean;
 };
 
-export const coreEstates: CoreEstate[] = [
-  // The five with detail pages. units / avgPsf / listingCount stay null here and
-  // are filled from the live DB at render time; hardcoding them would let the
-  // card drift from the estate page.
-  {
-    slug: "bellagio",
-    name: "碧堤半島",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: "/estates/bellagio.jpg",
-    district: "深井",
-    hasPage: true,
-  },
-  {
-    slug: "hong-kong-garden",
-    name: "豪景花園",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    // TODO(client): 豪景花園 photo not supplied — the other four arrived in 屋苑相/.
-    photo: null,
-    district: "青山公路",
-    hasPage: true,
-  },
-  {
-    slug: "sea-crest-villa",
-    name: "浪翠園",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: "/estates/sea-crest-villa.jpg",
-    district: "深井",
-    hasPage: true,
-  },
-  {
-    slug: "lido-garden",
-    name: "麗都花園",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: "/estates/lido-garden.jpg",
-    district: "深井",
-    hasPage: true,
-  },
-  {
-    slug: "rhine-garden",
-    name: "海韻花園",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: "/estates/rhine-garden.jpg",
-    district: "深井",
-    hasPage: true,
-  },
+/**
+ * Builds a card list from an ordered client presentation reference list.
+ * Shared with castle-peak-road-estates.ts so both homepage groups resolve
+ * identity the same way: units/avgPsf/listingCount stay null here and are
+ * merged from the live DB at render time -- hardcoding them would let the
+ * card drift from the estate page.
+ */
+export function coreEstatesFromRefs(refs: ClientAreaEstateRef[]): CoreEstate[] {
+  return refs.map((ref) => {
+    const entry = getEstateEntry(ref.slug);
+    return {
+      slug: entry.slug,
+      name: clientAreaEstateLabel(ref),
+      units: null,
+      avgPsf: null,
+      listingCount: null,
+      photo: entry.photo,
+      photoCredit: entry.photoCredit,
+      district: entry.homepageDistrict,
+      hasPage: entry.hasPage,
+    };
+  });
+}
 
-  // The five the client added (docx p13/p15). No figures, no photos and no detail
-  // pages were supplied, so every value below is null and the cards do not link —
-  // linking would ship five thin pages, which is the SEO problem this repo just
-  // spent a PR fixing.
-  //
-  // TODO(client): confirm the romanised slugs before any of these gets a URL.
-  // They are React keys only today, so nothing is committed to yet.
-  {
-    slug: "hoi-wan-hin",
-    name: "海雲軒",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: null,
-    // Not 深井: castle-peak-road.ts already lists 海雲軒 among 油柑頭 / 汀九's
-    // featured estates, and its listings normalise to the tsuen-wan district.
-    district: "汀九",
-    hasPage: false,
-  },
-  {
-    slug: "tai-wah-hin",
-    name: "帝華軒",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: null,
-    // TODO(client): district unknown — no reference anywhere in the repo.
-    district: null,
-    hasPage: false,
-  },
-  {
-    slug: "hoi-wan-toi",
-    name: "海韻台",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: null,
-    // TODO(client): district unknown. Do not assume it follows 海韻花園 just
-    // because the names share 海韻.
-    district: null,
-    hasPage: false,
-  },
-  {
-    slug: "chun-wong-kui",
-    name: "縉皇居",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: null,
-    // As with 海雲軒, the corridor registry already places 縉皇居 in 油柑頭 / 汀九.
-    district: "汀九",
-    hasPage: false,
-  },
-  {
-    slug: "lung-tang-kok",
-    name: "龍騰閣",
-    units: null,
-    avgPsf: null,
-    listingCount: null,
-    photo: null,
-    // TODO(client): district unknown — no reference anywhere in the repo.
-    district: null,
-    hasPage: false,
-  },
-];
+/**
+ * The client's 2026-09-07 深井 / 青龍頭 order (docx p3). Sourced from
+ * client-area-presentation.ts rather than a second slug array here, so the
+ * navigation shortcut, the homepage cards and the 青山公路 overview's 主要屋苑
+ * section cannot drift apart.
+ *
+ * 龍騰閣 is deliberately absent -- it is not in the client's new ten-item
+ * order. Its registry entry, DB row and /estate/lung-tang-kok URL are
+ * untouched; only this curated homepage sequence drops it.
+ *
+ * 逸璟瓏灣 heads the client's list but has no verified identity in this repo
+ * and is recorded as unresolved in client-area-presentation.ts -- it is not
+ * guessed onto another estate here.
+ */
+export const coreEstates: CoreEstate[] = coreEstatesFromRefs(
+  getClientAreaGroup("sham-tseng").primary,
+);
 
-/** Cards shown before the 查看更多屋苑 expander. */
+/**
+ * Default cards shown before the 查看更多屋苑 expander, for any estate grid
+ * that does not ask for its own count.
+ *
+ * The two client-approved homepage groups deliberately opt out of it and pass
+ * their own full length instead (see index.tsx): the client's amendment is a
+ * specific ordered set, and hiding its tail behind an expander made the
+ * amendment look unfinished. This constant stays the default so unrelated
+ * grids keep the previous behaviour rather than every preview limit being
+ * removed globally.
+ */
 export const CORE_ESTATES_PREVIEW_COUNT = 8;
 
 /**
  * Renders a missing figure as an em dash. The card previously did
- * `(units ?? 0).toLocaleString()`, which printed a confident "0 個單位" and "$0"
+ * `(units ?? 0).toLocaleString("zh-HK")`, which printed a confident "0 個單位" and "$0"
  * for anything the DB had not filled in.
  */
 export function estateFigure(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return value.toLocaleString();
+  return value.toLocaleString("zh-HK");
 }

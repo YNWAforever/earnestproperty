@@ -1,3 +1,6 @@
+import { publicCall } from "./neon/blog-public";
+import type { VariantSet } from "./media/remote-variants.mjs";
+import type { PublicOffering } from "./property-public";
 import {
   fetchNeonArticleBySlug,
   fetchNeonCmsVideos,
@@ -7,6 +10,7 @@ import {
   fetchNeonEstateOptions,
   fetchNeonEstateTransactions,
   fetchNeonEstates,
+  fetchNeonEstatesBySlugs,
   fetchNeonFaqs,
   fetchNeonFeaturedProperties,
   fetchNeonListingCountsByEstate,
@@ -14,18 +18,41 @@ import {
   fetchNeonListingsForEstate,
   fetchNeonPropertyByLegacyDetailId,
   fetchNeonPropertyByListingNo,
-  fetchNeonPropertyByPublicListingNo,
   fetchNeonPublishedArticles,
+  fetchNeonRecentTransactions,
+  fetchNeonRecentTransactionsCount,
   fetchNeonSimilarListings,
   searchNeonListings,
 } from "@/lib/neon/public-data";
-import type { NeonEstateOption, NeonPropertyRow } from "@/lib/neon/public-data.types";
-import { isWithinCorridorRegion } from "@/content/castle-peak-road";
+import type {
+  NeonEstateOption,
+  NeonListingSort,
+  NeonPropertyRow,
+  NeonTransactionDealType,
+  NeonTransactionRow,
+} from "@/lib/neon/public-data.types";
+import {
+  castlePeakRoadSegments,
+  corridorRegionScope,
+  isWithinCorridorRegion,
+} from "@/content/castle-peak-road";
+import { estateRegistry } from "@/content/estate-registry";
+import {
+  type ClientAreaGroupKey,
+  approvedPresentationEstateSlugs,
+  getClientAreaGroup,
+} from "@/content/client-area-presentation";
 
-const ESTATE_DB_SLUG_FALLBACKS: Record<string, string> = {
-  bellagio: "belvedere-garden",
-  "rhine-garden": "sea-pearl-garden",
-};
+/**
+ * Derived from estate-registry.ts's `legacySlug` field (DR-10) instead of a
+ * second hand-maintained mapping -- keeps the same canonical -> legacy slug
+ * direction the rest of this file's slug-resolution logic already assumes.
+ */
+const ESTATE_DB_SLUG_FALLBACKS: Record<string, string> = Object.fromEntries(
+  estateRegistry
+    .filter((entry): entry is typeof entry & { legacySlug: string } => Boolean(entry.legacySlug))
+    .map((entry) => [entry.slug, entry.legacySlug]),
+);
 
 function canonicalEstateSlug(dbSlug: string) {
   for (const [canonical, legacy] of Object.entries(ESTATE_DB_SLUG_FALLBACKS)) {
@@ -58,8 +85,12 @@ export type EstateSummary = {
 };
 
 export type FeaturedProperty = {
+  public_listing_no?: string;
+  listing_aliases?: string[];
+  offerings?: PublicOffering[];
   id: string;
   listing_no: string;
+  canonical_property_no: string | null;
   title_zh: string;
   deal_type: string;
   district_slug: string;
@@ -71,16 +102,63 @@ export type FeaturedProperty = {
   bathrooms: number | null;
   features: string[] | null;
   images: string[] | null;
+  image_variants?: Record<string, VariantSet>;
   // Already selected by `listingColumns`; surfaced here so the homepage's
   // featured cards can badge which listings have a walkthrough video.
   video_url: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_seen_at: string | null;
+  source_site: string | null;
   estates: { name_zh: string; slug: string; district_slug: string } | null;
 };
 
 export type FaqItem = { question: string; answer: string };
 
+/**
+ * Backs the homepage's 深井核心屋苑 grid.
+ *
+ * Was `fetchEstatesByDistrict("sham-tseng")`, which asked the database for one
+ * district and so could never return 帝華軒 or 龍騰閣 -- both real, published
+ * rows whose `district_slug` is "tsing-lung-tau", the 青龍頭 value. The client
+ * groups 青龍頭 with 深井 commercially (docx p1/p3) while the database keeps
+ * the two districts apart, which is exactly the distinction
+ * client-area-presentation.ts encodes. Resolving by approved canonical
+ * membership fixes the missing cards without falsifying any estate's real
+ * district.
+ */
 export async function fetchEstates(): Promise<EstateSummary[]> {
-  return fetchEstatesByDistrict("sham-tseng");
+  return fetchEstatesForAreaGroup("sham-tseng");
+}
+
+/**
+ * Loads the published `estates` rows for one client presentation group, by
+ * approved canonical membership, in a single bounded query.
+ *
+ * Legacy slugs are resolved both ways (a row still seeded under a retired slug
+ * is found, and comes back canonicalised) so an estate that was renamed does
+ * not silently vanish from a group.
+ *
+ * The corridor region gate still runs -- an approved estate passes it via
+ * isApprovedPresentationEstate, and anything not in the group was never asked
+ * for, so this cannot widen the public surface beyond the client's own list.
+ */
+export async function fetchEstatesForAreaGroup(key: ClientAreaGroupKey): Promise<EstateSummary[]> {
+  const group = getClientAreaGroup(key);
+  const slugs = [...group.primary, ...group.secondary].flatMap((ref) =>
+    estateSlugCandidates(ref.slug),
+  );
+  if (slugs.length === 0) return [];
+  const rows = await fetchNeonEstatesBySlugs({ data: { slugs } });
+  return (rows as EstateSummary[])
+    .map((estate) => withCanonicalSlug(estate))
+    .filter((estate) =>
+      isWithinCorridorRegion({
+        districtSlug: estate.district_slug,
+        estateSlug: estate.slug,
+        text: [estate.name_zh],
+      }),
+    );
 }
 
 export async function fetchEstatesByDistrict(districtSlug: string): Promise<EstateSummary[]> {
@@ -113,6 +191,16 @@ export type EstateRecord = {
   avg_saleable_psf: number | string | null;
   hero_image: string | null;
   facilities: string[] | null;
+  // DR-10: previously written by the admin CMS estate form but never read on
+  // the public site. `fetchEstateBySlug`'s SQL is `SELECT *`, so both columns
+  // already arrive on every row -- this only widens the type to expose them.
+  seo_title: string | null;
+  seo_description: string | null;
+  // P4 Task 2's migration added this column; every row (including the 5 with
+  // real detail pages) is NULL until an estate is manually verified. `SELECT
+  // *` already returns it -- widening the type here is what lets Task 4's
+  // verified-facts DataNote read it type-safely.
+  verified_at: string | null;
 };
 
 export async function fetchEstateBySlug(slug: string): Promise<EstateRecord | null> {
@@ -139,26 +227,71 @@ export async function fetchFaqs(scope: string): Promise<FaqItem[]> {
 }
 
 const FEATURED_DISPLAY_LIMIT = 6;
-// The featured query carries no region predicate and the listing API is out of
-// scope to change, so the filter lives here in the consumer. Over-fetch so the
-// homepage still fills six cards after out-of-corridor rows are dropped.
-const FEATURED_FETCH_LIMIT = 24;
 
+/**
+ * Homepage listing bands share the old 最新放盤 scope: corridor estates,
+ * six cards, canonical dedupe. SQL chooses which inventory each band is.
+ */
 export async function fetchFeaturedProperties(): Promise<FeaturedProperty[]> {
-  const rows = (await fetchNeonFeaturedProperties({
-    data: { limit: FEATURED_FETCH_LIMIT },
-  })) as FeaturedProperty[];
+  return loadHomepageListings(homepageListingQuery(undefined, "newest"));
+}
 
-  return rows
-    .filter((row) =>
+/** 黃金必走盤: current approved sale inventory, gold then pinned in source order. */
+export async function fetchGoldStickyProperties(): Promise<FeaturedProperty[]> {
+  return loadHomepageListings(homepageListingQuery("28hse-paid", "promotion"));
+}
+
+/** 筍盤推介: 宅谷 (Property.hk) active listings, newest first. */
+export async function fetchPropertyHkPromoProperties(): Promise<FeaturedProperty[]> {
+  return loadHomepageListings(homepageListingQuery("propertyhk", "newest"));
+}
+
+function homepageListingQuery(
+  selection: "28hse-paid" | "propertyhk" | undefined,
+  order: "newest" | "promotion",
+) {
+  return {
+    limit: FEATURED_DISPLAY_LIMIT,
+    order,
+    selection,
+    districtSlugs: corridorRegionScope.districtSlugs,
+    // The client's approved presentation estates join the corridor's own
+    // estates here. This is what lets 香港黃金海岸 stock through a place-name
+    // gate that rejects the literal string 黃金海岸 -- an explicit,
+    // per-estate allowance, not a widening of 屯門 or 大欖涌.
+    estateSlugs: Array.from(
+      new Set([...corridorEstateSlugsForFeed(), ...approvedPresentationEstateSlugs]),
+    ),
+    textAliases: corridorRegionScope.textAliases,
+    outOfScopeTextAliases: corridorRegionScope.outOfScopeTextAliases,
+  };
+}
+
+async function loadHomepageListings(
+  data: ReturnType<typeof homepageListingQuery>,
+): Promise<FeaturedProperty[]> {
+  const rows = (await fetchNeonFeaturedProperties({ data })) as FeaturedProperty[];
+  // Scope and canonical deduplication run in SQL before the six-card limit;
+  // this final scope check and dedupe remain defensive checks for legacy rows.
+  return selectHomepageListings(rows);
+}
+
+function selectHomepageListings(rows: FeaturedProperty[]): FeaturedProperty[] {
+  return dedupeListings(
+    rows.filter((row) =>
       isWithinCorridorRegion({
         districtSlug: row.district_slug,
         estateSlug: row.estates?.slug,
         estateDistrictSlug: row.estates?.district_slug,
         text: [row.title_zh, row.address, row.estates?.name_zh],
       }),
-    )
-    .slice(0, FEATURED_DISPLAY_LIMIT);
+    ),
+  ).slice(0, FEATURED_DISPLAY_LIMIT);
+}
+
+/** The corridor segments' own strict-inventory estates, deduplicated. */
+function corridorEstateSlugsForFeed(): string[] {
+  return Array.from(new Set(castlePeakRoadSegments.flatMap((segment) => segment.estateSlugs)));
 }
 
 export type DistrictTransaction = {
@@ -180,17 +313,8 @@ export async function fetchDistrictTransactions(
 }
 
 export async function fetchPropertyByListingNo(listingNo: string) {
-  return (await fetchNeonPropertyByListingNo({ data: { listingNo } })) as NeonPropertyRow | null;
-}
-
-/**
- * Resolve a canonical public listing number (`property_public_groups` /
- * `property_public_members`) to its single active offering. Null when unknown or
- * ambiguous -- the loader then 404s instead of guessing.
- */
-export async function fetchPropertyByPublicListingNo(publicListingNo: string) {
-  return (await fetchNeonPropertyByPublicListingNo({
-    data: { publicListingNo },
+  return (await fetchNeonPropertyByListingNo({
+    data: { listingNo },
   })) as NeonPropertyRow | null;
 }
 
@@ -199,13 +323,18 @@ export async function fetchListingCountsByEstate() {
 }
 
 export type ListingFilters = {
+  hasVideo?: boolean;
   deal: "sale" | "rent" | "all";
   keyword?: string;
   minPrice?: number;
   maxPrice?: number;
+  minArea?: number;
+  maxArea?: number;
   bedrooms?: number;
   estateSlug?: string;
   districtSlug?: string;
+  agentId?: string;
+  sort: NeonListingSort;
   page: number;
   pageSize: number;
 };
@@ -214,6 +343,10 @@ export type ListingRow = Pick<
   NeonPropertyRow,
   | "id"
   | "listing_no"
+  | "canonical_property_no"
+  | "public_listing_no"
+  | "listing_aliases"
+  | "offerings"
   | "title_zh"
   | "deal_type"
   | "price"
@@ -225,7 +358,10 @@ export type ListingRow = Pick<
   | "last_seen_at"
   | "source_site"
   | "images"
+  | "image_variants"
   | "video_url"
+  | "district_slug"
+  | "address"
   | "estates"
 >;
 
@@ -269,7 +405,7 @@ function hasCorridorAliases(input: Required<CorridorInventoryAliasInput>) {
   );
 }
 
-function emptyCorridorInventory(): CorridorInventory {
+export function emptyCorridorInventory(): CorridorInventory {
   return {
     saleTotal: 0,
     rentTotal: 0,
@@ -278,17 +414,66 @@ function emptyCorridorInventory(): CorridorInventory {
   };
 }
 
+/** The server groups verified units before pagination. Retain legacy fallback for older callers. */
+export function dedupeListings<
+  T extends {
+    listing_no: string;
+    canonical_property_no?: string | null;
+    public_listing_no?: string;
+    listing_aliases?: string[];
+    deal_type: string;
+  },
+>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const row of rows) {
+    const key = row.public_listing_no
+      ? `property:${row.public_listing_no}`
+      : row.canonical_property_no
+        ? `canonical:${row.canonical_property_no}:${row.deal_type}`
+        : `listing:${row.listing_no}:${row.deal_type}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(row);
+  }
+  return result;
+}
+
+function withinCorridorScope(row: ListingRow): boolean {
+  return isWithinCorridorRegion({
+    districtSlug: row.district_slug,
+    estateSlug: row.estates?.slug ?? null,
+    estateDistrictSlug: row.estates?.district_slug ?? null,
+    text: [row.title_zh, row.address],
+  });
+}
+
 export async function fetchCorridorInventoryForAliases(
   input: CorridorInventoryAliasInput,
 ): Promise<CorridorInventory> {
   const normalized = normalizeCorridorInventoryInput(input);
   if (!hasCorridorAliases(normalized)) return emptyCorridorInventory();
-  const result = await fetchNeonCorridorInventory({ data: normalized });
+  const result = await fetchNeonCorridorInventory({
+    data: {
+      ...normalized,
+      // Fixed constant, not something callers choose per-segment -- every
+      // corridor/nearby query excludes the same out-of-corridor place names.
+      outOfScopeTextAliases: corridorRegionScope.outOfScopeTextAliases,
+    },
+  });
+  // corridorWhere() (public-data.server.ts) now applies
+  // corridorRegionScope.outOfScopeTextAliases as a SQL-level AND NOT EXISTS
+  // exclusion, so saleTotal/rentTotal and the rows below are already computed
+  // against the same filtered set -- the totals cannot outrun the rows the
+  // way a purely client-side filter would let them. This app-layer filter
+  // stays on as defense-in-depth (e.g. against a future regression in
+  // corridorWhere()); with the SQL-level exclusion in place it should now
+  // rarely if ever remove anything.
   return {
     saleTotal: result.saleTotal,
     rentTotal: result.rentTotal,
-    saleRows: result.saleRows as ListingRow[],
-    rentRows: result.rentRows as ListingRow[],
+    saleRows: dedupeListings((result.saleRows as ListingRow[]).filter(withinCorridorScope)),
+    rentRows: dedupeListings((result.rentRows as ListingRow[]).filter(withinCorridorScope)),
   };
 }
 
@@ -304,13 +489,16 @@ export async function searchListings(f: ListingFilters): Promise<{
       data: { ...f, estateSlug },
     });
     if (!f.estateSlug || result.total > 0) {
-      return { rows: result.rows as ListingRow[], total: result.total };
+      return {
+        rows: dedupeListings(result.rows as ListingRow[]),
+        total: result.total,
+      };
     }
     lastResult = result;
   }
 
   return {
-    rows: (lastResult?.rows ?? []) as ListingRow[],
+    rows: dedupeListings((lastResult?.rows ?? []) as ListingRow[]),
     total: lastResult?.total ?? 0,
   };
 }
@@ -324,6 +512,9 @@ export type CmsVideo = {
   description: string | null;
   sort_order: number;
   created_at: string | null;
+  /** Real upload date from YouTube. Null for videos added by hand in the CMS. */
+  youtube_published_at: string | null;
+  category: string | null;
 };
 
 export async function fetchCmsVideos(): Promise<CmsVideo[]> {
@@ -333,7 +524,11 @@ export async function fetchCmsVideos(): Promise<CmsVideo[]> {
 export async function fetchVideoListings(limit = 12): Promise<VideoListing[]> {
   const result = await searchListings({
     deal: "all",
+    sort: "newest",
     page: 1,
+    hasVideo: true,
+    // Keep duplicate headroom: searchListings dedupes canonical source rows
+    // after the database has selected this bounded set of matching videos.
     pageSize: Math.max(limit * 3, limit),
   });
 
@@ -355,13 +550,16 @@ export async function fetchListingsForEstate(estateSlug: string, limit = 6): Pro
     const rows = (await fetchNeonListingsForEstate({
       data: { estateSlug: candidate, limit },
     })) as ListingRow[];
-    if (rows.length > 0) return rows;
+    if (rows.length > 0) return dedupeListings(rows);
   }
   return [];
 }
 
 export async function fetchListingsForAgent(agentId: string, limit = 6): Promise<ListingRow[]> {
-  return (await fetchNeonListingsForAgent({ data: { agentId, limit } })) as ListingRow[];
+  const rows = (await fetchNeonListingsForAgent({
+    data: { agentId, limit },
+  })) as ListingRow[];
+  return dedupeListings(rows);
 }
 
 export async function fetchPropertyByLegacyDetailId(oldId: string) {
@@ -369,8 +567,12 @@ export async function fetchPropertyByLegacyDetailId(oldId: string) {
 }
 
 export type SimilarListing = {
+  public_listing_no?: string;
+  listing_aliases?: string[];
+  offerings?: PublicOffering[];
   id: string;
   listing_no: string;
+  canonical_property_no: string | null;
   title_zh: string;
   deal_type: "sale" | "rent";
   price: number | null;
@@ -378,6 +580,7 @@ export type SimilarListing = {
   saleable_area: number | null;
   bedrooms: number | null;
   images: string[] | null;
+  image_variants?: Record<string, VariantSet>;
 };
 
 export async function fetchSimilarListings(
@@ -386,9 +589,10 @@ export async function fetchSimilarListings(
   excludeId: string,
   limit = 4,
 ): Promise<SimilarListing[]> {
-  return (await fetchNeonSimilarListings({
+  const rows = (await fetchNeonSimilarListings({
     data: { estateId, dealType, excludeId, limit },
   })) as SimilarListing[];
+  return dedupeListings(rows);
 }
 
 export type EstateTransaction = {
@@ -403,7 +607,9 @@ export async function fetchEstateTransactions(
   estateId: string,
   limit = 8,
 ): Promise<EstateTransaction[]> {
-  return (await fetchNeonEstateTransactions({ data: { estateId, limit } })) as EstateTransaction[];
+  return (await fetchNeonEstateTransactions({
+    data: { estateId, limit },
+  })) as EstateTransaction[];
 }
 
 export async function fetchEstateOptions() {
@@ -435,11 +641,12 @@ export type ArticleSummary = {
   cover_image: string | null;
   category: string | null;
   reading_minutes: number | null;
-  published_at: string;
+  published_at: string | null;
+  updated_at?: string | null;
 };
 
 export async function fetchPublishedArticles(): Promise<ArticleSummary[]> {
-  return (await fetchNeonPublishedArticles()) as ArticleSummary[];
+  return (await publicCall(() => fetchNeonPublishedArticles())) as ArticleSummary[];
 }
 
 export async function fetchPublishedArticlesByCategory(
@@ -450,28 +657,63 @@ export async function fetchPublishedArticlesByCategory(
 }
 
 export async function fetchArticleBySlug(slug: string) {
-  return fetchNeonArticleBySlug({ data: { slug } });
+  return publicCall(() => fetchNeonArticleBySlug({ data: { slug } }));
 }
 
-export type RecentTransaction = DistrictTransaction & {
-  districtSlug: string;
+export type RecentTransaction = NeonTransactionRow;
+
+export type RecentTransactionFilters = {
+  estateSlug?: string;
+  districtSlug?: string;
+  /** "all" (the default) applies no deal_type predicate. */
+  dealType?: NeonTransactionDealType | "all";
+  /** "YYYY-MM" -- bounds deal_date to that calendar month. */
+  month?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  limit?: number;
+  offset?: number;
 };
 
-export async function fetchRecentTransactions(limit = 20): Promise<RecentTransaction[]> {
-  const districtSlugs = ["sham-tseng", "ting-kau", "tsuen-wan"];
-  const rows = await Promise.all(
-    districtSlugs.map(async (districtSlug) => {
-      const transactions = await fetchDistrictTransactions(districtSlug, 12);
-      return transactions.map((transaction) => ({ ...transaction, districtSlug }));
-    }),
-  );
+/**
+ * Backs /transactions. Unlike fetchDistrictTransactions/
+ * fetchEstateTransactions above (which stay scoped to their own existing
+ * callers), this queries every district in one round trip via a dedicated
+ * server query (fetchRecentTransactions in public-data.server.ts) that
+ * accepts real filters and already applies the published/verification_state
+ * gate -- see that function's own comment. Replaces the previous
+ * implementation, which looped over three hardcoded district slugs and
+ * merged/sorted/sliced the results client-side with no filter support.
+ */
+export async function fetchRecentTransactions(
+  filters: RecentTransactionFilters = {},
+): Promise<RecentTransaction[]> {
+  const rows = await fetchNeonRecentTransactions({
+    data: {
+      estateSlug: filters.estateSlug,
+      districtSlug: filters.districtSlug,
+      dealType: filters.dealType,
+      month: filters.month,
+      minPrice: filters.minPrice,
+      maxPrice: filters.maxPrice,
+      limit: filters.limit ?? 24,
+      offset: filters.offset,
+    },
+  });
+  return rows as RecentTransaction[];
+}
 
-  return rows
-    .flat()
-    .sort((a, b) => {
-      const left = a.deal_date ? new Date(a.deal_date).getTime() : 0;
-      const right = b.deal_date ? new Date(b.deal_date).getTime() : 0;
-      return right - left;
-    })
-    .slice(0, limit);
+export async function fetchRecentTransactionsCount(
+  filters: Omit<RecentTransactionFilters, "limit" | "offset"> = {},
+): Promise<number> {
+  return fetchNeonRecentTransactionsCount({
+    data: {
+      estateSlug: filters.estateSlug,
+      districtSlug: filters.districtSlug,
+      dealType: filters.dealType,
+      month: filters.month,
+      minPrice: filters.minPrice,
+      maxPrice: filters.maxPrice,
+    },
+  });
 }

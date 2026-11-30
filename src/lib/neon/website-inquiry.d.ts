@@ -13,13 +13,23 @@ export type WebsiteInquiryRouting = {
 
 export function deriveWebsiteInquiryRouting(
   listing: WebsiteInquiryListing | null,
+  chosenAgentId?: string | null,
+  options?: {
+    /** The 負責經紀 shown on the listing page, from property_agents. */
+    correspondentAgentId?: string | null;
+    /** EP_LEAD_DEFAULT_ASSIGNEE_STAFF_ID, when configured; last resort only. */
+    defaultAssigneeId?: string | null;
+  },
 ): WebsiteInquiryRouting;
 
 export const WEBSITE_LISTING_NO_PATTERN: RegExp;
 
 export function isValidWebsiteListingNo(value: unknown): value is string;
 
+export function isMissingShareAttributionColumnError(error: unknown): boolean;
 export type WebsiteInquiryPersistenceInput = {
+  sharedAgentId?: string | null;
+  submissionId?: string;
   name: string;
   phone: string;
   normalizedPhone: string | null;
@@ -27,15 +37,20 @@ export type WebsiteInquiryPersistenceInput = {
   message: string | null;
   listingNo: string | null;
   propertyId: string | null;
+  /** Constrains invalid explicit unit references to review; never chooses a recipient. */
+  propertyReferenceRequested?: boolean;
+  /** One of the listing's correspondent agents, when the visitor picked one. */
+  agentId?: string | null;
+  /** Estate named by the enquiry (只講屋苑 case), validated against the registry. */
+  estateSlug?: string | null;
+  /** The staff id of that estate's manager from the rotation sheet, resolved by the caller. */
+  estateManagerStaffId?: string | null;
   consentWhatsapp: boolean;
-  /**
-   * Resolved `?agent=` share-link agent. Only an active + publicly listed staff
-   * row is accepted (validated inside the SQL), so this can never route a lead to
-   * a private account. It is written to BOTH rows' `share_agent_id` column, which
-   * is what reporting uses to tell branded enquiries from organic ones.
-   */
-  sharedAgentId?: string | null;
+  /** Honeypot flag: adds a timeline note and an audit row; never drops the enquiry. */
+  suspectedBot?: boolean;
 };
+
+export const SUSPECTED_BOT_NOTE: string;
 
 export type WebsiteInquiryQuery = (
   sql: string,
@@ -45,14 +60,5 @@ export type WebsiteInquiryQuery = (
 export function persistWebsiteInquiry(
   query: WebsiteInquiryQuery,
   input: WebsiteInquiryPersistenceInput,
-  options?: {
-    /**
-     * Set false only by the deploy-order fallback (migration not applied yet):
-     * records the enquiry without the share attribution projected.
-     */
-    includeShareAgentColumn?: boolean;
-  },
-): Promise<{ id: string }>;
-
-/** True when the share-attribution migration has not been applied (42703). */
-export function isMissingShareAttributionColumnError(error: unknown): boolean;
+  forwardingScope?: { appId?: string; channelId: string | null },
+): Promise<{ id: string; leadAlertQueued: boolean; forwardingQueued?: true }>;

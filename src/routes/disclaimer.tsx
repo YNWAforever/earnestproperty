@@ -1,7 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { SITE_CONTACT } from "@/config/site";
-import { canonicalLink, pageSeo } from "@/content/seo";
+import { Container } from "@/components/layout/Container";
+import { PageHero } from "@/components/site/PageHero";
+import { SITE_HOST, canonicalLink, pageSeo } from "@/content/seo";
 
 // TODO(client/legal): reasonable template copy expanding on the existing
 // per-listing disclaimer (see property.$listingNo.tsx) into a site-wide page --
@@ -11,6 +13,10 @@ export const Route = createFileRoute("/disclaimer")({
     meta: [
       { title: pageSeo.disclaimer.title },
       { name: "description", content: pageSeo.disclaimer.description },
+      { property: "og:title", content: pageSeo.disclaimer.title },
+      { property: "og:description", content: pageSeo.disclaimer.description },
+      { name: "twitter:title", content: pageSeo.disclaimer.title },
+      { name: "twitter:description", content: pageSeo.disclaimer.description },
     ],
     links: [canonicalLink(pageSeo.disclaimer.path)],
   }),
@@ -19,18 +25,17 @@ export const Route = createFileRoute("/disclaimer")({
 
 function DisclaimerPage() {
   return (
-    <main className="bg-background">
-      <section className="border-b bg-muted/30">
-        <div className="mx-auto max-w-3xl px-4 py-14 sm:px-6 lg:px-8">
-          <p className="text-sm font-semibold text-primary">法律 Legal</p>
-          <h1 className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">免責聲明</h1>
-        </div>
-      </section>
+    <div className="bg-background">
+      <PageHero eyebrow="法律 Legal" title="免責聲明">
+        <p className="mt-2 text-sm text-muted-foreground">
+          {"生效日期及最後更新日期：待法律顧問審閱後公布"}
+        </p>
+      </PageHero>
 
-      <section className="mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">
-        <div className="prose prose-neutral max-w-none space-y-6">
+      <Container className="py-12">
+        <div className="prose prose-neutral max-w-3xl space-y-8">
           <p className="leading-7 text-muted-foreground">
-            {`本網站（earnestproperty.vercel.app）由晉誠地產 Earnest Property（牌照號 ${SITE_CONTACT.licenceNo}）營運。以下聲明適用於本網站所有頁面，包括放盤資料、屋苑資訊、成交記錄、市場分析文章及按揭計算機。`}
+            {`本網站（${SITE_HOST}）由晉誠地產 Earnest Property（牌照號 ${SITE_CONTACT.licenceNo}）營運。以下聲明適用於本網站所有頁面，包括放盤資料、屋苑資訊、成交記錄、市場分析文章及按揭計算機。`}
           </p>
 
           <div>
@@ -69,7 +74,7 @@ function DisclaimerPage() {
             </p>
           </div>
         </div>
-      </section>
-    </main>
+      </Container>
+    </div>
   );
 }

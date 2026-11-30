@@ -2,22 +2,26 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { z } from "zod";
 
+import { STAFF_ROLES } from "../control-plane/role-permissions.ts";
 import type { StaffAccess, StaffRole } from "./auth.server.ts";
+import { unwrapServerFnResponse } from "./server-fn-response.ts";
 import type {
   AdminTeamFilterState,
   AdminTeamList,
   AdminTeamListInput,
   AdminTeamMemberDetail,
   ChangeStaffActiveInput,
+  ChangeStaffDutyManagerInput,
   ChangeStaffRolesInput,
   InviteStaffMemberInput,
+  LinkStaffIdentityInput,
   ResendStaffInvitationInput,
   SendStaffPasswordResetInput,
   StaffLifecycleResult,
 } from "./admin-team.types.ts";
 
 const staffIdSchema = z.string().uuid();
-const staffRoleSchema = z.enum(["admin", "manager", "agent"]);
+const staffRoleSchema = z.enum(STAFF_ROLES);
 const teamStateSchema = z.enum(["active", "suspended", "invited", "attention"]);
 
 export const listAdminTeamSchema = z
@@ -37,7 +41,8 @@ export const inviteStaffMemberSchema = z
   .object({
     email: z.string().trim().email().max(320),
     name: z.string().trim().max(200).nullable().optional(),
-    roles: z.array(staffRoleSchema).min(1).max(3),
+    // max(4): one array slot per StaffRole value, now that viewer exists.
+    roles: z.array(staffRoleSchema).min(1).max(4),
   })
   .strict() as z.ZodType<InviteStaffMemberInput>;
 export const resendStaffInvitationSchema = z
@@ -47,7 +52,7 @@ export const sendStaffPasswordResetSchema = z
   .object({ staffId: staffIdSchema })
   .strict() as z.ZodType<SendStaffPasswordResetInput>;
 export const changeStaffRolesSchema = z
-  .object({ staffId: staffIdSchema, roles: z.array(staffRoleSchema).min(1).max(3) })
+  .object({ staffId: staffIdSchema, roles: z.array(staffRoleSchema).min(1).max(4) })
   .strict() as z.ZodType<ChangeStaffRolesInput>;
 export const changeStaffActiveSchema = z
   .object({
@@ -56,6 +61,16 @@ export const changeStaffActiveSchema = z
     reassignToStaffId: staffIdSchema.nullable().optional(),
   })
   .strict() as z.ZodType<ChangeStaffActiveInput>;
+export const changeStaffDutyManagerSchema = z
+  .object({
+    staffId: staffIdSchema,
+    isDutyManager: z.boolean(),
+    expectedVersion: z.string().datetime({ offset: true }),
+  })
+  .strict() as z.ZodType<ChangeStaffDutyManagerInput>;
+export const linkStaffIdentitySchema = z
+  .object({ staffId: staffIdSchema })
+  .strict() as z.ZodType<LinkStaffIdentityInput>;
 export type AdminTeamLifecycleResult = StaffLifecycleResult;
 
 type ReadModel = {
@@ -96,6 +111,16 @@ type LifecycleService = {
     actor: StaffAccess,
     request: Request,
   ): Promise<{ ok: true; reassigned: Record<string, number> | null; requestId: string }>;
+  changeStaffDutyManager(
+    input: ChangeStaffDutyManagerInput,
+    actor: StaffAccess,
+    request: Request,
+  ): Promise<{ isDutyManager: boolean; requestId: string }>;
+  linkStaffIdentity(
+    input: LinkStaffIdentityInput,
+    actor: StaffAccess,
+    request: Request,
+  ): Promise<{ ok: true; emailVerified: boolean; requestId: string }>;
 };
 
 type AdminTeamServerBoundaryDependencies = {
@@ -173,6 +198,16 @@ export function createAdminTeamServerBoundary(
         service.changeStaffActive(input, actor, request),
       );
     },
+    changeStaffDutyManager(input: ChangeStaffDutyManagerInput, request: Request) {
+      return withRequest(request, (service, actor) =>
+        service.changeStaffDutyManager(input, actor, request),
+      );
+    },
+    linkStaffIdentity(input: LinkStaffIdentityInput, request: Request) {
+      return withRequest(request, (service, actor) =>
+        service.linkStaffIdentity(input, actor, request),
+      );
+    },
   };
 }
 
@@ -199,6 +234,12 @@ const changeStaffRolesServer = createServerFn({ method: "POST" })
 const changeStaffActiveServer = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => changeStaffActiveSchema.parse(data))
   .handler(({ data }) => boundary.changeStaffActive(data, getRequest()));
+const changeStaffDutyManagerServer = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => changeStaffDutyManagerSchema.parse(data))
+  .handler(({ data }) => boundary.changeStaffDutyManager(data, getRequest()));
+const linkStaffIdentityServer = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => linkStaffIdentitySchema.parse(data))
+  .handler(({ data }) => boundary.linkStaffIdentity(data, getRequest()));
 
 async function withStaffHeaders<T extends { data: unknown }>(options: T) {
   // Keep the browser auth client out of the server boundary module's eager
@@ -207,19 +248,27 @@ async function withStaffHeaders<T extends { data: unknown }>(options: T) {
   return withStaffAuthHeaders(options);
 }
 
+// Every call is unwrapped: TanStack Start resolves rather than rejects when a
+// handler throws a Response, so without this a 401/403/404/409 would arrive as a
+// resolved value -- reported to the admin as a successful mutation. See
+// unwrapServerFnResponse.
 export const listAdminTeam = async (options: { data: AdminTeamListInput }) =>
-  listAdminTeamServer(await withStaffHeaders(options));
+  unwrapServerFnResponse(listAdminTeamServer(await withStaffHeaders(options)));
 export const getAdminTeamMember = async (options: { data: { staffId: string } }) =>
-  getAdminTeamMemberServer(await withStaffHeaders(options));
+  unwrapServerFnResponse(getAdminTeamMemberServer(await withStaffHeaders(options)));
 export const inviteStaffMember = async (options: { data: InviteStaffMemberInput }) =>
-  inviteStaffMemberServer(await withStaffHeaders(options));
+  unwrapServerFnResponse(inviteStaffMemberServer(await withStaffHeaders(options)));
 export const resendStaffInvitation = async (options: { data: ResendStaffInvitationInput }) =>
-  resendStaffInvitationServer(await withStaffHeaders(options));
+  unwrapServerFnResponse(resendStaffInvitationServer(await withStaffHeaders(options)));
 export const sendStaffPasswordReset = async (options: { data: SendStaffPasswordResetInput }) =>
-  sendStaffPasswordResetServer(await withStaffHeaders(options));
+  unwrapServerFnResponse(sendStaffPasswordResetServer(await withStaffHeaders(options)));
 export const changeStaffRoles = async (options: { data: ChangeStaffRolesInput }) =>
-  changeStaffRolesServer(await withStaffHeaders(options));
+  unwrapServerFnResponse(changeStaffRolesServer(await withStaffHeaders(options)));
 export const changeStaffActive = async (options: { data: ChangeStaffActiveInput }) =>
-  changeStaffActiveServer(await withStaffHeaders(options));
+  unwrapServerFnResponse(changeStaffActiveServer(await withStaffHeaders(options)));
+export const changeStaffDutyManager = async (options: { data: ChangeStaffDutyManagerInput }) =>
+  unwrapServerFnResponse(changeStaffDutyManagerServer(await withStaffHeaders(options)));
+export const linkStaffIdentity = async (options: { data: LinkStaffIdentityInput }) =>
+  unwrapServerFnResponse(linkStaffIdentityServer(await withStaffHeaders(options)));
 
 export type { AdminTeamFilterState };
