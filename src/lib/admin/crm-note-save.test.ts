@@ -27,7 +27,9 @@ function fixture() {
     setNoteError: () => {},
     setMutatingAction: () => {},
     createAdminLeadActivity: () => pending,
-    refreshLeads: async () => {},
+    refreshLeads: async () => {
+      throw Error("A note-only save reloaded the lead list");
+    },
     canApplyLeadDetail: (id: string) => state.id === id,
     detailRequestRef: { current: 0 },
     fetchAdminLead: async () => updated,

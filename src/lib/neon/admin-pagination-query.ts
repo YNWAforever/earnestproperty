@@ -90,7 +90,11 @@ export function buildAdminPageQuery(
     ) item`;
   else if (input.resource === "messages")
     source = `SELECT to_jsonb(item)-'page_at' AS row,item.page_at,item.id FROM (SELECT m.id,m.direction,m.message_type,m.text,m.status,m.error,to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,m.created_at AS page_at FROM whatsapp_messages m JOIN whatsapp_conversations w ON w.id=m.conversation_id WHERE w.id=${param(input.conversationId)}::uuid ${input.messageIds ? `AND m.id=ANY(${param(input.messageIds)}::uuid[])` : ""} AND ${scope ? `w.assigned_agent_id=${own}::uuid AND ` : ""}wa_can_read_conversation(${own}::uuid,w.id)) item`;
-  else {
+  else if (input.resource === "estateDirectory") {
+    if (scope !== null) throw Error("FORBIDDEN");
+    source = `SELECT jsonb_build_object('id',id,'name_zh',name_zh,'slug',slug,'district_slug',district_slug,'total_units',total_units) AS row,
+                     updated_at AS page_at,id FROM estates`;
+  } else {
     const table = CMS_TABLES[input.resource];
     const time = "created_at";
     // Private actor drafts override their corresponding live rows and include draft-only resources.
@@ -151,6 +155,7 @@ export function buildAdminPageQuery(
       contacts: ["name", "phone", "email"],
       conversations: ["name", "phone", "last_text", "public_listing_no", "external_listing_id"],
       messages: ["text"],
+      estateDirectory: ["slug", "name_zh", "district_slug"],
       estates: ["slug", "name_zh", "name_en", "district_slug", "developer"],
       articles: ["title", "slug", "excerpt", "content"],
       videos: ["title", "description", "video_url"],

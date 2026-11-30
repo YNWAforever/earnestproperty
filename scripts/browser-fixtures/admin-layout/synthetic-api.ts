@@ -92,10 +92,35 @@ export const fetchAdminAgents = () =>
 export const fetchAdminTransactionsFiltered = async () => [
   await transaction({ data: { id: "70000000-0000-4000-8000-0000000000aa" } }),
 ];
-export const fetchAdminPage = (input: Parameters<typeof dailyPage>[0]) =>
-  ["estates", "articles", "faqs", "videos", "media"].includes(input.data.resource)
+export const fetchAdminPage = (input: {
+  data: Parameters<typeof dailyPage>[0]["data"] & {
+    q?: string;
+    cursor?: string | null;
+    limit?: number;
+  };
+}) => {
+  if (input.data.resource === "estateDirectory") {
+    const { q = "", cursor, limit = 40 } = input.data;
+    const matches = Array.from({ length: 41 }, (_, i) => ({
+      ...estate,
+      id: `70000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      name_zh: i === 0 ? estate.name_zh : `合成屋苑 ${i + 1}`,
+      slug: `${estate.slug}-${i + 1}`,
+    })).filter((row) =>
+      [row.name_zh, row.slug, row.district_slug].some((text) => text.includes(q)),
+    );
+    const start = Number(cursor ?? 0);
+    const rows = matches.slice(start, start + limit);
+    return Promise.resolve({
+      rows,
+      total: matches.length,
+      nextCursor: start + limit < matches.length ? String(start + limit) : null,
+    });
+  }
+  return ["estates", "articles", "faqs", "videos", "media"].includes(input.data.resource)
     ? cmsPage(input)
     : dailyPage(input);
+};
 export const fetchCommandCenter = async (): Promise<CommandCenterData> => ({
   rows: [
     {

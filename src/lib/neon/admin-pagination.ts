@@ -29,6 +29,10 @@ export type AdminPageRows = {
   contacts: AdminContactPageRow;
   conversations: AdminConversationRow;
   messages: AdminConversationMessageRow;
+  estateDirectory: Pick<
+    AdminEstateCmsRow,
+    "id" | "name_zh" | "slug" | "district_slug" | "total_units"
+  >;
   estates: AdminEstateCmsRow;
   articles: AdminArticleCmsRow;
   videos: AdminCmsVideoRow;
@@ -59,6 +63,7 @@ const resources = [
   "contacts",
   "conversations",
   "messages",
+  "estateDirectory",
   "estates",
   "articles",
   "videos",
@@ -108,6 +113,7 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
     contacts: ["optIn"],
     conversations: ["status"],
     messages: ["conversationId", "direction", "messageIds"],
+    estateDirectory: [],
     estates: [],
     articles: [],
     videos: [],

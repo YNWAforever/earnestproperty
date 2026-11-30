@@ -180,10 +180,12 @@ export function AdminEstateEditorForm({
   resourceId,
   payload,
   editState,
+  initialRevisions,
   onSaved,
   isWorkspaceCurrent,
 }: {
   resourceId?: string;
+  initialRevisions?: CmsRevisionSummary[];
   editState?: CmsEditState<Record<string, CmsPayloadValue>> | null;
   payload?: Record<string, CmsPayloadValue> | null;
   isWorkspaceCurrent?: () => boolean;
@@ -210,7 +212,7 @@ export function AdminEstateEditorForm({
   const [districtError, setDistrictError] = useState(false);
   const [districtLoading, setDistrictLoading] = useState(false);
   const [districtAttempt, setDistrictAttempt] = useState(0);
-  const [revisions, setRevisions] = useState<CmsRevisionSummary[] | null>(null);
+  const [revisions, setRevisions] = useState<CmsRevisionSummary[] | null>(initialRevisions ?? null);
   const [faqs, setFaqs] = useState<AdminFaqCmsRow[] | null>(null);
   const [editingFaq, setEditingFaq] = useState<{
     id?: string;
@@ -281,7 +283,6 @@ export function AdminEstateEditorForm({
   }
 
   useEffect(() => {
-    void refreshRevisions(resourceId);
     if (form.slug) void refreshFaqs(form.slug);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resourceId]);

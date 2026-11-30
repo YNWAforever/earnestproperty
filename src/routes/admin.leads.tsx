@@ -1,3 +1,4 @@
+import type { CursorPage } from "@/lib/neon/admin-pagination";
 import { adminErrorMessage } from "@/components/admin/admin-error-text";
 import {
   type ReactNode,
@@ -198,10 +199,6 @@ export const Route = createFileRoute("/admin/leads")({
   component: AdminLeads,
 });
 
-// Mirrors the `LIMIT 100` in `listAdminLeads` (src/lib/neon/admin-data.server.ts).
-// Only used to label the row count honestly -- raising it here alone changes
-// nothing, the query is the source of truth.
-
 function AdminLeads() {
   const { user } = useNeonAuth();
   const { session } = useStaffSession(user?.id ?? null);
@@ -225,7 +222,8 @@ function AdminLeads() {
 
 function AdminLeadsWorkspace({ identity }: { identity: string }) {
   const { user } = useNeonAuth();
-  const { session: staffSession } = useStaffSession(user?.id ?? null);
+  const userId = user?.id ?? null;
+  const { session: staffSession } = useStaffSession(userId);
   // FX-12: 可能重複客戶 is admin/manager only; the server refuses everyone else too.
   const canReviewIdentity =
     staffSession?.status === "ok" &&
@@ -243,12 +241,39 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       : 0;
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [totalRows, setTotalRows] = useState(0);
-  const [rows, setRows] = useState<AdminLeadRow[] | null>(null);
   const [agents, setAgents] = useState<AdminAgentRow[]>([]);
   const filters: LeadFilters = useMemo(() => ({ ...defaultFilters, ...search }), [search]);
   const reviewMode = canReviewIdentity && filters.review === "identity";
+  const pageInput = useMemo(
+    () => ({
+      resource: "leads" as const,
+      cursor: filters.cursor,
+      q: filters.query,
+      stage: filters.stage,
+      intent: filters.intent,
+      source: filters.source,
+      agentId: filters.agent_id,
+      optIn: filters.optIn,
+    }),
+    [
+      filters.cursor,
+      filters.query,
+      filters.stage,
+      filters.intent,
+      filters.source,
+      filters.agent_id,
+      filters.optIn,
+    ],
+  );
+  const [result, setResult] = useState<{
+    input: typeof pageInput;
+    page: CursorPage<AdminLeadRow>;
+  } | null>(null);
+  const page = result?.input === pageInput ? result.page : null;
+  const rows = page?.rows ?? null;
+  const nextCursor = page?.nextCursor;
+  const totalRows = page?.total ?? 0;
+  const currentPageInput = useRef<typeof pageInput | null>(null);
   const [queryDraft, setQueryDraft] = useState(filters.query);
   const [queryIsComposing, setQueryIsComposing] = useState(false);
   const queryCompositionActive = useRef(false);
@@ -308,6 +333,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     });
   }
   const [error, setError] = useState<string | null>(null);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [agentAttempt, setAgentAttempt] = useState(0);
   const [loadingRows, setLoadingRows] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [forwardOpen, setForwardOpen] = useState(false);
@@ -388,47 +415,39 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     setAiMutatingTagId(null);
   }
 
-  const refreshLeads = useCallback(async () => {
-    if (!user || !isWorkspaceCurrent()) return;
+  useLayoutEffect(() => {
+    currentPageInput.current = reviewMode ? null : pageInput;
+    setSelectedIds(new Set());
+    setBulkConfirmOpen(false);
+    setError(null);
+    return () => {
+      currentPageInput.current = null;
+    };
+  }, [pageInput, reviewMode]);
 
-    const requestId = listRequestRef.current + 1;
-    listRequestRef.current = requestId;
+  const refreshLeads = useCallback(async () => {
+    // A completed mutation may call this after a navigation. Refresh the current page.
+    const input = currentPageInput.current;
+    if (!input || !isWorkspaceCurrent()) return;
+    const requestId = ++listRequestRef.current;
+    const current = () =>
+      requestId === listRequestRef.current &&
+      currentPageInput.current === input &&
+      isWorkspaceCurrent();
     setLoadingRows(true);
+    setError(null);
     try {
-      const data = await fetchAdminPage({
-        data: {
-          resource: "leads",
-          cursor: filters.cursor,
-          q: filters.query,
-          stage: filters.stage,
-          intent: filters.intent,
-          source: filters.source,
-          agentId: filters.agent_id,
-          optIn: filters.optIn,
-        },
-      });
-      if (requestId !== listRequestRef.current || !isWorkspaceCurrent()) return;
-      setRows(data.rows);
-      setNextCursor(data.nextCursor);
-      setTotalRows(data.total);
-      setError(null);
+      const page = await fetchAdminPage({ data: input }, current);
+      if (current()) setResult({ input, page });
     } catch (err) {
-      if (requestId !== listRequestRef.current || !isWorkspaceCurrent()) return;
-      setError(errorText(err));
+      if (current()) {
+        setResult(null);
+        setError(errorText(err));
+      }
     } finally {
-      if (requestId === listRequestRef.current && isWorkspaceCurrent()) setLoadingRows(false);
+      if (current()) setLoadingRows(false);
     }
-  }, [
-    user,
-    isWorkspaceCurrent,
-    filters.cursor,
-    filters.query,
-    filters.stage,
-    filters.intent,
-    filters.source,
-    filters.agent_id,
-    filters.optIn,
-  ]);
+  }, [isWorkspaceCurrent]);
 
   const loadLeadAiProfile = useCallback(
     async (id: string) => {
@@ -537,9 +556,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
 
   useEffect(() => {
     // FX-12: the 可能重複客戶 list replaces the lead table, so the lead page is not read.
-    if (!user || reviewMode) return;
-    refreshLeads();
-  }, [refreshLeads, user, reviewMode]);
+    if (!reviewMode) void refreshLeads();
+  }, [refreshLeads, pageInput, reviewMode]);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -550,21 +568,22 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   }, [panelOpen]);
 
   useEffect(() => {
-    if (!user || !isWorkspaceCurrent()) return;
+    if (!userId || !isWorkspaceCurrent()) return;
     let cancelled = false;
+    setAgentsError(null);
 
     fetchAdminAgents()
       .then((data) => {
         if (!cancelled && isWorkspaceCurrent()) setAgents(data as AdminAgentRow[]);
       })
       .catch((err) => {
-        if (!cancelled && isWorkspaceCurrent()) setError(errorText(err));
+        if (!cancelled && isWorkspaceCurrent()) setAgentsError(errorText(err));
       });
 
     return () => {
       cancelled = true;
     };
-  }, [user, isWorkspaceCurrent]);
+  }, [userId, isWorkspaceCurrent, agentAttempt]);
 
   useEffect(() => {
     if (!selectedId || !panelOpen) return;
@@ -821,9 +840,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
       // The note is committed now. Retain any newer text, even if refreshing fails.
       setNoteBody((current) => (current === submittedNote ? "" : current));
-      await refreshLeads();
-      if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
-      // A note-only save must not run loadLeadDetail, which resets field drafts.
+      // Notes change the activity timeline. The list fields and lead version stay the same.
       const refreshed = await fetchAdminLead({ data: { id: targetLeadId } });
       if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
       if (!refreshed) throw new Error("跟進紀錄已儲存，但未能重新載入查詢");
@@ -1040,12 +1057,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
         }
         actions={
           <>
-            {/* `listAdminLeads` is capped at LIMIT 100 server-side and every
-                filter here runs client-side over that slice, so a bare
-                "{n} Leads" read as a total and made filtering look like it had
-                deleted older leads. Say what the number actually is, and admit
-                the cap when we are sitting on it. */}
-            {reviewMode ? null : (
+            {reviewMode || !page ? null : (
               <Badge variant="secondary" className="h-11 rounded-md px-3 lg:h-9">
                 顯示 {filteredRows.length} 筆 / 共 {totalRows} 筆
               </Badge>
@@ -1122,6 +1134,14 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
           </div>
         </details>
       )}
+      {agentsError ? (
+        <div>
+          <AdminError message={`未能載入代理名單：${agentsError}`} />
+          <Button variant="outline" onClick={() => setAgentAttempt((attempt) => attempt + 1)}>
+            重新載入代理名單
+          </Button>
+        </div>
+      ) : null}
       {reviewMode ? (
         <ContactIdentityReviewList
           focusId={filters.item ?? null}
@@ -1149,7 +1169,14 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
               下一頁
             </Button>
           </div>
-          {error ? <AdminError message={error} /> : null}
+          {error ? (
+            <div>
+              <AdminError message={error} />
+              <Button variant="outline" onClick={() => void refreshLeads()}>
+                重新載入客戶查詢
+              </Button>
+            </div>
+          ) : null}
           {loadingRows && !rows ? <Skeleton className="h-72 w-full" /> : null}
           {rows && filteredRows.length === 0 ? (
             <AdminEmptyState
