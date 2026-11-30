@@ -108,7 +108,7 @@ test("prebuild runs the gate, after the existing required-env check", () => {
 // Reported before merge instead of after deploy. The workflow already ran on
 // push to main, which is too late to stop the deployment that followed.
 test("the drift workflow also runs on pull requests", () => {
-  const workflow = read(".github/workflows/migration-drift.yml");
+  const workflow = read(".github/workflows/migration-drift.yml").replace(/\r\n/g, "\n");
   // pull_request must be a BARE trigger with no path filter. A required check
   // that only runs for some pull requests stays "expected" forever on the rest
   // and blocks them instead of protecting them, which is worse than no gate.

@@ -1,3 +1,5 @@
+import { AgentShareLinkButton } from "@/components/admin/AgentShareLinkButton";
+import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AdminShell, AdminError } from "@/components/admin/AdminShell";
@@ -55,6 +57,7 @@ function EditAdminListingWorkspace({ identity }: { identity: string }) {
       ]) === identity
     );
   }, [identity]);
+  const { context: shareContext } = useAgentShareContext();
   const [property, setProperty] = useState<ManagedPropertyDetail | null>(null);
   const [fetching, setFetching] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -112,19 +115,31 @@ function EditAdminListingWorkspace({ identity }: { identity: string }) {
       ) : null}
       {!loading && !fetching && !error && !property ? <p>找不到物業或沒有存取權限。</p> : null}
       {property ? (
-        <AdminPropertyWorkspace
-          key={`${id}:${retry}`}
-          initial={property}
-          sourceId={id}
-          isWorkspaceCurrent={isWorkspaceCurrent}
-          onUnavailable={() => {
-            if (!isWorkspaceCurrent()) return;
-            unavailable.current = true;
-            setProperty(null);
-            setFetching(false);
-            setError(null);
-          }}
-        />
+        <>
+          <AgentShareLinkButton
+            context={shareContext}
+            listingNo={property.propertyNo}
+            status={
+              Object.values(property.offerings).some((offer) => offer?.status === "active")
+                ? "active"
+                : "offline"
+            }
+            showUrl
+          />
+          <AdminPropertyWorkspace
+            key={`${id}:${retry}`}
+            initial={property}
+            sourceId={id}
+            isWorkspaceCurrent={isWorkspaceCurrent}
+            onUnavailable={() => {
+              if (!isWorkspaceCurrent()) return;
+              unavailable.current = true;
+              setProperty(null);
+              setFetching(false);
+              setError(null);
+            }}
+          />
+        </>
       ) : null}
     </AdminShell>
   );

@@ -48,7 +48,33 @@ export const SUSPECTED_BOT_NOTE =
   "表格的隱藏欄位有內容，可能是自動程式提交。查詢已照常保存及通知，請照常跟進。";
 
 /** Atomic intake; existing customer consent is never changed by phone-only requests. */
+const INQUIRY_SHARE_COLUMN = "share_agent_id";
+
+/**
+ * True when Postgres reports that the share-attribution migration has not been
+ * applied yet (42703 / undefined_column on `share_agent_id`).
+ *
+ * The public contact form is a business-critical path: a deploy that lands before
+ * the migration must still record the enquiry, just without the attribution. The
+ * caller (admin-data.server.ts) retries with `includeShareAgentColumn: false`.
+ */
+export function isMissingShareAttributionColumnError(error) {
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  if (String(error.code) !== "42703") return false;
+  const message =
+    error instanceof Error ? error.message : "message" in error ? String(error.message ?? "") : "";
+  return message.toLowerCase().includes(INQUIRY_SHARE_COLUMN);
+}
+
 export async function persistWebsiteInquiry(query, input, forwardingScope) {
+  try {
+    return await persistInquiry(query, input, forwardingScope, true);
+  } catch (error) {
+    if (!isMissingShareAttributionColumnError(error)) throw error;
+    return persistInquiry(query, input, forwardingScope, false);
+  }
+}
+async function persistInquiry(query, input, forwardingScope, withShareColumn) {
   const { name, phone, normalizedPhone, email, message, listingNo, propertyId, consentWhatsapp } =
     input;
   const submissionId = input.submissionId;
@@ -245,17 +271,29 @@ export async function persistWebsiteInquiry(query, input, forwardingScope) {
       THEN 'enquiry_forward' ELSE 'staff_phone_paused' END
       FROM enquiry_info_head(${app},${channel},'policy','policy') p WHERE p.id IS NOT NULL),'staff_phone')`;
   }
+  const shareKey =
+    (propertyId || listingNo) &&
+    typeof input.sharedAgentId === "string" &&
+    /^[0-9a-f-]{36}$/i.test(input.sharedAgentId)
+      ? input.sharedAgentId
+      : null;
+  const sharedAgent = shareKey
+    ? `(SELECT s.id FROM staff_users s WHERE s.id::text = $${nextParam++}::text AND s.active AND COALESCE((to_jsonb(s)->>'show_on_website')::boolean,false))`
+    : "NULL::uuid";
+  const shareColumn = withShareColumn && shareKey ? ", share_agent_id" : "";
+  const shareValue = shareColumn ? `, (SELECT share_agent_id FROM resolved_listing)` : "";
   const routingContext = `jsonb_build_object('kind',${contextKind},'scope','${scope}'::text,'requestedPropertyId',$7::text,'requestedPublicListingNo',$8::text,'requestedEstateSlug',${estateSlugParam},'selectedAgentId',${chosenAgentParam}::text,'notificationRoute',${notificationRoute}::text)`;
   const rows = await query(
     `
     WITH resolved_listing AS (
       SELECT
         p.id AS property_id,
+        ${shareColumn ? `${sharedAgent} AS share_agent_id,` : ""}
         -- The visitor's chosen correspondent agent wins; then the 負責經紀 shown on
         -- the listing page; then the listing's own agent; then the scope fallback:
         -- the estate's manager for an estate enquiry, the configured default
         -- assignee for a unit enquiry, NULL for an unscoped one (copy only).
-        COALESCE(${chosenAgentParam}, ${correspondentAgentParam}, s.id, ${defaultAssigneeSql}) AS assigned_agent_id,
+        COALESCE(${shareKey ? `${sharedAgent}, ` : ""}${chosenAgentParam}, ${correspondentAgentParam}, s.id, ${defaultAssigneeSql}) AS assigned_agent_id,
         CASE WHEN p.deal_type = 'rent' THEN 'renter' ELSE 'buyer' END AS intent
       FROM properties p
       LEFT JOIN staff_users s ON s.id = p.agent_id AND s.active = true
@@ -289,9 +327,9 @@ export async function persistWebsiteInquiry(query, input, forwardingScope) {
     ${submissionCte}
     ${contactCte},
     new_lead AS (
-      INSERT INTO crm_leads (contact_id, property_id, assigned_agent_id, stage, intent, source, note, enquiry_routing_context)
+      INSERT INTO crm_leads (contact_id, property_id, assigned_agent_id, stage, intent, source, note, enquiry_routing_context${shareColumn})
       SELECT contact.id, routing.property_id, routing.assigned_agent_id,
-        'new', routing.intent, 'website', $5, ${routingContext}
+        'new', routing.intent, 'website', $5, ${routingContext}${shareValue}
       FROM contact
       CROSS JOIN routing
       RETURNING id, contact_id, enquiry_routing_context->>'notificationRoute' AS notification_route
@@ -312,12 +350,12 @@ export async function persistWebsiteInquiry(query, input, forwardingScope) {
     INSERT INTO inquiries (
 ${submissionId ? "id, marketing_consent_requested, consent_copy_version," : ""}
       crm_lead_id, source, property_id, intent, name, phone, email, message, assigned_agent_id, crm_contact_id,
-      public_listing_no
+      public_listing_no${shareColumn}
     )
     SELECT ${submissionId ? "(SELECT inquiry_id FROM submission), $6, 'website-whatsapp-v1'," : ""}
       (SELECT id FROM new_lead), 'website', routing.property_id, routing.intent, $1, $2, $4, $5,
       routing.assigned_agent_id, contact.id,
-      COALESCE($8::text, (SELECT listing_no FROM requested_listing))
+      COALESCE($8::text, (SELECT listing_no FROM requested_listing))${shareValue}
     FROM contact
     CROSS JOIN routing
     RETURNING id, (SELECT count(*) FROM lead_alert) > 0 AS lead_alert_queued,
@@ -340,6 +378,7 @@ ${submissionId ? "id, marketing_consent_requested, consent_copy_version," : ""}
       ...(fallbackAssigneeId ? [fallbackAssigneeId] : []),
       ...(estateSlug ? [estateSlug] : []),
       ...(usePolicy ? [forwardingScope.appId, forwardingScope.channelId] : []),
+      ...(shareKey ? [shareKey] : []),
     ],
   );
 

@@ -37,12 +37,14 @@ const PROPERTY_FORM_STATUS_ID = "property-form-status";
 export function PropertyInquiryForm({
   propertyId,
   listingNo,
+  sharedAgentId,
   agents = [],
 }: {
   propertyId: string;
   listingNo?: string;
   /** The listing's correspondent agents; the visitor picks which colleague gets the lead. */
   agents?: NeonPublicAgentProfile[];
+  sharedAgentId?: string;
 }) {
   const [submitting, setSubmitting] = useState(false);
   const [consentWhatsapp, setConsentWhatsapp] = useState(false);
@@ -81,6 +83,7 @@ export function PropertyInquiryForm({
             },
             propertyId,
             listingNo,
+            sharedAgentId,
             agentId: selectedAgentId || undefined,
             consentWhatsapp,
           }),

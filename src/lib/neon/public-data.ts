@@ -22,6 +22,20 @@ export const fetchNeonPublicAgentProfileBySlug = createServerFn({ method: "GET" 
     return neonData.fetchPublicAgentProfileBySlug(data);
   });
 
+/**
+ * Personal share links (`/property/<listing_no>?agent=<slug-or-id>`). Public and
+ * unauthenticated on purpose: the returned profile is the same published subset
+ * the /agents directory already renders, and the only caller is the property
+ * page loader.
+ */
+export const fetchNeonPublicAgentProfileForShare = createServerFn({ method: "GET" })
+  .inputValidator((data: { key: string }) => ({
+    key: typeof data?.key === "string" && data.key.length <= 64 ? data.key : "",
+  }))
+  .handler(async ({ data }) => {
+    const neonData = await import("./public-data.server");
+    return neonData.fetchPublicAgentProfileForShare(data);
+  });
 export const fetchNeonBranches = createServerFn({ method: "GET" }).handler(async () => {
   const neonData = await import("./public-data.server");
   return neonData.listBranches();

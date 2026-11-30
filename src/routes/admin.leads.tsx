@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Share2,
   Sparkles,
   StickyNote,
   Trophy,
@@ -1456,7 +1457,21 @@ function LeadRow({
         <p className="text-xs text-muted-foreground">{lead.phone ?? lead.email ?? "—"}</p>
       </TableCell>
       <TableCell>{formatIntent(lead.intent)}</TableCell>
-      <TableCell>{formatSource(lead.source)}</TableCell>
+      <TableCell>
+        <p>{formatSource(lead.source)}</p>
+        {lead.share_agent_id ? (
+          // Branded-link attribution: distinct from 負責代理, which is the lead's
+          // current owner and can change after a handover.
+          <Badge
+            variant="outline"
+            className="mt-1 gap-1"
+            title={`由 ${lead.share_agent_name ?? "代理"} 的分享連結產生`}
+          >
+            <Share2 aria-hidden="true" className="h-3 w-3" />
+            分享：{lead.share_agent_name ?? "代理"}
+          </Badge>
+        ) : null}
+      </TableCell>
       <TableCell>
         <p className="line-clamp-1" title={lead.property_title ?? undefined}>
           {listing.primary}

@@ -3,9 +3,9 @@ import { Calculator, MapPin, MessageCircle, Phone } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { type PropertyBranchContact } from "@/config/site";
+import { propertyEnquiryMessage, type PropertyBranchContact } from "@/config/site";
 import { agentBranchName } from "@/lib/agent-directory";
-import { toTelHref } from "@/lib/contact-links";
+import { toWhatsAppHref, toTelHref } from "@/lib/contact-links";
 import { resolvePublicWaAction } from "@/lib/whatsapp-enquiries/public-context";
 import { calculateMortgage } from "@/lib/mortgage";
 import type { NeonBranchRecord } from "@/lib/neon/public-data.types";
@@ -30,6 +30,7 @@ type PublicAgent = {
 
 type PropertyDecisionActionsProps = {
   agent: PublicAgent | null;
+  sharedAgent?: (PublicAgent & { id: string; public_slug: string | null }) | null;
   branchContact: PropertyBranchContact;
   /** Resolves agent.branch_id against a real branches.name -- see
    * agentBranchName. Defaults to [] (free-text `branch` fallback only) so
@@ -53,6 +54,7 @@ function formatMoney(value: number) {
 
 export function PropertyMobileContactSummary({
   agent,
+  sharedAgent,
   branchContact,
   branches = [],
   fallbackWhatsapp,
@@ -76,28 +78,35 @@ export function PropertyMobileContactSummary({
   // fallback -- until that data lands, at which point it becomes agent →
   // branch → company automatically with no further code change.
   const phoneHref = toTelHref(phone) ?? "/contact";
-  const whatsappHref =
-    enquiryHref ??
-    resolvePublicWaAction(
-      {
-        propertyId: "",
-        publicListingNo: listingNo,
-        dealType,
-        title,
-      },
-      null,
-      fallbackWhatsapp,
-    ).href;
-  const hasWhatsapp = whatsappHref !== "/contact";
+  const whatsappHref = sharedAgent
+    ? toWhatsAppHref(
+        sharedAgent.whatsapp || fallbackWhatsapp,
+        propertyEnquiryMessage({ title, dealType, price }),
+      )
+    : (enquiryHref ??
+      resolvePublicWaAction(
+        {
+          propertyId: "",
+          publicListingNo: listingNo,
+          dealType,
+          title,
+        },
+        null,
+        fallbackWhatsapp,
+      ).href);
+  const hasWhatsapp = Boolean(whatsappHref && whatsappHref !== "/contact");
   function handleWhatsAppClick() {
     track(
       { name: "listing_whatsapp_click", payload: { listingNo, dealType } },
-      buildContext({ listingNo }),
+      buildContext({ listingNo, agentSlug: sharedAgent?.public_slug ?? undefined }),
     );
   }
 
   return (
-    <Card data-listing-no={listingNo}>
+    <Card
+      data-listing-no={listingNo}
+      data-shared-agent-slug={sharedAgent?.public_slug ?? undefined}
+    >
       <CardHeader className="pb-3">
         <CardTitle className="text-base">{agent ? "負責經紀" : "負責分行"}</CardTitle>
       </CardHeader>
@@ -161,6 +170,7 @@ export function PropertyMobileContactSummary({
 
 export function PropertyDecisionActions({
   agent,
+  sharedAgent,
   branchContact,
   branches = [],
   fallbackWhatsapp,
@@ -184,23 +194,27 @@ export function PropertyDecisionActions({
   // fallback -- until that data lands, at which point it becomes agent →
   // branch → company automatically with no further code change.
   const phoneHref = toTelHref(phone) ?? "/contact";
-  const whatsappHref =
-    enquiryHref ??
-    resolvePublicWaAction(
-      {
-        propertyId: "",
-        publicListingNo: listingNo,
-        dealType,
-        title,
-      },
-      null,
-      fallbackWhatsapp,
-    ).href;
-  const hasWhatsapp = whatsappHref !== "/contact";
+  const whatsappHref = sharedAgent
+    ? toWhatsAppHref(
+        sharedAgent.whatsapp || fallbackWhatsapp,
+        propertyEnquiryMessage({ title, dealType, price }),
+      )
+    : (enquiryHref ??
+      resolvePublicWaAction(
+        {
+          propertyId: "",
+          publicListingNo: listingNo,
+          dealType,
+          title,
+        },
+        null,
+        fallbackWhatsapp,
+      ).href);
+  const hasWhatsapp = Boolean(whatsappHref && whatsappHref !== "/contact");
   function handleWhatsAppClick() {
     track(
       { name: "listing_whatsapp_click", payload: { listingNo, dealType } },
-      buildContext({ listingNo }),
+      buildContext({ listingNo, agentSlug: sharedAgent?.public_slug ?? undefined }),
     );
   }
   const mortgage =
@@ -211,7 +225,11 @@ export function PropertyDecisionActions({
 
   return (
     <>
-      <div className="hidden lg:block" data-listing-no={listingNo}>
+      <div
+        className="hidden lg:block"
+        data-listing-no={listingNo}
+        data-shared-agent-slug={sharedAgent?.public_slug ?? undefined}
+      >
         <Card>
           <CardHeader>
             <CardTitle className="text-base">{agent ? "負責經紀" : "負責分行"}</CardTitle>
@@ -333,6 +351,7 @@ export function PropertyDecisionActions({
         className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pr-[3.75rem] shadow-lg backdrop-blur lg:hidden"
         data-property-mobile-actions
         {...mobileActionBarAttribute}
+        data-shared-agent-slug={sharedAgent?.public_slug ?? undefined}
       >
         <div
           className={`mx-auto grid max-w-6xl gap-2 ${decision.showMortgage ? "grid-cols-3" : "grid-cols-2"}`}

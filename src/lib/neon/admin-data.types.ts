@@ -5,10 +5,26 @@ import type {
   CrmSegmentEligibility,
   CrmSegmentFilters,
 } from "@/lib/ai/ai-types";
+import type { ShareAgentProfile } from "@/lib/property-share.js";
 import type { LeadPriority, WhatsappLinkStatus } from "./command-center";
 import type { StaffRole as StaffRoleName } from "@/lib/control-plane/role-permissions";
 
 export type StaffRole = "admin" | "manager" | "agent";
+
+/**
+ * The identities the admin panel may brand a public property link with.
+ *
+ * `me` is always resolved server-side from the acting staff member's own row, so
+ * an agent cannot generate a link that attributes a listing to somebody else.
+ * `selectableAgents` is populated for admin/manager only (the roles that may act
+ * on another agent's behalf elsewhere in the admin panel); it stays empty for a
+ * plain agent.
+ */
+export type AgentShareLinkContext = {
+  roles: StaffRole[];
+  me: ShareAgentProfile | null;
+  selectableAgents: ShareAgentProfile[];
+};
 
 export type AdminPropertyInput = {
   id?: string;
@@ -171,6 +187,13 @@ export type AdminLeadRow = {
   email: string | null;
   opt_in_whatsapp: boolean | null;
   assigned_agent_id: string | null;
+  /**
+   * The salesman whose branded share link produced the enquiry, and their display
+   * name. Null for organic enquiries. Distinct from `assigned_agent_id`, which is
+   * the current owner of the lead (they can differ after a handover).
+   */
+  share_agent_id: string | null;
+  share_agent_name: string | null;
   listing_no: string | null;
   property_title: string | null;
 };

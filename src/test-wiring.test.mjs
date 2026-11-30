@@ -150,6 +150,8 @@ test("CI runs every test script that does not need a database or browser server"
   );
   const environmentDependent = new Set([
     "test:a11y",
+    "test:share-link:live",
+    "test:share-link:db",
     "test:admin-properties:db",
     "test:admin:paging:db",
     "test:public-performance:db",

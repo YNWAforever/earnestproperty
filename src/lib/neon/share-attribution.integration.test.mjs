@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { randomInt, randomUUID } from "node:crypto";
+import { test } from "bun:test";
+import { migrateTestDatabase } from "../../../scripts/test-db/migrate.mjs";
+
+test("branded and organic enquiries retain distinct attribution in the agent's leads list", async () => {
+  const url = process.env.TEST_DATABASE_URL;
+  await migrateTestDatabase(url);
+  process.env.DATABASE_URL = process.env.DATABASE_URL_UNPOOLED = url;
+  const { queryRows } = await import("./db.server.ts");
+  const { createWebsiteInquiry, listAdminLeads } = await import("./admin-data.server.ts");
+  const { readAdminPage } = await import("./admin-pagination.server.ts");
+  const sharingAgent = randomUUID();
+  const listingOwner = randomUUID();
+  const listingNo = `T${randomUUID().slice(0, 8)}`;
+  const propertyId = randomUUID();
+  const email = `${randomUUID()}@example.test`;
+  const phone = `852${randomInt(60000000, 70000000)}`;
+  try {
+    await queryRows(
+      `INSERT INTO staff_users (id, name_en, active, show_on_website)
+       VALUES ($1, 'Share Agent', true, true), ($2, 'Listing Owner', true, true)`,
+      [sharingAgent, listingOwner],
+    );
+    await queryRows(
+      `INSERT INTO properties (id, listing_no, title_zh, deal_type, district_slug, status, agent_id)
+       VALUES ($1, $2, '測試', 'sale', 'test', 'active', $3)`,
+      [propertyId, listingNo, listingOwner],
+    );
+    for (const [message, shareId, assignee] of [
+      ["branded", sharingAgent, sharingAgent],
+      ["organic", null, listingOwner],
+    ]) {
+      const { id } = await createWebsiteInquiry({
+        name: "Test visitor",
+        property_id: propertyId,
+        submissionId: randomUUID(),
+        phone,
+        email,
+        listingNo,
+        message,
+        shared_agent_id: shareId,
+      });
+      const [inquiry] = await queryRows(
+        "SELECT property_id, assigned_agent_id, share_agent_id FROM inquiries WHERE id = $1",
+        [id],
+      );
+      assert.deepEqual(inquiry, {
+        property_id: propertyId,
+        assigned_agent_id: assignee,
+        share_agent_id: shareId,
+      });
+    }
+    for (const [staffId, expected] of [
+      [sharingAgent, ["branded", sharingAgent, "Share Agent"]],
+      [listingOwner, ["organic", null, null]],
+    ]) {
+      const actor = { roles: ["agent"], staffId };
+      const leads = await listAdminLeads(actor);
+      const page = await readAdminPage({ resource: "leads" }, actor);
+      assert.deepEqual(
+        page.rows.map((lead) => [lead.note, lead.share_agent_id, lead.share_agent_name]),
+        [expected],
+      );
+      assert.deepEqual(
+        leads.map((lead) => [lead.note, lead.share_agent_id, lead.share_agent_name]),
+        [expected],
+      );
+    }
+  } finally {
+    await queryRows("DELETE FROM inquiries WHERE property_id = $1", [propertyId]);
+    await queryRows("DELETE FROM crm_leads WHERE property_id = $1", [propertyId]);
+    await queryRows("DELETE FROM crm_contacts WHERE email = $1", [email]);
+    await queryRows("DELETE FROM properties WHERE id = $1", [propertyId]);
+    await queryRows("DELETE FROM staff_users WHERE id IN ($1, $2)", [sharingAgent, listingOwner]);
+  }
+});

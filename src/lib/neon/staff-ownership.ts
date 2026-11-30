@@ -56,6 +56,7 @@ export const STAFF_OWNERSHIP_COLUMNS = [
 export const STAFF_HISTORICAL_COLUMNS = [
   // Last editor of a manual property override; attribution never transfers.
   "updated_by",
+  "share_agent_id",
   "actor_id",
   "actor_staff_id",
   "approved_by",

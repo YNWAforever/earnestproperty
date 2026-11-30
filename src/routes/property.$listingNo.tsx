@@ -14,7 +14,6 @@ import {
 } from "@/lib/property-public";
 import { useState } from "react";
 import { createFileRoute, Link, notFound, redirect, useRouter } from "@tanstack/react-router";
-import { z } from "zod";
 import {
   MapPin,
   Bed,
@@ -57,7 +56,8 @@ import {
   type SimilarListing,
   type EstateTransaction,
 } from "@/lib/queries";
-import { fetchNeonBranches } from "@/lib/neon/public-data";
+import { buildPropertyShareUrl, buildPropertyShareSearch } from "@/lib/property-share.js";
+import { fetchNeonPublicAgentProfileForShare, fetchNeonBranches } from "@/lib/neon/public-data";
 import type { NeonBranchRecord } from "@/lib/neon/public-data.types";
 import {
   formatArea,
@@ -139,8 +139,9 @@ function formatDealPrice(isRent: boolean, rent: number | null, price: number | n
 }
 
 export const Route = createFileRoute("/property/$listingNo")({
-  validateSearch: z.object({ deal: z.enum(["sale", "rent"]).optional() }),
-  loader: async ({ params }) => {
+  validateSearch: buildPropertyShareSearch,
+  loaderDeps: ({ search }) => ({ agent: search.agent }),
+  loader: async ({ params, deps }) => {
     const property = await fetchPropertyByListingNo(params.listingNo);
     // Old-site search URLs (/property/b<estate>$) are tried only after the real
     // lookup misses, so a real listing number is never mistaken for one.
@@ -178,7 +179,7 @@ export const Route = createFileRoute("/property/$listingNo")({
         dealType: offer.deal_type,
         title: sanitizeListingText(publicPropertyTitle(property)) ?? property.title_zh,
       }));
-    const [similar, txns, branches, enquiryLinks] = await Promise.all([
+    const [similar, txns, branches, enquiryLinks, sharedAgent] = await Promise.all([
       property.estate_id
         ? fetchSimilarListings(property.estate_id, property.deal_type, property.id, 4).catch(
             () => [] as SimilarListing[],
@@ -201,6 +202,9 @@ export const Route = createFileRoute("/property/$listingNo")({
           actions: resolveWebsiteActions(offers, [], SITE_CONTACT.whatsappPhone).actions,
         };
       }),
+      deps.agent
+        ? fetchNeonPublicAgentProfileForShare({ data: { key: deps.agent } }).catch(() => null)
+        : null,
     ]);
     // 市場註冊成交 summary for the listing's estate. Static, database-free
     // snapshot read through a server function ({ data } is the page's slug, so
@@ -221,7 +225,7 @@ export const Route = createFileRoute("/property/$listingNo")({
             return null;
           })
       : null;
-    return { property, similar, txns, branches, enquiryLinks, estateMarket };
+    return { property, similar, txns, branches, enquiryLinks, estateMarket, sharedAgent };
   },
   head: ({ loaderData }) => {
     const p = (loaderData as PropertyHeadData | undefined)?.property;
@@ -290,7 +294,8 @@ export const Route = createFileRoute("/property/$listingNo")({
       </Link>
     </div>
   ),
-  headers: (ctx) => publicPageCacheHeaders(ctx, { require: (d) => Boolean(d?.property) }),
+  headers: (ctx) =>
+    publicPageCacheHeaders(ctx, { require: (d) => Boolean(d?.property && !d.sharedAgent) }),
   component: PropertyPage,
 });
 
@@ -318,6 +323,7 @@ function toEmbed(u: string) {
 
 function PropertyPage() {
   const {
+    sharedAgent,
     property: baseProperty,
     similar,
     txns,
@@ -325,6 +331,7 @@ function PropertyPage() {
     enquiryLinks,
     estateMarket,
   } = Route.useLoaderData() as {
+    sharedAgent: Awaited<ReturnType<typeof fetchNeonPublicAgentProfileForShare>>;
     property: PropertyDetail;
     similar: SimilarListing[];
     txns: EstateTransaction[];
@@ -392,7 +399,7 @@ function PropertyPage() {
   // The listing's correspondent agents (captured from the source listing) drive both the
   // contact card and the enquiry routing; the primary agent is the fallback profile.
   const correspondentAgents = property.agents ?? [];
-  const agent = correspondentAgents[0] ?? property.profiles;
+  const agent = sharedAgent ?? correspondentAgents[0] ?? property.profiles;
   const estate = property.estates;
   // Only a usable slug yields estate links (FX-13 L-05: /estate/null hits).
   const estateHref = estatePath(estate?.slug);
@@ -412,11 +419,19 @@ function PropertyPage() {
   const hasMap = !!(estate?.lat && estate?.lng) || !!property.address;
 
   async function handleShare() {
-    const url = `${SITE_URL}/property/${publicPropertyNo(property)}`;
+    const url = buildPropertyShareUrl({
+      siteUrl: SITE_URL,
+      listingNo: publicListingNo,
+      agentSlug: sharedAgent?.public_slug ?? sharedAgent?.id,
+      deal: search.deal,
+    });
     await shareUrl(safeTitle, url);
     track(
       { name: "listing_share", payload: { listingNo: publicListingNo } },
-      buildContext({ listingNo: publicListingNo }),
+      buildContext({
+        agentSlug: sharedAgent?.public_slug ?? undefined,
+        listingNo: publicListingNo,
+      }),
     );
   }
 
@@ -426,9 +441,13 @@ function PropertyPage() {
         name: "listing_view",
         payload: { listingNo: publicListingNo, dealType: property.deal_type },
       },
-      context: buildContext({ listingNo: publicListingNo, estateSlug }),
+      context: buildContext({
+        agentSlug: sharedAgent?.public_slug ?? undefined,
+        listingNo: publicListingNo,
+        estateSlug,
+      }),
     }),
-    [publicListingNo],
+    [publicListingNo, sharedAgent?.public_slug],
   );
 
   // Cycles through ALL images (not just the visible thumbnails), wrapping at
@@ -581,7 +600,12 @@ function PropertyPage() {
                 type="button"
                 variant={property.id === offer.id ? "default" : "outline"}
                 aria-pressed={property.id === offer.id}
-                onClick={() => void navigate({ search: { deal: offer.deal_type }, replace: true })}
+                onClick={() =>
+                  void navigate({
+                    search: (previous) => ({ ...previous, deal: offer.deal_type }),
+                    replace: true,
+                  })
+                }
               >
                 {propertyPriceSummary({ ...offer, offerings: [offer] })}
               </Button>
@@ -821,6 +845,7 @@ function PropertyPage() {
           ) : (
             <PropertyMobileContactSummary
               agent={agent}
+              sharedAgent={sharedAgent}
               branchContact={branchContact}
               branches={branches}
               enquiryHref={
@@ -970,6 +995,7 @@ function PropertyPage() {
             <>
               <PropertyDecisionActions
                 agent={agent}
+                sharedAgent={sharedAgent}
                 branchContact={branchContact}
                 branches={branches}
                 enquiryHref={
@@ -992,7 +1018,8 @@ function PropertyPage() {
                     key={property.id}
                     propertyId={property.id}
                     listingNo={publicListingNo}
-                    agents={correspondentAgents}
+                    sharedAgentId={sharedAgent?.id}
+                    agents={sharedAgent ? [] : correspondentAgents}
                   />
                 </CardContent>
               </Card>

@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: integration
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:?}
+    command: ["postgres", "-c", "earnest.test_run=${TEST_DB_RUN_ID:?}"]
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d integration"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+
+  proxy:
+    image: ghcr.io/timowilhelm/local-neon-http-proxy@sha256:cd2ae14edf2feafbc3330492de5c80506f77274c3bd013154cdef697bdeb768a
+    environment:
+      PG_CONNECTION_STRING: postgres://postgres:${TEST_DB_PASSWORD:?}@postgres:5432/integration
+    ports:
+      - "127.0.0.1::4444"
+    depends_on:
+      postgres:
+        condition: service_healthy

@@ -380,9 +380,9 @@ export async function applyMigration(
          VALUES ($1::uuid, 'system.migrations.apply', 'migration.apply', 'migration', $2,
                  'success', $3::uuid,
                  jsonb_build_object(
-                   'migrationId', $2,
-                   'checksum', $4,
-                   'schemaFingerprint', $5
+                   'migrationId', $2::text,
+                   'checksum', $4::text,
+                   'schemaFingerprint', $5::text
                  ))`,
         params: [
           input.actor.staffId,

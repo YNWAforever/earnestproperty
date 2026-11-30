@@ -1,3 +1,6 @@
+import { AgentShareLinkButton } from "@/components/admin/AgentShareLinkButton";
+import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
+import type { AgentShareLinkContext } from "@/lib/neon/admin-data.types";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import type { ManagedOffering, ManagedPropertySummary } from "@/lib/neon/admin-properties.types";
@@ -65,7 +68,13 @@ function Identity({ row }: { row: ManagedPropertySummary }) {
     </div>
   );
 }
-function Actions({ row }: { row: ManagedPropertySummary }) {
+function Actions({
+  row,
+  context,
+}: {
+  row: ManagedPropertySummary;
+  context: AgentShareLinkContext | null;
+}) {
   const publicOffer = existingOfferingDeals(row.offerings).some(
     (deal) => row.offerings[deal]?.status === "active",
   );
@@ -76,6 +85,11 @@ function Actions({ row }: { row: ManagedPropertySummary }) {
           管理
         </Link>
       </Button>
+      <AgentShareLinkButton
+        context={context}
+        listingNo={row.propertyNo}
+        status={publicOffer ? "active" : "offline"}
+      />
       {publicOffer && (
         <Button asChild variant="ghost">
           <Link to="/property/$listingNo" params={{ listingNo: row.propertyNo }}>
@@ -112,6 +126,7 @@ export function AdminPropertyTable({
   onToggle: (no: string) => void;
   onToggleAll: () => void;
 }) {
+  const { context } = useAgentShareContext();
   const selectable = rows.filter(canSelectProperty);
   const checked = selectable.length > 0 && selectable.every((row) => selected.has(row.propertyNo));
   const any = selectable.some((row) => selected.has(row.propertyNo));
@@ -180,7 +195,7 @@ export function AdminPropertyTable({
                 </td>
                 <td className="p-3 text-xs text-muted-foreground">{updated(row.updatedAt)}</td>
                 <td className="p-3">
-                  <Actions row={row} />
+                  <Actions row={row} context={context} />
                 </td>
               </tr>
             ))}
@@ -208,7 +223,7 @@ export function AdminPropertyTable({
               {row.saleableArea === null ? "面積未填" : `${row.saleableArea} 實呎`} · 更新{" "}
               {updated(row.updatedAt)}
             </p>
-            <Actions row={row} />
+            <Actions row={row} context={context} />
           </article>
         ))}
       </div>

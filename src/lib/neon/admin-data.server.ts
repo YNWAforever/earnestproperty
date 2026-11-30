@@ -25,7 +25,9 @@ import {
   type AgentProfileMutationDecision,
   type AgentProfileSecurityTarget,
 } from "./staff-security-policy";
+import type { ShareAgentProfile } from "@/lib/property-share.js";
 import type {
+  AgentShareLinkContext,
   AdminAgentProfileInput,
   AdminAgentProfileMutationInput,
   AdminAgentProfileRow,
@@ -116,7 +118,11 @@ import {
 import { providerChannelId } from "../whatsapp-enquiries/wa-config.server";
 import { estateRegistry } from "@/content/estate-registry";
 import { estateManagerContact, managerRotationForEstate } from "@/content/estate-manager-rotation";
-import { isValidWebsiteListingNo, persistWebsiteInquiry } from "./website-inquiry.js";
+import {
+  isMissingShareAttributionColumnError,
+  isValidWebsiteListingNo,
+  persistWebsiteInquiry,
+} from "./website-inquiry.js";
 import {
   persistListingAlert,
   LISTING_ALERT_CONSENT_TEXT,
@@ -1697,6 +1703,92 @@ export async function fetchAdminAgents() {
   }));
 }
 
+// One batch lookup per rendered listing screen; more rows than this are paged out
+// anyway, and the cap keeps a hostile client from forcing a giant `= ANY(...)`.
+/**
+ * The staff profiles an admin share link may be branded with.
+ *
+ * `me` is resolved from `actor.staffId` -- the staff row behind the request's
+ * verified JWT -- and never from client input, so an agent cannot mint a link
+ * that credits another agent. Both queries require the profile to be active and
+ * publicly listed: a hidden or unpublished salesman has no public page to link
+ * to, so `property-share.js` reports the specific reason instead.
+ *
+ * `selectableAgents` is built for admin/manager only, because those are the roles
+ * that may act on another agent's behalf elsewhere in the admin panel.
+ *
+ * The column list is deliberately the public identity only: no email, no
+ * `auth_user_id`. A share link is a marketing asset handed to strangers, so it
+ * must not be derived from private staff data.
+ */
+function mapAgentShareProfile(row: Record<string, unknown>): ShareAgentProfile {
+  return {
+    id: stringOrEmpty(row.id),
+    public_slug: stringOrNull(row.public_slug),
+    name_zh: stringOrNull(row.name_zh),
+    name_en: stringOrNull(row.name_en),
+    phone: stringOrNull(row.phone),
+    whatsapp: stringOrNull(row.whatsapp),
+    licence_no: stringOrNull(row.licence_no),
+    avatar_url: stringOrNull(row.avatar_url),
+    branch: stringOrNull(row.branch),
+  };
+}
+
+export async function fetchAgentShareLinkContext(
+  actor: StaffAccess,
+): Promise<AgentShareLinkContext> {
+  const meRows = await queryRows(
+    `
+    SELECT
+      s.id,
+      s.public_slug,
+      s.name_zh,
+      s.name_en,
+      s.phone,
+      s.whatsapp,
+      s.licence_no,
+      s.avatar_url,
+      s.branch
+    FROM staff_users s
+    WHERE s.id = $1
+      AND s.active = true
+      AND s.show_on_website = true
+    LIMIT 1
+    `,
+    [actor.staffId],
+  );
+
+  const canPickAnyAgent = actor.roles.includes("admin") || actor.roles.includes("manager");
+  let selectableAgents: ShareAgentProfile[] = [];
+  if (canPickAnyAgent) {
+    const rows = await queryRows(`
+      SELECT
+        s.id,
+        s.public_slug,
+        s.name_zh,
+        s.name_en,
+        s.phone,
+        s.whatsapp,
+        s.licence_no,
+        s.avatar_url,
+        s.branch
+      FROM staff_users s
+      WHERE s.active = true
+        AND s.show_on_website = true
+        AND s.public_slug IS NOT NULL
+      ORDER BY s.display_order ASC, COALESCE(s.name_zh, s.name_en) ASC NULLS LAST, s.id ASC
+    `);
+    selectableAgents = rows.map(mapAgentShareProfile);
+  }
+
+  return {
+    roles: actor.roles.filter((role) => role !== "viewer"),
+    me: meRows[0] ? mapAgentShareProfile(meRows[0]) : null,
+    selectableAgents,
+  };
+}
+
 export async function fetchAdminAgentProfiles(): Promise<AdminAgentProfileRow[]> {
   const rows = await queryRows(`
     SELECT
@@ -2742,8 +2834,10 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
   const params: unknown[] = [];
   const where =
     scope !== null ? `WHERE l.assigned_agent_id = ${addParam(params, scope)}::uuid` : "";
-  const rows = await queryRows<AdminLeadRow>(
-    `
+
+  // Share attribution is a later migration: when it is missing the list still has to
+  // render, so the columns are projected as NULL and the joiner is omitted.
+  const leadsQuery = (withShareAttribution: boolean) => `
     SELECT
       l.id,
       l.stage,
@@ -2754,6 +2848,11 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
       l.note,
       l.created_at,
       l.assigned_agent_id,
+      ${
+        withShareAttribution
+          ? "l.share_agent_id,\n      COALESCE(sharer.name_zh, sharer.name_en) AS share_agent_name,"
+          : "NULL::uuid AS share_agent_id,\n      NULL::text AS share_agent_name,"
+      }
       c.name,
       c.phone,
       c.email,
@@ -2763,13 +2862,17 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
     FROM crm_leads l
     LEFT JOIN crm_contacts c ON c.id = l.contact_id
     LEFT JOIN properties p ON p.id = l.property_id
+    ${withShareAttribution ? "LEFT JOIN staff_users sharer ON sharer.id = l.share_agent_id" : ""}
     ${where}
     ORDER BY l.updated_at DESC, l.created_at DESC
     LIMIT 50
-    `,
-    params,
-  );
-  return rows;
+    `;
+  try {
+    return await queryRows<AdminLeadRow>(leadsQuery(true), params);
+  } catch (error) {
+    if (!isMissingShareAttributionColumnError(error)) throw error;
+    return queryRows<AdminLeadRow>(leadsQuery(false), params);
+  }
 }
 
 export async function fetchAdminLead(id: string, actor?: StaffAccess) {
@@ -4887,6 +4990,7 @@ export async function createWebsiteInquiry(input: {
   /** The correspondent agent the visitor picked on the listing page. Only honoured when
    * the staff member really is a correspondent agent of that property (checked in SQL). */
   agentId?: string | null;
+  shared_agent_id?: string | null;
   /** Estate the visitor asked about, when the form/link carried one. Resolved against
    * estate-registry and the manager rotation; an unknown slug is dropped. */
   estateSlug?: string | null;
@@ -4945,6 +5049,7 @@ export async function createWebsiteInquiry(input: {
       estateSlug: requestedEstateSlug,
       propertyReferenceRequested: !!rawPropertyId || !!rawListingNo,
       agentId: requestedAgentId,
+      sharedAgentId: input.shared_agent_id,
       estateManagerStaffId,
       consentWhatsapp: optInWhatsapp,
       suspectedBot: input.suspectedBot === true,

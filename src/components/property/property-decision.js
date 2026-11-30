@@ -25,6 +25,7 @@ export function buildPropertyInquiryPayload({
   listingNo,
   consentWhatsapp,
   agentId,
+  sharedAgentId,
 }) {
   return {
     name: form.name,
@@ -37,6 +38,7 @@ export function buildPropertyInquiryPayload({
     // The correspondent agent the visitor picked; the server only honours ids that
     // property_agents lists for this property.
     ...(typeof agentId === "string" && agentId ? { agentId } : {}),
+    ...(sharedAgentId ? { shared_agent_id: sharedAgentId } : {}),
     consentWhatsapp,
   };
 }

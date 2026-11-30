@@ -72,7 +72,8 @@ test("historical columns and ownership columns do not overlap", () => {
     assert.equal(owned.has(historical), false, `${historical} cannot be both`);
   }
   assert.ok(STAFF_HISTORICAL_COLUMNS.includes("updated_by"));
-  assert.equal(STAFF_HISTORICAL_COLUMNS.length, 27);
+  assert.ok(STAFF_HISTORICAL_COLUMNS.includes("share_agent_id"));
+  assert.equal(STAFF_HISTORICAL_COLUMNS.length, 28);
   for (const column of [
     "property_responsible_staff_id_at_intake",
     "requested_staff_id_snapshot",

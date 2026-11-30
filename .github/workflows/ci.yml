@@ -139,6 +139,7 @@ jobs:
       - run: npm run test:job-wake
       - run: npm run test:ratelimit
       - run: npm run test:team
+      - run: npm run test:share-link
       - run: npm run test:property-experience
       - run: npm run test:content-copilot
       - run: npm run test:crm-analysis

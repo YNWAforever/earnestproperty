@@ -1312,6 +1312,27 @@ export async function listPublicAgentProfiles(): Promise<NeonPublicAgentProfile[
   }, []);
 }
 
+export async function fetchPublicAgentProfileForShare(input: {
+  key: string;
+}): Promise<NeonPublicAgentProfile | null> {
+  const key = input.key.trim().toLowerCase();
+  if (!key) return null;
+  return withAgentProfileRolloutFallback(async () => {
+    const rows = await sql().query(
+      `
+      SELECT ${publicAgentProfileColumns}
+      FROM staff_users s
+      WHERE (to_jsonb(s)->>'public_slug' = $1 OR s.id::text = $1)
+        AND s.active = true
+        AND COALESCE((to_jsonb(s)->>'show_on_website')::boolean, false) = true
+      LIMIT 1
+      `,
+      [key],
+    );
+    return rows[0] ? mapPublicAgentProfile(rows[0]) : null;
+  }, null);
+}
+
 export async function fetchPublicAgentProfileBySlug(input: {
   slug: string;
 }): Promise<NeonPublicAgentProfile | null> {

@@ -27,6 +27,9 @@ function load(environment, vitals) {
         "@/lib/analytics/events": events,
         "@/lib/analytics/attribution": attribution,
         "@/lib/analytics/ga4": ga4,
+        "@/lib/analytics/vendor": {
+          validGtmContainerId: (value) => /^GTM-[A-Z0-9]{4,32}$/.test(value),
+        },
         "@/lib/analytics/runtime": lifecycle,
         "web-vitals": vitals,
       })[name],

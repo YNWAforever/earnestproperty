@@ -57,6 +57,7 @@ import type {
   AdminLeadUpdateInput,
   AdminListingFiltersInput,
   AdminPropertyInput,
+  AgentShareLinkContext,
   AdminTransactionFiltersInput,
   AdminTransactionInput,
   StaffRole,
@@ -611,6 +612,7 @@ const websiteInquirySchema = z
     // The correspondent agent the visitor picked. Shape-checked here and validated against
     // property_agents in SQL; a bad value can never fail the enquiry.
     agentId: z.string().max(80).optional().catch(undefined),
+    shared_agent_id: z.string().uuid().optional().catch(undefined),
     // Optional estate context: a form or link that names an estate but no unit is an
     // estate enquiry (Willy's 只講屋苑 case). Checked against estate-registry in the
     // handler; an unknown slug is dropped, so it can never fail the enquiry.
@@ -867,6 +869,23 @@ const fetchAdminAgentsServer = createServerFn({ method: "GET" }).handler(async (
 
 export async function fetchAdminAgents() {
   return callStaffServerFn(async () => fetchAdminAgentsServer(await withStaffAuthHeaders()));
+}
+
+const fetchAgentShareLinkContextServer = createServerFn({ method: "GET" }).handler(async () => {
+  const staff = await requireStaff(["admin", "manager", "agent"]);
+  const data = await import("./admin-data.server");
+  return data.fetchAgentShareLinkContext(staff);
+});
+
+/**
+ * Share-link identities for the signed-in staff member. Read-only and scoped to
+ * the caller: the server resolves `me` from the verified JWT's staff row, so the
+ * client never names the agent it wants to be branded as.
+ */
+export async function fetchAgentShareLinkContext(): Promise<AgentShareLinkContext> {
+  return callStaffServerFn(async () =>
+    fetchAgentShareLinkContextServer(await withStaffAuthHeaders()),
+  );
 }
 
 const fetchAdminWoztellStatusServer = createServerFn({ method: "GET" }).handler(async () => {

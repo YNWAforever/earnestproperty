@@ -245,6 +245,7 @@ test("every non-VITE env var read in src/ or scripts/ is documented in .env.exam
   // Files that only exercise the code; they are excluded from the "must be documented" direction.
   const isHarnessFile = (path) =>
     /\.(test|spec)\.|(^|\/)test-[^/]*$|(^|\/)(acceptance|browser-fixtures)\//.test(path) ||
+    path === "scripts/verify/property-share-live.mjs" ||
     /^scripts\/blog-cms\/hosted-[^/]+$/.test(path);
 
   // Tracked files only: CI creates untracked trees (e.g. a Python .venv under
