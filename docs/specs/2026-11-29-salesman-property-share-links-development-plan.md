@@ -117,8 +117,8 @@ separate report screen.
 - Area suites: `test:property-experience` (bun half), `test:seo`,
   `test:command-center`, `test:content-copilot`.
 - All 20 DB-free `test:*` scripts are green, `test-wiring` passes, and
-  `tsc --noEmit` is clean. The two `:db` scripts need a live database and stay
-  opt-in; `test:share-link:live` is the separate 37-check verifier.
+  `tsc --noEmit` is clean. Both `:db` suites pass with disposable PostgreSQL
+  databases provisioned by Docker Compose. `test:share-link:live` runs 37 checks.
 
 ## 7. Risks & mitigations
 

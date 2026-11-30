@@ -35,7 +35,11 @@ npx tsc --noEmit # typecheck — `npm run build` does NOT typecheck
   `test:operations`, `test:property-experience`, `test:content-copilot`)
 
 Run the scripts that cover the area you touched; check `package.json` for the list.
-`*.contract.test.mjs` asserts module/API shape; `*.integration.test.mjs` needs a live DB.
+`*.contract.test.mjs` asserts module/API shape. `npm run test:control-plane:db` and
+`npm run test:youtube-sync:db` each start a disposable PostgreSQL/pgvector database
+and local Neon HTTP proxy with Docker Compose, apply the migrations, run the tests,
+and remove the containers. To use a dedicated disposable Neon database, export
+`TEST_DATABASE_URL` before running either command. These suites write and delete fixtures.
 
 ## Project Structure
 

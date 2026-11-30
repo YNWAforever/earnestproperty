@@ -52,11 +52,12 @@ incoming AS MATERIALIZED (
   )
 ),
 existing AS MATERIALIZED (
+  -- Counts use the pre-upsert statement snapshot. A locking read can skip
+  -- tuples already updated by the sibling upsert within this statement.
   SELECT target.id, target.youtube_video_id, target.youtube_available
   FROM cms_videos target
   JOIN incoming ON incoming.video_id = target.youtube_video_id
   CROSS JOIN lease_guard
-  FOR UPDATE OF target
 ),
 adopted AS (
   UPDATE cms_videos AS target

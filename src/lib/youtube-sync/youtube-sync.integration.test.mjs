@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { migrateTestDatabase } from "../../../scripts/test-db/migrate.mjs";
 import test from "node:test";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -51,17 +51,7 @@ test(
   async () => {
     assert.ok(testDatabaseUrl);
 
-    const migrationEnv = {
-      ...process.env,
-      DATABASE_URL: testDatabaseUrl,
-      DATABASE_URL_UNPOOLED: "",
-    };
-    delete migrationEnv.UNPOOLED_DATABASE_URL;
-    const migration = spawnSync(process.execPath, ["scripts/neon/apply-migrations.mjs"], {
-      env: migrationEnv,
-      encoding: "utf8",
-    });
-    assert.equal(migration.status, 0, "Disposable test database migration failed.");
+    migrateTestDatabase(testDatabaseUrl);
 
     const previousDatabaseUrl = process.env.DATABASE_URL;
     const previousDatabaseUrlUnpooled = process.env.DATABASE_URL_UNPOOLED;

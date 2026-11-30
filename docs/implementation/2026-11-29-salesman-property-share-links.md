@@ -207,9 +207,10 @@ Changed:
 ### Verification snapshot (2026-11-29)
 
 Every DB-free `test:*` script passes (20/20), plus `node --test
-src/test-wiring.test.mjs` and `tsc --noEmit`. The two opt-in `:db` scripts
-(`test:control-plane:db`, `test:youtube-sync:db`) need a live database and were not
-run; `test:share-link:live` is the separate opt-in verifier described above.
+src/test-wiring.test.mjs` and `tsc --noEmit`. On 2026-11-30 the two `:db` scripts
+(`test:control-plane:db`, `test:youtube-sync:db`) also passed all four database
+integration cases using disposable Docker databases. `test:share-link:live` is
+the separate verifier described above.
 
 Test-side repairs made while finishing the branch (no product behaviour changed):
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { migrateTestDatabase } from "../../../scripts/test-db/migrate.mjs";
 import test from "node:test";
 
 const migrationPath = "neon/migrations/20260714180000_backend_control_plane.sql";
@@ -62,13 +62,7 @@ test(
     skip: !process.env.TEST_DATABASE_URL,
   },
   async () => {
-    const databaseEnv = { ...process.env, DATABASE_URL: process.env.TEST_DATABASE_URL };
-    delete databaseEnv.DATABASE_URL_UNPOOLED;
-    const migrationRun = spawnSync(process.execPath, ["scripts/neon/apply-migrations.mjs"], {
-      env: databaseEnv,
-      encoding: "utf8",
-    });
-    assert.equal(migrationRun.status, 0, migrationRun.stderr || migrationRun.stdout);
+    migrateTestDatabase(process.env.TEST_DATABASE_URL);
 
     const previousDatabaseUrl = process.env.DATABASE_URL;
     const previousUnpooledUrl = process.env.DATABASE_URL_UNPOOLED;
@@ -150,13 +144,7 @@ test(
     skip: !process.env.TEST_DATABASE_URL,
   },
   async () => {
-    const databaseEnv = { ...process.env, DATABASE_URL: process.env.TEST_DATABASE_URL };
-    delete databaseEnv.DATABASE_URL_UNPOOLED;
-    const migrationRun = spawnSync(process.execPath, ["scripts/neon/apply-migrations.mjs"], {
-      env: databaseEnv,
-      encoding: "utf8",
-    });
-    assert.equal(migrationRun.status, 0, migrationRun.stderr || migrationRun.stdout);
+    migrateTestDatabase(process.env.TEST_DATABASE_URL);
 
     const previousDatabaseUrl = process.env.DATABASE_URL;
     const previousUnpooledUrl = process.env.DATABASE_URL_UNPOOLED;
@@ -271,13 +259,7 @@ test(
     skip: !process.env.TEST_DATABASE_URL,
   },
   async () => {
-    const databaseEnv = { ...process.env, DATABASE_URL: process.env.TEST_DATABASE_URL };
-    delete databaseEnv.DATABASE_URL_UNPOOLED;
-    const migrationRun = spawnSync(process.execPath, ["scripts/neon/apply-migrations.mjs"], {
-      env: databaseEnv,
-      encoding: "utf8",
-    });
-    assert.equal(migrationRun.status, 0, migrationRun.stderr || migrationRun.stdout);
+    migrateTestDatabase(process.env.TEST_DATABASE_URL);
 
     const previousDatabaseUrl = process.env.DATABASE_URL;
     const previousUnpooledUrl = process.env.DATABASE_URL_UNPOOLED;
