@@ -80,10 +80,9 @@ export function createLatestRequestGuard() {
 }
 
 export function mergeAdminTeamPages(current: AdminTeamList, next: AdminTeamList): AdminTeamList {
-  const members = [...current.members, ...next.members].filter(
-    (member, index, all) => all.findIndex((candidate) => candidate.id === member.id) === index,
-  );
-  return { ...next, members };
+  const members = new Map(current.members.map((member) => [member.id, member]));
+  for (const member of next.members) members.set(member.id, member);
+  return { ...next, members: Array.from(members.values()) };
 }
 
 export function resetAdminTeamPage<T extends { cursor?: string }>(search: T): Omit<T, "cursor"> {

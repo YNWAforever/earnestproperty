@@ -393,6 +393,47 @@ for (const role of ["agent", "viewer"] as const)
         await expectGeometry(page, viewport.width, item.variant);
       });
 
+test("a failed team member read can be retried inside the open panel without reading the directory", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/team", state: "error:team-member" });
+  await page.getByRole("button", { name: "受限合成團隊成員", exact: true }).click();
+  const panel = page.getByRole("dialog");
+  await expect(panel.getByRole("alert")).toBeVisible();
+  const before = await page.evaluate(() => {
+    const reads = (window as unknown as ScopeFixture).adminLayoutReads;
+    reads.mode = "normal";
+    return reads.reads.filter((read) => read === "team").length;
+  });
+  await panel.getByRole("button", { name: "重新載入成員詳情" }).click();
+  await expect(
+    panel.getByRole("heading", { name: "受限合成團隊成員", exact: true }).first(),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).adminLayoutReads.reads.filter((read) => read === "team")
+          .length,
+    ),
+  ).toBe(before);
+});
+
+test("a failed initial team directory read does not report an empty team", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team", state: "error:team" });
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("找不到團隊成員")).toHaveCount(0);
+  await page.evaluate(() => ((window as unknown as ScopeFixture).adminLayoutReads.mode = "normal"));
+  await page.getByRole("button", { name: "重試", exact: true }).click();
+  await expect(page.getByRole("button", { name: "受限合成團隊成員", exact: true })).toBeVisible();
+});
+
+test("the team role filter offers the viewer role", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team" });
+  await page.getByRole("combobox", { name: "角色", exact: true }).click();
+  await page.getByRole("option", { name: "檢視者", exact: true }).click();
+  await expect(page).toHaveURL(/role=viewer/);
+});
+
 test("manager team read never exposes staff management actions", async ({ page }) => {
   await fixture.open(page, { role: "manager", path: "/admin/team" });
   await expect(page.getByText("受限合成團隊成員", { exact: true }).first()).toBeVisible();

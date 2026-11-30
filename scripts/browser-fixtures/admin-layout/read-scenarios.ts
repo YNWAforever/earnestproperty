@@ -38,6 +38,7 @@ export const fetchAdminTransaction = read("transaction", base.fetchAdminTransact
 export const fetchAdminCrmSegments = read("segments", base.fetchAdminCrmSegments, () => []);
 export const fetchAdminCampaigns = read("campaigns", base.fetchAdminCampaigns, () => []);
 export const fetchAdminBlastOptions = read("campaign-options", base.fetchAdminBlastOptions);
+export const getAdminTeamMember = read("team-member", base.getAdminTeamMember);
 export const listAdminTeam = read("team", base.listAdminTeam, (value) => ({
   ...value,
   members: [],

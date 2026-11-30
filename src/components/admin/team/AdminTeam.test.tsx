@@ -212,13 +212,14 @@ describe("Admin Team request safety", () => {
         nextCursor: "old",
       },
       {
-        members: [member, next],
+        members: [{ ...member, name: "更新後名稱", accessState: "suspended" }, next],
         counts: { active: 2, invited: 0, suspended: 0, attention: 0 },
         nextCursor: "new",
       },
     );
 
     expect(merged.members.map((item) => item.id)).toEqual([member.id, next.id]);
+    expect(merged.members[0]).toMatchObject({ name: "更新後名稱", accessState: "suspended" });
     expect(merged.counts.active).toBe(2);
     expect(merged.nextCursor).toBe("new");
   });
