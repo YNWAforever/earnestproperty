@@ -144,12 +144,8 @@ export async function associatePortalEnquiry(
     snapshot: result.snapshot,
   }));
   if (refs.length === 0) return review;
-  const propertyFollowup =
-    perProperty &&
-    (refs.some((r) => r.status === "resolved" && r.reasons.length === 0) ||
-      /EPWA:/.test(event.text));
   const [associated] = await query<{ inquiry_id: string | null }>(
-    propertyFollowup
+    perProperty
       ? "SELECT wa_associate_property_portal($1::uuid,$2::uuid,$3::uuid,$4::jsonb) AS inquiry_id"
       : "SELECT wa_associate_no_link($1::uuid,$2::uuid,$3::uuid,$4::jsonb) AS inquiry_id",
     [eventId, receipt.id, snapshot.id, JSON.stringify(refs)],

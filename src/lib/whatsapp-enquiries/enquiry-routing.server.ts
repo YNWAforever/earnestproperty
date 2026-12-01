@@ -203,11 +203,11 @@ export async function resolveEnquiryForwarding(
       input.triggerEventId
         ? `SELECT i.*,f.created_at AS forwarding_created_at,f.approved_by,
         coalesce(i.name,c.name) AS customer_name,coalesce(i.phone,c.normalized_phone,c.phone) AS customer_phone,
-        f.listing_no AS intake_text,e.id AS event_id,e.message_id AS source_message_id,e.channel_id,o.context_snapshot,
+        m.text AS intake_text,e.id AS event_id,e.message_id AS source_message_id,e.channel_id,o.context_snapshot,
         f.listing_no AS public_listing_no,CASE WHEN f.link_open_id IS NOT NULL THEN 'reference' ELSE 'explicit_customer_statement' END AS attribution_method,
-        false AS association_review,coalesce((o.context_snapshot->>'requestedStaffId')::uuid,(SELECT (l.resolution->>'requestedStaffId')::uuid FROM whatsapp_enquiry_reference_links l WHERE l.event_id=f.event_id AND l.inquiry_id=i.id AND l.resolution->>'status'='resolved' ORDER BY l.ref_index LIMIT 1)) AS requested_staff_id
+        false AS association_review,coalesce((o.context_snapshot->>'requestedStaffId')::uuid,(SELECT (l.resolution->>'requestedStaffId')::uuid FROM whatsapp_enquiry_reference_links l WHERE l.event_id=f.event_id AND l.inquiry_id=i.id AND l.resolution->>'status'='resolved' AND l.resolution->'reasons'='[]'::jsonb ORDER BY (l.resolution->>'requestedStaffId') IS NULL,l.ref_index LIMIT 1)) AS requested_staff_id
         FROM whatsapp_property_forward_sources f JOIN inquiries i ON i.id=f.inquiry_id
-        JOIN whatsapp_enquiry_events e ON e.id=f.event_id LEFT JOIN crm_contacts c ON c.id=i.crm_contact_id
+        JOIN whatsapp_enquiry_events e ON e.id=f.event_id JOIN whatsapp_messages m ON m.id=e.message_id LEFT JOIN crm_contacts c ON c.id=i.crm_contact_id
         LEFT JOIN whatsapp_link_opens o ON o.id=f.link_open_id WHERE f.inquiry_id=$1::uuid AND f.event_id=$2::uuid`
         : `SELECT i.*,to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS forwarding_created_at,
       coalesce(i.name,c.name) AS customer_name,coalesce(i.phone,c.normalized_phone,c.phone) AS customer_phone,

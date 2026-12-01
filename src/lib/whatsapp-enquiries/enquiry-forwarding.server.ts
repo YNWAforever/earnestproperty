@@ -307,10 +307,11 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
   )
     throw Error("ENQUIRY_FORWARD_COPY_REQUIRED");
   const existing = await query(
-    `SELECT id FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose} LIMIT 1`,
-    [payload.subjectId],
+    `SELECT id FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose}
+     ${propertyEvent ? "AND t.routing_snapshot->>'triggerEventId'=$2" : ""} LIMIT 1`,
+    propertyEvent ? [payload.subjectId, payload.triggerEventId] : [payload.subjectId],
   );
-  if (!existing.length || propertyEvent) {
+  if (!existing.length) {
     const appId = env.WOZTELL_APP_ID,
       sender = normalizePhone(companyPhone());
     const infoContext =
@@ -335,7 +336,9 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
         kind: recipient.kind,
         phone: recipient.phone,
         staff_id: recipient.staffId,
-        attempt_key: hash([key, recipient.phone]),
+        attempt_key: hash(
+          propertyEvent ? [key, recipient.phone, payload.triggerEventId] : [key, recipient.phone],
+        ),
         snapshot: {
           ...(propertyEvent ? { triggerEventId: payload.triggerEventId } : {}),
           ...snapshot(
@@ -350,27 +353,34 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
         },
       })),
     );
-    const candidateReady = `r.id IS NOT NULL AND r.phone=d.phone AND r.kind=d.kind AND r.staff_id IS NOT DISTINCT FROM d.staff_id AND ${recipientReady} AND ${enquiryInfoDispatchEvidenceSql("d.snapshot")} AND ${enquiryInfoCausalReceiptSql("d.snapshot", propertyEvent)} AND enquiry_forwarding_is_enabled($4)`;
+    // All candidates for one receipt are reserved together under the subject lock.
+    // A retry keeps that set even if Sales changes. A new receipt also checks all earlier sends.
+    const propertyCoverage = propertyEvent
+      ? `AND (t.routing_snapshot->>'triggerEventId'=d.snapshot->>'triggerEventId' OR (
+         t.dispatch_state<>'suppressed' AND (t.dispatch_state<>'failed' OR NOT (t.routing_snapshot ? 'triggerEventId'))
+         AND (t.forwarding_recipient_id=r.id OR t.routing_snapshot->>'recipientPhone'=d.phone OR t.routing_snapshot->>'staffId'=d.staff_id::text)))`
+      : "";
     await transaction(
       [
         { statement: "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", params: [key] },
         {
-          statement: `INSERT INTO staff_notification_attempts(${column},transport,forwarding_recipient_id,recipient_version,destination_reference_snapshot,channel_id_snapshot,attempt_key,dispatch_state,safe_error,finished_at,routing_snapshot)
-      SELECT $1::uuid,'staff_whatsapp',r.id,r.version,r.destination_reference,$4,d.attempt_key,
-        CASE WHEN ${candidateReady} THEN 'queued' ELSE 'suppressed' END,
-        CASE WHEN r.id IS NULL THEN 'recipient_not_configured' WHEN r.phone<>d.phone THEN 'recipient_phone_changed'
-          WHEN NOT enquiry_forwarding_is_enabled($4) THEN 'forwarding_disabled'
-          WHEN d.snapshot->'info' IS NULL OR d.snapshot->'info'='null'::jsonb THEN 'info_policy_unavailable'
-          WHEN NOT (${enquiryInfoCausalReceiptSql("d.snapshot", propertyEvent)}) THEN 'receipt_not_in_current_cutover'
-          WHEN NOT (${enquiryInfoDispatchEvidenceSql("d.snapshot")}) THEN 'recipient_identity_review_required'
-          WHEN NOT (${recipientReady}) OR r.kind<>d.kind OR r.staff_id IS DISTINCT FROM d.staff_id THEN 'recipient_not_ready' ELSE NULL END,
-        CASE WHEN ${candidateReady} THEN NULL ELSE now() END,d.snapshot||jsonb_build_object('destinationType',r.destination_type)
-      FROM jsonb_to_recordset($5::jsonb) AS d(key text,kind text,phone text,staff_id uuid,attempt_key text,snapshot jsonb)
-      LEFT JOIN enquiry_notification_recipients r ON r.recipient_key=d.key
-      WHERE EXISTS(SELECT 1 FROM ops_jobs j WHERE j.id=$2::uuid AND ${lease()} AND j.job_type='woztell.enquiry.forward' AND ${jobPayloadSql(payload, "$6", "$1")})
-        ${propertyEvent ? "AND wa_property_legacy_phone_attempt($1::uuid,d.staff_id,d.phone) IS NULL" : ""}
-        AND NOT EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose} ${propertyEvent ? "AND (t.forwarding_recipient_id=r.id OR t.routing_snapshot->>'recipientPhone'=d.phone)" : ""})
-      ON CONFLICT(attempt_key) DO NOTHING RETURNING id`,
+          statement: `WITH candidates AS MATERIALIZED (
+        SELECT r.id,r.version,r.destination_reference,d.attempt_key,d.snapshot||jsonb_build_object('destinationType',r.destination_type) AS snapshot,
+          CASE WHEN r.id IS NULL THEN 'recipient_not_configured' WHEN r.phone IS DISTINCT FROM d.phone THEN 'recipient_phone_changed'
+            WHEN enquiry_forwarding_is_enabled($4) IS NOT TRUE THEN 'forwarding_disabled'
+            WHEN d.snapshot->'info' IS NULL OR d.snapshot->'info'='null'::jsonb THEN 'info_policy_unavailable'
+            WHEN (${enquiryInfoCausalReceiptSql("d.snapshot", propertyEvent)}) IS NOT TRUE THEN 'receipt_not_in_current_cutover'
+            WHEN (${enquiryInfoDispatchEvidenceSql("d.snapshot")}) IS NOT TRUE THEN 'recipient_identity_review_required'
+            WHEN (${recipientReady}) IS NOT TRUE OR r.kind IS DISTINCT FROM d.kind OR r.staff_id IS DISTINCT FROM d.staff_id THEN 'recipient_not_ready' END AS reason
+        FROM jsonb_to_recordset($5::jsonb) AS d(key text,kind text,phone text,staff_id uuid,attempt_key text,snapshot jsonb)
+        LEFT JOIN enquiry_notification_recipients r ON r.recipient_key=d.key
+        WHERE EXISTS(SELECT 1 FROM ops_jobs j WHERE j.id=$2::uuid AND ${lease()} AND j.job_type='woztell.enquiry.forward' AND ${jobPayloadSql(payload, "$6", "$1")})
+          ${propertyEvent ? "AND wa_property_legacy_phone_attempt($1::uuid,d.staff_id,d.phone) IS NULL" : ""}
+          AND NOT EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose} ${propertyCoverage})
+      ) INSERT INTO staff_notification_attempts(${column},transport,forwarding_recipient_id,recipient_version,destination_reference_snapshot,channel_id_snapshot,attempt_key,dispatch_state,safe_error,finished_at,routing_snapshot)
+      SELECT $1::uuid,'staff_whatsapp',id,version,destination_reference,$4,attempt_key,
+        CASE WHEN reason IS NULL THEN 'queued' ELSE 'suppressed' END,reason,CASE WHEN reason IS NOT NULL THEN now() END,snapshot
+      FROM candidates ON CONFLICT(attempt_key) DO NOTHING RETURNING id`,
           params: [
             payload.subjectId,
             context.jobId,
@@ -480,9 +490,14 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
     };
     let result: EnquiryInfoSendResult | { state: "suppressed" } = { state: "unknown" };
     try {
-      const template = buildStaffTemplateResponse(runtime.template!, {
+      const staffTemplate = runtime.template!;
+      const source =
+        propertyEvent && staffTemplate.params.includes("context")
+          ? forwardingSourceLabel({ ...route, summary: null })
+          : forwardingSourceLabel(route);
+      const template = buildStaffTemplateResponse(staffTemplate, {
         name: String(route.customerName ?? ""),
-        source: forwardingSourceLabel(route),
+        source,
         context: route.customerMessage,
         phone: formatCustomerPhone(route.customerPhone),
         link: workLink(route, origin!),

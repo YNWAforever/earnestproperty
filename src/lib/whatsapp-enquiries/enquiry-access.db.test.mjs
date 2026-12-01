@@ -160,6 +160,13 @@ test("second owner reads only linked inbound enquiry evidence, including a secon
       messages.map((message) => message.text),
       ["第二盤查詢"],
     );
+    await query("CREATE TABLE whatsapp_property_enquiry_events(event_id uuid,inquiry_id uuid)");
+    await query("DELETE FROM whatsapp_enquiry_reference_links WHERE event_id=$1", [eventA]);
+    await query("INSERT INTO whatsapp_property_enquiry_events VALUES($1,$2)", [
+      eventA,
+      ids.inquiry,
+    ]);
+    assert.deepEqual(await readEnquiryMessages({ staffId: ids.s2 }, ids.inquiry, query), messages);
     await assert.rejects(
       readEnquiryMessages({ staffId: ids.viewer }, ids.inquiry, query),
       (error) => error.status === 403,

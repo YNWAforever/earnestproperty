@@ -5,16 +5,25 @@ import { queryRows } from "./db.server";
 /** Preview is read-only. Approval repeats these checks inside the queue transaction. */
 export async function previewPropertyFollowup(inquiryId: string, actorId: string) {
   const [row] = await queryRows(
-    `SELECT i.public_listing_no, c.name_zh, e.id AS event_id, i.property_id, r.id AS recipient_id, f.arm_id, f.copy_version, f.listing_no,
-    coalesce(a.dispatch_state::text,wa_property_legacy_phone_attempt(i.id,r.staff_id,r.phone)) AS dispatch_state, a.safe_error, q.inquiry_id IS NOT NULL AS requested, job.status AS job_status, EXISTS(SELECT 1 FROM ops_jobs j WHERE j.idempotency_key='enquiry-forward:whatsapp:'||i.id AND j.status IN ('queued','running')) AS pending,
-    enquiry_info_recipient_allowed(e.app_id,e.channel_id,r.phone) AS allowed
+    `SELECT i.public_listing_no, c.name_zh, f.event_id, i.property_id, r.id AS recipient_id, f.arm_id, f.copy_version, f.listing_no,
+    coalesce(a.dispatch_state::text,wa_property_legacy_phone_attempt(i.id,r.staff_id,r.phone)) AS dispatch_state, a.safe_error, q.inquiry_id IS NOT NULL AS requested, job.status AS job_status, EXISTS(SELECT 1 FROM ops_jobs j WHERE j.idempotency_key='enquiry-forward:whatsapp:'||i.id AND j.status IN ('queued','running')) AS pending
     FROM inquiries i JOIN enquiry_notification_recipients r ON r.recipient_key='copy' JOIN staff_users c ON c.id=r.staff_id
     LEFT JOIN whatsapp_property_forward_requests q ON q.inquiry_id=i.id
     LEFT JOIN ops_jobs job ON job.idempotency_key='property-forward:'||q.inquiry_id
-    LEFT JOIN staff_notification_attempts a ON a.forwarding_inquiry_id=i.id AND a.forwarding_recipient_id=r.id
-    LEFT JOIN LATERAL (SELECT ev.* FROM whatsapp_enquiry_events ev WHERE ev.message_id=i.intake_message_id AND ev.inquiry_id=i.id
-      UNION ALL SELECT ev.* FROM whatsapp_property_enquiry_events pe JOIN whatsapp_enquiry_events ev ON ev.id=pe.event_id WHERE pe.inquiry_id=i.id ORDER BY received_at,id LIMIT 1) e ON true
-    LEFT JOIN LATERAL wa_property_forward_evidence(i.id,e.id) f ON true
+    LEFT JOIN LATERAL (SELECT t.dispatch_state,t.safe_error FROM staff_notification_attempts t
+      WHERE t.forwarding_inquiry_id=i.id AND t.forwarding_recipient_id=r.id
+        AND (t.dispatch_state NOT IN ('suppressed','failed') OR q.inquiry_id IS NULL OR t.routing_snapshot->>'triggerEventId'=q.event_id::text
+          OR (t.dispatch_state='failed' AND NOT (t.routing_snapshot ? 'triggerEventId')))
+      ORDER BY (t.dispatch_state NOT IN ('suppressed','failed')) DESC,t.created_at DESC,t.id LIMIT 1) a ON true
+    LEFT JOIN LATERAL (
+      SELECT e.id AS event_id, evidence.* FROM (
+        SELECT ev.id FROM whatsapp_enquiry_events ev WHERE ev.message_id=i.intake_message_id AND ev.inquiry_id=i.id
+        UNION SELECT pe.event_id FROM whatsapp_property_enquiry_events pe WHERE pe.inquiry_id=i.id
+      ) candidate JOIN whatsapp_enquiry_events e ON e.id=candidate.id
+      CROSS JOIN LATERAL wa_property_forward_evidence(i.id,e.id) evidence
+      WHERE enquiry_info_recipient_allowed(e.app_id,e.channel_id,r.phone)
+      ORDER BY e.received_at,e.id LIMIT 1
+    ) f ON true
     WHERE i.id=$1::uuid AND i.source='whatsapp' AND i.property_id IS NOT NULL
       AND wa_can_read_enquiry($2::uuid,i.id)
       AND EXISTS(SELECT 1 FROM staff_roles role WHERE role.staff_user_id=$2::uuid AND role.role IN ('admin','manager'))`,
@@ -22,7 +31,7 @@ export async function previewPropertyFollowup(inquiryId: string, actorId: string
   );
   const listing = String(row?.listing_no ?? row?.public_listing_no ?? "");
   const target =
-    row?.arm_id && row?.allowed && !row?.requested && !row?.pending && !row?.dispatch_state
+    row?.arm_id && !row?.requested && !row?.pending && !row?.dispatch_state
       ? {
           eventId: String(row.event_id),
           recipientId: String(row.recipient_id),

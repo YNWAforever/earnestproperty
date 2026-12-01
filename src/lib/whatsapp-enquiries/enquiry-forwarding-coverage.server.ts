@@ -9,7 +9,7 @@ export async function forwardingSchemaAvailable(query = queryRows) {
   return row?.forwarding_available === true;
 }
 
-/** The intake's queued forwarding job permanently owns its phone notifications. */
+/** A v1 job owns all phone alerts. The property reservation trigger arbitrates v2 per attempt. */
 export async function forwardingCoversSubject(
   source: "website" | "whatsapp",
   subjectId: string,
@@ -17,7 +17,7 @@ export async function forwardingCoversSubject(
 ) {
   if (!(await forwardingSchemaAvailable(query))) return false;
   const rows = await query(
-    "SELECT id FROM ops_jobs WHERE job_type=$1 AND (idempotency_key=$2 OR ($3='whatsapp' AND payload_version=2 AND idempotency_key='property-forward:'||$4)) AND payload->>'source'=$3 AND payload->>'subjectId'=$4 LIMIT 1",
+    "SELECT id FROM ops_jobs WHERE job_type=$1 AND idempotency_key=$2 AND payload_version=1 AND payload->>'source'=$3 AND payload->>'subjectId'=$4 LIMIT 1",
     [ENQUIRY_FORWARD_JOB, forwardingSubjectKey(source, subjectId), source, subjectId],
   );
   return rows.length > 0;
