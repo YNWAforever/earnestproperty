@@ -218,9 +218,17 @@ export function enquiryInfoDispatchEvidenceSql(snapshot: "t.routing_snapshot" | 
 }
 
 /** A late projection of a pre-arm or previous-arm receipt must never become new work. */
-export function enquiryInfoCausalReceiptSql(snapshot: "t.routing_snapshot" | "d.snapshot") {
+export function enquiryInfoCausalReceiptSql(
+  snapshot: "t.routing_snapshot" | "d.snapshot",
+  propertyEvent = false,
+) {
   if (snapshot !== "t.routing_snapshot" && snapshot !== "d.snapshot")
     throw Error("INVALID_SNAPSHOT_SQL");
+  if (propertyEvent)
+    return `EXISTS(SELECT 1 FROM whatsapp_property_forward_sources pf JOIN whatsapp_enquiry_events pe ON pe.id=pf.event_id
+    WHERE pf.inquiry_id::text=${snapshot}->>'subjectId' AND pf.event_id::text=${snapshot}->>'triggerEventId' AND pf.arm_id::text=${snapshot}#>>'{info,armId}'
+    AND pe.app_id=${snapshot}#>>'{info,appId}' AND pe.channel_id=${snapshot}#>>'{info,channelId}'
+    AND (pf.approved_by IS NULL OR (${snapshot}->>'recipientKind'='copy' AND pf.approved_recipient=r.id AND pf.recipient_version=r.version)))`;
   return `(${snapshot}->>'source'='website' OR (${snapshot}->>'source'='whatsapp' AND EXISTS(
     SELECT 1 FROM inquiries causal_inquiry
     JOIN whatsapp_messages causal_message ON causal_message.id=causal_inquiry.intake_message_id AND causal_message.conversation_id=causal_inquiry.conversation_id

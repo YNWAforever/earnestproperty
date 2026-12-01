@@ -1,0 +1,209 @@
+-- One transcript event can identify several offerings. Keep the primary intake pointer for
+-- existing inbox/service consumers. Additional offerings share the event through this table.
+CREATE TABLE whatsapp_property_enquiry_events (
+  inquiry_id uuid NOT NULL REFERENCES inquiries(id),
+  event_id uuid NOT NULL REFERENCES whatsapp_enquiry_events(id),
+  property_id uuid NOT NULL REFERENCES properties(id),
+  link_open_id uuid REFERENCES whatsapp_link_opens(id),
+  PRIMARY KEY(event_id,property_id), UNIQUE(inquiry_id,event_id)
+);
+CREATE TABLE whatsapp_property_forward_requests (
+  inquiry_id uuid PRIMARY KEY REFERENCES inquiries(id), event_id uuid NOT NULL,
+  arm_id uuid NOT NULL REFERENCES enquiry_forwarding_decisions(id),
+  approved_by uuid REFERENCES staff_users(id), approved_recipient uuid REFERENCES enquiry_notification_recipients(id),
+  recipient_version integer, created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK ((approved_by IS NULL)=(approved_recipient IS NULL) AND (approved_by IS NULL)=(recipient_version IS NULL)),
+  FOREIGN KEY(inquiry_id,event_id) REFERENCES whatsapp_property_enquiry_events(inquiry_id,event_id)
+);
+
+-- Legacy notification intents use a different attempt key. Serialize their phone
+-- reservation on the same enquiry row used by wa_queue_property_forward.
+CREATE FUNCTION wa_property_legacy_phone_attempt(subject uuid,staff uuid,phone text) RETURNS text LANGUAGE sql STABLE AS $$
+ SELECT t.dispatch_state::text FROM staff_notification_intents n JOIN staff_notification_attempts t ON t.notification_id=n.id
+ WHERE n.inquiry_id=subject AND t.transport='staff_whatsapp' AND t.dispatch_state IN ('queued','dispatching','accepted','delivered','unknown')
+ AND (n.recipient_staff_id=staff OR enquiry_notification_phone(t.destination_reference_snapshot)=phone)
+ ORDER BY t.created_at,t.id LIMIT 1
+$$;
+CREATE FUNCTION wa_check_legacy_property_forward() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE subject uuid;
+BEGIN
+ SELECT i.id INTO subject FROM inquiries i JOIN staff_notification_intents n ON n.inquiry_id=i.id WHERE n.id=NEW.notification_id FOR UPDATE OF i;
+ IF EXISTS(SELECT 1 FROM whatsapp_property_forward_requests q WHERE q.inquiry_id=subject) THEN
+   NEW.dispatch_state:='suppressed'; NEW.safe_error:='property_forwarding_owns_phone'; NEW.finished_at:=now();
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER wa_legacy_property_forward BEFORE INSERT ON staff_notification_attempts FOR EACH ROW
+ WHEN (NEW.notification_id IS NOT NULL AND NEW.transport='staff_whatsapp') EXECUTE FUNCTION wa_check_legacy_property_forward();
+
+-- Re-read the scoped evidence on every dispatch, including when approving an old intake.
+CREATE FUNCTION wa_property_references(subject_event uuid)
+RETURNS TABLE(property_id uuid,listing_no text,link_open_id uuid) LANGUAGE sql STABLE AS $$
+  WITH message AS (SELECT e.id,e.channel_id,m.text FROM whatsapp_enquiry_events e JOIN whatsapp_messages m ON m.id=e.message_id
+    WHERE e.id=subject_event AND m.direction::text='inbound' AND m.channel_id=e.channel_id
+    AND m.woztell_member_id=e.member_id AND length(m.text)<=16000
+    AND m.text !~* '(staff_ref|requested_staff_id|endpoint_id|routing_node_id)\s*[:=]'),
+  refs AS (
+    SELECT p.id,pm.public_listing_no,o.id link_open_id FROM message
+    CROSS JOIN LATERAL regexp_matches(message.text,'EPWA:([^\s]+)','g') token
+    JOIN whatsapp_link_opens o ON o.channel_id=message.channel_id
+      AND token[1]~'^[A-Za-z0-9_-]{32}$' AND o.reference_hash=encode(digest(token[1],'sha256'),'hex')
+    JOIN properties p ON p.id::text=o.context_snapshot->>'propertyId' AND p.status::text='active'
+    JOIN property_public_members pm ON pm.property_id=p.id AND pm.public_listing_no=o.context_snapshot->>'publicListingNo'
+    WHERE (o.context_snapshot->>'dealType' IS NULL OR o.context_snapshot->>'dealType'=p.deal_type::text)
+    UNION ALL
+    SELECT p.id,pm.public_listing_no,NULL::uuid FROM message JOIN whatsapp_enquiry_reference_links l ON l.event_id=message.id
+    JOIN whatsapp_portal_source_scopes scope ON scope.scope_id=l.scope_id AND scope.channel_id=message.channel_id AND scope.enabled AND scope.verified_at<=now()
+      AND scope.source=CASE WHEN l.source='28hse' THEN '28hse_agent_540' ELSE 'propertyhk' END
+    JOIN mls_source_state s ON s.scope_id=l.scope_id AND s.source=scope.source AND s.external_listing_id=l.external_listing_id
+      AND s.property_id=l.property_id AND s.deal_type::text=l.deal_type AND s.source_status='active' AND s.last_accepted_at>=now()-interval '30 days'
+    JOIN listing_source_observations obs ON obs.id=s.observation_id AND obs.validation_state='valid'
+    JOIN property_source_links publication ON publication.property_id=s.property_id AND publication.source=s.source AND publication.external_listing_id=s.external_listing_id AND publication.deal_type=s.deal_type AND publication.status='active'
+    JOIN properties p ON p.id=l.property_id AND p.deal_type::text=l.deal_type AND p.status::text='active'
+    JOIN property_public_members pm ON pm.property_id=p.id WHERE l.resolution->>'status'='resolved' AND l.resolution->'reasons'='[]'::jsonb
+    UNION ALL
+    SELECT choice.id,choice.public_listing_no,NULL::uuid FROM message
+    CROSS JOIN LATERAL regexp_matches(upper(message.text),'(?<![A-Z0-9])([A-Z][0-9]{6})(?![A-Z0-9])(?:[[:space:]]*[（(]?(出售|出租|放售|放租|SALE|RENT)[）)]?)?','g') code
+    CROSS JOIN LATERAL (SELECT ranked.*,count(*) OVER() AS candidates FROM (
+      SELECT DISTINCT ON(p.deal_type) p.id,p.status,p.deal_type,pm.public_listing_no
+      FROM property_public_members pm JOIN properties p ON p.id=pm.property_id WHERE pm.public_listing_no=code[1]
+      ORDER BY p.deal_type,CASE WHEN p.source_authority='28hse' THEN 0 ELSE 1 END,p.source_updated_at DESC NULLS LAST,p.last_seen_at DESC NULLS LAST,p.updated_at DESC NULLS LAST,p.created_at DESC,p.id
+    ) ranked WHERE ranked.status::text='active' AND (code[2] IS NULL OR ranked.deal_type::text=CASE WHEN code[2] IN ('出售','放售','SALE') THEN 'sale' ELSE 'rent' END)) choice
+    WHERE message.text !~* '(https?://|www[.]|EPWA[[:space:]]*:)' AND choice.candidates=1
+  ) SELECT DISTINCT ON(id) id,public_listing_no,refs.link_open_id FROM refs ORDER BY id,refs.link_open_id
+$$;
+
+-- Also used for a historical preview before any write. All paths check the original inbound
+-- identity, customer/contact, verified listing and the currently armed policy.
+CREATE FUNCTION wa_property_forward_evidence(subject uuid, trigger_event uuid)
+RETURNS TABLE(arm_id uuid, automatic boolean, listing_no text, copy_id uuid, copy_version integer, copy_name text, link_open_id uuid) LANGUAGE sql STABLE AS $$
+ SELECT policy.id,coalesce(receipt.enquiry_forwarding_arm_id=policy.id AND e.received_at>=copy.enabled_since,false),
+        ref.listing_no,copy.id,copy.version,staff.name_zh,ref.link_open_id
+ FROM inquiries i JOIN whatsapp_enquiry_events e ON e.id=trigger_event
+ JOIN whatsapp_messages m ON m.id=e.message_id AND m.conversation_id=i.conversation_id AND m.contact_id=i.crm_contact_id
+ JOIN whatsapp_conversations w ON w.id=i.conversation_id AND w.contact_id=m.contact_id AND w.channel_id=e.channel_id AND w.woztell_member_id=e.member_id
+ JOIN crm_contacts c ON c.id=m.contact_id
+ JOIN whatsapp_inbound_receipts receipt ON receipt.app_id=e.app_id AND receipt.channel_id=e.channel_id AND receipt.member_id=e.member_id AND ((receipt.event_kind='customer_message' AND receipt.identity_key=e.external_message_id) OR (receipt.event_kind='unsupported' AND receipt.normalized_event->>'externalMessageId'=e.external_message_id))
+ JOIN enquiry_forwarding_decisions policy ON policy.id=(enquiry_info_head(e.app_id,e.channel_id,'policy','policy')).id AND policy.decision='armed'
+ JOIN enquiry_notification_recipients copy ON copy.recipient_key='copy' AND copy.channel_id=e.channel_id
+ JOIN enquiry_forwarding_copy_contact() directory ON directory.staff_id=copy.staff_id AND directory.phone=copy.phone
+ JOIN staff_users staff ON staff.id=copy.staff_id AND staff.active
+ JOIN wa_property_references(trigger_event) ref ON ref.property_id=i.property_id
+ WHERE i.id=subject AND i.source='whatsapp' AND i.status NOT IN ('closed','resolved','spam') AND (i.public_listing_no IS NULL OR i.public_listing_no=ref.listing_no)
+ AND (EXISTS(SELECT 1 FROM whatsapp_property_enquiry_events pe WHERE pe.inquiry_id=i.id AND pe.event_id=e.id AND pe.property_id=i.property_id)
+      OR (i.intake_message_id=m.id AND e.inquiry_id=i.id AND NOT i.association_review AND NOT e.association_review))
+ AND m.direction::text='inbound' AND m.channel_id=e.channel_id AND m.woztell_member_id=e.member_id
+ AND e.origin='live_webhook' AND e.kind='customer_message' AND e.timing='fresh' AND e.identity_quality='provider_id' AND e.capture_mode IN ('active','observe') AND e.processing_state<>'suppressed'
+ AND e.occurred_at BETWEEN e.received_at-interval '15 minutes' AND e.received_at+interval '1 minute'
+ AND receipt.normalized_event->>'text'=m.text AND receipt.event_kind IN ('customer_message','unsupported') AND receipt.provider='woztell' AND receipt.origin='live_webhook' AND receipt.body_digest~'^[a-f0-9]{64}$'
+ AND receipt.projection_state IN ('projected','pending') AND receipt.block_reason IS NULL AND enquiry_forwarding_is_enabled(e.channel_id)
+ AND NOT EXISTS(SELECT 1 FROM enquiry_notification_recipients r WHERE r.phone IN (enquiry_notification_phone(e.member_id),enquiry_notification_phone(c.normalized_phone),enquiry_notification_phone(c.phone)) OR (r.channel_id=e.channel_id AND r.destination_reference=e.member_id))
+ AND NOT EXISTS(SELECT 1 FROM staff_users s WHERE s.active AND ARRAY[enquiry_notification_phone(e.member_id),enquiry_notification_phone(c.normalized_phone),enquiry_notification_phone(c.phone)] && ARRAY[enquiry_notification_phone(s.phone),enquiry_notification_phone(s.whatsapp)])
+ AND NOT EXISTS(SELECT 1 FROM staff_notification_internal_events x WHERE x.channel_id=e.channel_id AND x.member_id=e.member_id)
+$$;
+
+CREATE FUNCTION wa_queue_property_forward(subject uuid, trigger_event uuid, reviewer uuid DEFAULT NULL, expected_arm uuid DEFAULT NULL, expected_version integer DEFAULT NULL, expected_listing text DEFAULT NULL, expected_recipient uuid DEFAULT NULL, expected_property uuid DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE evidence record;
+BEGIN
+ PERFORM 1 FROM inquiries WHERE id=subject FOR UPDATE;
+ SELECT * INTO evidence FROM wa_property_forward_evidence(subject,trigger_event);
+ IF NOT FOUND THEN RETURN false; END IF;
+ IF reviewer IS NULL THEN
+   IF NOT evidence.automatic THEN RETURN false; END IF;
+ ELSIF evidence.arm_id IS DISTINCT FROM expected_arm OR evidence.copy_version IS DISTINCT FROM expected_version OR evidence.listing_no IS DISTINCT FROM expected_listing
+   OR evidence.copy_id IS DISTINCT FROM expected_recipient OR NOT EXISTS(SELECT 1 FROM inquiries i WHERE i.id=subject AND i.property_id=expected_property)
+   OR NOT EXISTS(SELECT 1 FROM whatsapp_enquiry_events e JOIN enquiry_notification_recipients r ON r.id=evidence.copy_id WHERE e.id=trigger_event AND enquiry_info_recipient_allowed(e.app_id,e.channel_id,r.phone))
+   OR EXISTS(SELECT 1 FROM enquiry_notification_recipients r WHERE r.id=evidence.copy_id AND wa_property_legacy_phone_attempt(subject,r.staff_id,r.phone) IS NOT NULL)
+   OR NOT EXISTS(SELECT 1 FROM staff_users s JOIN staff_roles r ON r.staff_user_id=s.id WHERE s.id=reviewer AND s.active AND r.role IN ('admin','manager')) THEN RETURN false; END IF;
+ IF EXISTS(SELECT 1 FROM staff_notification_attempts WHERE forwarding_inquiry_id=subject AND forwarding_recipient_id=evidence.copy_id)
+ OR EXISTS(SELECT 1 FROM ops_jobs WHERE idempotency_key='enquiry-forward:whatsapp:'||subject AND status IN ('queued','running')) THEN RETURN false; END IF;
+ INSERT INTO whatsapp_property_enquiry_events(inquiry_id,event_id,property_id,link_open_id)
+ SELECT id,trigger_event,property_id,evidence.link_open_id FROM inquiries WHERE id=subject ON CONFLICT DO NOTHING;
+ INSERT INTO whatsapp_property_forward_requests(inquiry_id,event_id,arm_id,approved_by,approved_recipient,recipient_version)
+ VALUES(subject,trigger_event,evidence.arm_id,reviewer,CASE WHEN reviewer IS NOT NULL THEN evidence.copy_id END,CASE WHEN reviewer IS NOT NULL THEN evidence.copy_version END) ON CONFLICT DO NOTHING;
+ IF NOT FOUND THEN RETURN false; END IF;
+ INSERT INTO ops_jobs(job_type,payload_version,payload,status,max_attempts,run_after,idempotency_key)
+ VALUES('woztell.enquiry.forward',2,jsonb_build_object('source','whatsapp','subjectId',subject,'triggerEventId',trigger_event),'queued',3,now(),'property-forward:'||subject);
+ RETURN true;
+END $$;
+
+CREATE VIEW whatsapp_property_forward_sources AS
+ SELECT q.inquiry_id,q.event_id,q.approved_by,q.approved_recipient,q.recipient_version,q.created_at,q.arm_id,f.listing_no,f.link_open_id
+ FROM whatsapp_property_forward_requests q CROSS JOIN LATERAL wa_property_forward_evidence(q.inquiry_id,q.event_id) f
+ WHERE f.arm_id=q.arm_id AND ((q.approved_by IS NULL AND f.automatic) OR (q.approved_by IS NOT NULL AND q.approved_recipient=f.copy_id AND q.recipient_version=f.copy_version));
+
+CREATE FUNCTION wa_associate_property_event(trigger_event uuid) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE e whatsapp_enquiry_events; m whatsapp_messages; ref record; matches uuid[]; picked uuid; primary_id uuid; needs_review boolean;
+BEGIN
+ SELECT * INTO e FROM whatsapp_enquiry_events WHERE id=trigger_event FOR UPDATE;
+ IF NOT FOUND OR e.origin<>'live_webhook' OR e.kind<>'customer_message' OR e.capture_mode NOT IN ('active','observe') OR e.processing_state='suppressed' THEN RETURN NULL; END IF;
+ SELECT * INTO m FROM whatsapp_messages WHERE id=e.message_id;
+ PERFORM 1 FROM whatsapp_conversations WHERE id=m.conversation_id AND contact_id=m.contact_id AND channel_id=e.channel_id AND woztell_member_id=e.member_id FOR UPDATE;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ primary_id:=e.inquiry_id;
+ needs_review:=EXISTS(SELECT 1 FROM regexp_matches(m.text,'EPWA:([^\s]+)','g') token WHERE NOT EXISTS(
+    SELECT 1 FROM whatsapp_link_opens o JOIN wa_property_references(e.id) verified ON verified.property_id::text=o.context_snapshot->>'propertyId'
+    WHERE o.reference_hash=encode(digest(token[1],'sha256'),'hex') AND o.channel_id=e.channel_id))
+    OR (m.text !~* '(https?://|www[.]|EPWA[[:space:]]*:)' AND EXISTS(SELECT 1 FROM regexp_matches(upper(m.text),'(?<![A-Z0-9])([A-Z][0-9]{6})(?![A-Z0-9])','g') code WHERE NOT EXISTS(SELECT 1 FROM wa_property_references(e.id) verified WHERE verified.listing_no=code[1])))
+    OR EXISTS(SELECT 1 FROM whatsapp_enquiry_reference_links l WHERE l.event_id=e.id AND NOT EXISTS(SELECT 1 FROM wa_property_references(e.id) verified WHERE verified.property_id=l.property_id));
+ FOR ref IN SELECT * FROM wa_property_references(e.id) LOOP
+   SELECT inquiry_id INTO picked FROM whatsapp_property_enquiry_events WHERE event_id=e.id AND property_id=ref.property_id;
+   IF NOT FOUND THEN
+     SELECT array_agg(id) INTO matches FROM inquiries WHERE source='whatsapp' AND conversation_id=m.conversation_id AND property_id=ref.property_id AND status NOT IN ('closed','resolved','spam');
+     IF cardinality(matches)>1 THEN needs_review:=true; CONTINUE; END IF;
+     picked:=matches[1];
+     IF picked IS NULL THEN
+       INSERT INTO inquiries(source,name,crm_contact_id,conversation_id,intake_message_id,property_id,public_listing_no,entry_point_type,placement_source,attribution_method,link_open_id,tracking_link_id,requested_staff_id,customer_message_at,webhook_received_at,service_state,association_review,effects_eligible,activation_id)
+       SELECT 'whatsapp',c.name,c.id,m.conversation_id,CASE WHEN primary_id IS NULL THEN m.id END,ref.property_id,ref.listing_no,coalesce(o.context_snapshot->>'entryPointType','reception'),coalesce(o.context_snapshot->>'placementSource',CASE WHEN portal.source='28hse' THEN '28hse' ELSE 'other' END),CASE WHEN o.id IS NULL THEN 'explicit_customer_statement' ELSE 'reference' END,o.id,o.link_id,coalesce((o.context_snapshot->>'requestedStaffId')::uuid,(portal.resolution->>'requestedStaffId')::uuid),e.occurred_at,e.received_at,'unmeasured',false,e.effects_eligible AND portal.source IS NULL,e.activation_id FROM crm_contacts c LEFT JOIN whatsapp_link_opens o ON o.id=ref.link_open_id LEFT JOIN LATERAL (SELECT l.source,l.resolution FROM whatsapp_enquiry_reference_links l WHERE l.event_id=e.id AND l.property_id=ref.property_id AND l.resolution->>'status'='resolved' ORDER BY l.ref_index LIMIT 1) portal ON true WHERE c.id=m.contact_id RETURNING id INTO picked;
+     END IF;
+     INSERT INTO whatsapp_property_enquiry_events VALUES(picked,e.id,ref.property_id,ref.link_open_id);
+     UPDATE whatsapp_enquiry_reference_links SET inquiry_id=picked,association_review=false WHERE event_id=e.id AND property_id=ref.property_id AND resolution->>'status'='resolved' AND resolution->'reasons'='[]'::jsonb;
+   END IF;
+   primary_id:=coalesce(primary_id,picked);
+   PERFORM wa_queue_property_forward(picked,e.id);
+ END LOOP;
+ IF primary_id IS NOT NULL AND e.inquiry_id IS NULL THEN
+   INSERT INTO whatsapp_enquiry_messages(message_id,event_id,inquiry_id,association_review) VALUES(m.id,e.id,primary_id,coalesce(needs_review,false)) ON CONFLICT DO NOTHING;
+   UPDATE whatsapp_enquiry_events SET inquiry_id=primary_id,association_review=coalesce(needs_review,false) WHERE id=e.id;
+ END IF;
+ IF needs_review THEN UPDATE whatsapp_enquiry_events SET association_review=true WHERE id=e.id; END IF;
+ RETURN primary_id;
+END $$;
+
+-- A queued property job owns forwarding for its enquiry. Legacy producers continue using
+-- the previous intake path whenever no property job exists.
+CREATE OR REPLACE FUNCTION enquiry_forwarding_intake_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_TABLE_NAME='crm_leads' THEN
+   IF NEW.source='website' THEN PERFORM enquiry_enqueue_forward('website',NEW.id); END IF;
+ ELSIF NEW.inquiry_id IS NOT NULL AND NEW.inquiry_id IS DISTINCT FROM OLD.inquiry_id
+   AND NOT EXISTS(SELECT 1 FROM whatsapp_property_enquiry_events q WHERE q.inquiry_id=NEW.inquiry_id AND q.event_id=NEW.id) THEN
+   PERFORM enquiry_enqueue_forward('whatsapp',NEW.inquiry_id,NEW.channel_id);
+ END IF;
+ RETURN NEW;
+END $$;
+
+-- Record the existing portal interpreter's evidence before resolving all offerings by
+-- property. This also allows links from two portals to reuse the same open enquiry.
+CREATE FUNCTION wa_associate_property_portal(trigger_event uuid,receipt uuid,p_interpretation uuid,refs jsonb) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE primary_id uuid; conversation uuid;
+BEGIN
+ SELECT m.conversation_id INTO conversation FROM whatsapp_enquiry_events e JOIN whatsapp_messages m ON m.id=e.message_id
+ JOIN whatsapp_inbound_receipts r ON r.id=receipt AND r.channel_id=e.channel_id AND r.member_id=e.member_id AND r.app_id=e.app_id AND r.identity_key=e.external_message_id
+ JOIN whatsapp_portal_interpretations pi ON pi.id=p_interpretation AND pi.receipt_id=r.id
+ WHERE e.id=trigger_event AND e.origin='live_webhook' AND e.kind='customer_message' AND m.direction::text='inbound' AND m.woztell_member_id=e.member_id AND m.channel_id=e.channel_id FOR UPDATE OF e;
+ IF NOT FOUND OR jsonb_typeof(refs)<>'array' OR jsonb_array_length(refs) NOT BETWEEN 1 AND 1000 THEN RETURN NULL; END IF;
+ IF EXISTS(SELECT 1 FROM whatsapp_enquiry_reference_links WHERE event_id=trigger_event) THEN
+    RETURN wa_associate_property_event(trigger_event);
+ END IF;
+ BEGIN
+   INSERT INTO whatsapp_enquiry_reference_links(event_id,ref_index,receipt_id,interpretation_id,conversation_id,reference_key,source,scope_id,external_listing_id,deal_type,property_id,association_review,resolution)
+   SELECT trigger_event,ordinality-1,receipt,p_interpretation,conversation,item->>'referenceKey',item->>'source',item->>'scopeId',item->>'externalListingId',item->>'dealType',(item->>'propertyId')::uuid,true,item
+   FROM jsonb_array_elements(refs) WITH ORDINALITY AS items(item,ordinality);
+   primary_id:=wa_associate_property_event(trigger_event);
+   IF primary_id IS NOT NULL THEN RETURN primary_id; END IF;
+   RAISE EXCEPTION USING ERRCODE='PWR01',MESSAGE='no verified offering';
+ EXCEPTION WHEN SQLSTATE 'PWR01' THEN
+   RETURN wa_associate_no_link(trigger_event,receipt,p_interpretation,refs);
+ END;
+END $$;

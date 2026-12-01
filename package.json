@@ -64,6 +64,7 @@
     "test:old-site": "node --test src/lib/mls/estate-resolver.test.mjs src/lib/mls/importer-sync.test.mjs scripts/property-sync/old-site-sync.test.mjs scripts/property-sync/backfill-old-site-agents.test.mjs scripts/property-sync/backfill-old-site-locations.test.mjs scripts/property-sync/refresh-estate-stats.test.mjs",
     "test:legal": "node --test src/routes/legal-pages.contract.test.mjs",
     "test:a11y": "playwright test",
+    "acceptance:property-followup": "node scripts/test-property-followup-browser.mjs",
     "acceptance:whatsapp-link-handoff": "node scripts/test-whatsapp-link-handoff-browser.ts",
     "acceptance:whatsapp-no-link:synthetic": "node scripts/test-whatsapp-no-link-synthetic-browser.mjs",
     "acceptance:public:synthetic": "node scripts/test-public-synthetic-browser.mjs",

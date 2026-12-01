@@ -1,3 +1,4 @@
+import { PropertyFollowup } from "./whatsapp/PropertyFollowup";
 import { EnquiryResolutionPanel } from "@/components/admin/whatsapp/EnquiryResolutionPanel";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
@@ -15,12 +16,14 @@ export function WhatsappEnquiryContext({
   selectedId,
   onSelect,
   hideHeading = false,
+  propertyReviewCurrent,
 }: {
   conversationId: string;
   refreshKey?: string;
   selectedId: string;
   onSelect: (id: string) => void;
   hideHeading?: boolean;
+  propertyReviewCurrent?: () => boolean;
 }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof getWhatsappAssignment>> | null>(
     null,
@@ -154,6 +157,11 @@ export function WhatsappEnquiryContext({
                 {" · "}
                 {e.review ? "需要核實關聯" : "已有關聯"}
               </p>
+              {propertyReviewCurrent &&
+                e.property &&
+                (e.id === selectedId || (!selectedId && episodes.length === 1)) && (
+                  <PropertyFollowup key={e.id} inquiryId={e.id} current={propertyReviewCurrent} />
+                )}
               {e.review ? (
                 <button type="button" className="underline" onClick={() => setResolutionId(e.id)}>
                   查看及修正本次查詢

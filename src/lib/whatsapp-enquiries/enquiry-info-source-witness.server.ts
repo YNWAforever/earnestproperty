@@ -5,7 +5,7 @@ import { SOURCE_28HSE } from "../mls/source-contract.mjs";
 import { ENQUIRY_ROUTING_APPROVAL, ENQUIRY_ROUTING_PHOTO_SHA256 } from "./enquiry-routing.mjs";
 
 export type EnquiryInfoSourceWitness = { version: 1; hash: string; salesHash: string };
-type Subject = { source: "website" | "whatsapp"; subjectId: string };
+type Subject = { source: "website" | "whatsapp"; subjectId: string; triggerEventId?: string };
 type SnapshotSql = "t.routing_snapshot" | "d.snapshot";
 
 export function parseEnquiryInfoSourceWitness(value: unknown): EnquiryInfoSourceWitness | null {
@@ -39,6 +39,7 @@ function sourceHashSql(
   source: string,
   subjectId: string,
   config: readonly [string, string, string],
+  triggerEventId?: string,
 ) {
   const [approval, photo, portalSource] = config;
   return `(WITH witness_input AS (SELECT ${source} AS source,${subjectId} AS subject_id),
@@ -61,13 +62,18 @@ function sourceHashSql(
       e.member_id,e.external_message_id,e.capture_mode,e.timing,e.identity_quality,
       e.processing_state='suppressed' AS event_suppressed,
       w.channel_id,w.woztell_member_id,w.contact_id AS conversation_contact_id,
-      o.context_snapshot,enquiry_forwarding_whatsapp_eligible(i.id,w.channel_id) AS eligible
+      o.context_snapshot,${triggerEventId ? "true" : "enquiry_forwarding_whatsapp_eligible(i.id,w.channel_id)"} AS eligible
     FROM inquiries i CROSS JOIN witness_input x
-    JOIN whatsapp_messages m ON m.id=i.intake_message_id AND m.conversation_id=i.conversation_id
-    JOIN whatsapp_enquiry_events e ON e.message_id=m.id AND e.inquiry_id=i.id
+    ${
+      triggerEventId
+        ? `JOIN whatsapp_property_forward_sources pf ON pf.inquiry_id=i.id AND pf.event_id=${triggerEventId}
+      JOIN whatsapp_enquiry_events e ON e.id=pf.event_id JOIN whatsapp_messages m ON m.id=e.message_id AND m.conversation_id=i.conversation_id`
+        : `JOIN whatsapp_messages m ON m.id=i.intake_message_id AND m.conversation_id=i.conversation_id
+    JOIN whatsapp_enquiry_events e ON e.message_id=m.id AND e.inquiry_id=i.id`
+    }
     JOIN whatsapp_conversations w ON w.id=i.conversation_id
     LEFT JOIN crm_contacts c ON c.id=i.crm_contact_id
-    LEFT JOIN whatsapp_link_opens o ON o.id=i.link_open_id AND o.channel_id=w.channel_id
+    LEFT JOIN whatsapp_link_opens o ON o.id=${triggerEventId ? "pf.link_open_id" : "i.link_open_id"} AND o.channel_id=w.channel_id
     WHERE x.source='whatsapp' AND i.id=x.subject_id ORDER BY e.received_at,e.id LIMIT 1
   ), witness_references AS (
     SELECT r.event_id,r.ref_index,r.property_id,r.deal_type,r.resolution,r.source,r.scope_id,r.external_listing_id
@@ -134,8 +140,13 @@ function sourceHashSql(
 
 export async function loadEnquiryInfoSourceWitness(subject: Subject, query = queryRows) {
   const [row] = await query(
-    `SELECT ${sourceHashSql("$1::text", "$2::uuid", ["$3::text", "$4::text", "$5::text"])} AS witness`,
-    [subject.source, subject.subjectId, ...enquiryInfoSourceWitnessParams],
+    `SELECT ${sourceHashSql("$1::text", "$2::uuid", ["$3::text", "$4::text", "$5::text"], subject.triggerEventId ? "$6::uuid" : undefined)} AS witness`,
+    [
+      subject.source,
+      subject.subjectId,
+      ...enquiryInfoSourceWitnessParams,
+      ...(subject.triggerEventId ? [subject.triggerEventId] : []),
+    ],
   );
   const witness = parseEnquiryInfoSourceWitness(row?.witness);
   if (!witness) throw Error("ENQUIRY_INFO_SOURCE_WITNESS_UNAVAILABLE");
@@ -143,14 +154,14 @@ export async function loadEnquiryInfoSourceWitness(subject: Subject, query = que
 }
 
 /** Run in the final UPDATE statement AFTER separate policy/identity/subject lock statements. */
-export function enquiryInfoSourceWitnessSql(snapshot: SnapshotSql) {
+export function enquiryInfoSourceWitnessSql(snapshot: SnapshotSql, propertyEvent = false) {
   if (snapshot !== "t.routing_snapshot" && snapshot !== "d.snapshot")
     throw Error("INVALID_SNAPSHOT_SQL");
   return `(SELECT ${snapshot}#>'{sourceWitness,version}'='1'::jsonb
     AND ${snapshot}#>>'{sourceWitness,hash}'=fresh.value->>'hash'
     AND (${snapshot}->>'recipientKind'<>'sales' OR
       ${snapshot}#>>'{sourceWitness,salesHash}'=fresh.value->>'salesHash')
-    FROM LATERAL (SELECT ${sourceHashSql(`(${snapshot}->>'source')`, `(${snapshot}->>'subjectId')::uuid`, ["$9::text", "$10::text", "$11::text"])} AS value) fresh)`;
+    FROM LATERAL (SELECT ${sourceHashSql(`(${snapshot}->>'source')`, `(${snapshot}->>'subjectId')::uuid`, ["$9::text", "$10::text", "$11::text"], propertyEvent ? `(${snapshot}->>'triggerEventId')::uuid` : undefined)} AS value) fresh)`;
 }
 
 /** A post-resolver fingerprint alone could bless an already stale route. Sandwich the

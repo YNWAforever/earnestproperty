@@ -17,7 +17,7 @@ export async function forwardingCoversSubject(
 ) {
   if (!(await forwardingSchemaAvailable(query))) return false;
   const rows = await query(
-    "SELECT id FROM ops_jobs WHERE job_type=$1 AND idempotency_key=$2 AND payload->>'source'=$3 AND payload->>'subjectId'=$4 LIMIT 1",
+    "SELECT id FROM ops_jobs WHERE job_type=$1 AND (idempotency_key=$2 OR ($3='whatsapp' AND payload_version=2 AND idempotency_key='property-forward:'||$4)) AND payload->>'source'=$3 AND payload->>'subjectId'=$4 LIMIT 1",
     [ENQUIRY_FORWARD_JOB, forwardingSubjectKey(source, subjectId), source, subjectId],
   );
   return rows.length > 0;

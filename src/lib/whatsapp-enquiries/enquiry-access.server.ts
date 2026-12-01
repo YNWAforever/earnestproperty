@@ -115,7 +115,7 @@ export async function readEnquiryMessages(
        JOIN whatsapp_messages m ON m.id=em.message_id AND m.direction='inbound'
        LEFT JOIN whatsapp_enquiry_reference_links ref
          ON ref.event_id=em.event_id AND ref.inquiry_id=$1::uuid
-       WHERE (em.inquiry_id=$1::uuid OR ref.inquiry_id=$1::uuid)
+       WHERE (em.inquiry_id=$1::uuid OR ref.inquiry_id=$1::uuid ${process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED === "true" ? "OR EXISTS(SELECT 1 FROM whatsapp_property_enquiry_events pe WHERE pe.event_id=em.event_id AND pe.inquiry_id=$1::uuid)" : ""})
          AND wa_can_read_enquiry($2::uuid,$1::uuid)
        ORDER BY m.created_at DESC,m.id DESC LIMIT 50`,
     [inquiryId, actor.staffId],

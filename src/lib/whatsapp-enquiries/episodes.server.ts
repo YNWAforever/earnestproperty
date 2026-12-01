@@ -18,7 +18,20 @@ export async function observeEpisode(eventId: string, query = queryRows) {
   const text = String(event.text ?? "");
   const parsed = extractReferences(text);
   const portal = parsePortalEnquiry(text);
+  if (
+    process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED === "true" &&
+    (parsed.references.length || /\b[A-Z]\d{6}\b/i.test(text)) &&
+    !hasUntrustedStaffOverride(text)
+  ) {
+    const [property] = await query("SELECT wa_associate_property_event($1::uuid) inquiry_id", [
+      eventId,
+    ]);
+    if (property?.inquiry_id) return property.inquiry_id;
+  }
   const invalid =
+    (process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED === "true" &&
+      /\b[A-Z]\d{6}\b/i.test(text) &&
+      !parsed.references.length) ||
     parsed.invalid ||
     parsed.references.length > 1 ||
     portal.references.length > 0 ||

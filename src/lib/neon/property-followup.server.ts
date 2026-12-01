@@ -1,0 +1,76 @@
+import "@tanstack/react-start/server-only";
+import { queryRows } from "./db.server";
+
+/** Preview is read-only. Approval repeats these checks inside the queue transaction. */
+export async function previewPropertyFollowup(inquiryId: string) {
+  const [row] = await queryRows(
+    `SELECT i.public_listing_no, c.name_zh, e.id AS event_id, i.property_id, r.id AS recipient_id, f.arm_id, f.copy_version, f.listing_no,
+    coalesce(a.dispatch_state::text,wa_property_legacy_phone_attempt(i.id,r.staff_id,r.phone)) AS dispatch_state, a.safe_error, q.inquiry_id IS NOT NULL AS requested, job.status AS job_status, EXISTS(SELECT 1 FROM ops_jobs j WHERE j.idempotency_key='enquiry-forward:whatsapp:'||i.id AND j.status IN ('queued','running')) AS pending,
+    enquiry_info_recipient_allowed(e.app_id,e.channel_id,r.phone) AS allowed
+    FROM inquiries i JOIN enquiry_notification_recipients r ON r.recipient_key='copy' JOIN staff_users c ON c.id=r.staff_id
+    LEFT JOIN whatsapp_property_forward_requests q ON q.inquiry_id=i.id
+    LEFT JOIN ops_jobs job ON job.idempotency_key='property-forward:'||q.inquiry_id
+    LEFT JOIN staff_notification_attempts a ON a.forwarding_inquiry_id=i.id AND a.forwarding_recipient_id=r.id
+    LEFT JOIN LATERAL (SELECT ev.* FROM whatsapp_enquiry_events ev WHERE ev.message_id=i.intake_message_id AND ev.inquiry_id=i.id
+      UNION ALL SELECT ev.* FROM whatsapp_property_enquiry_events pe JOIN whatsapp_enquiry_events ev ON ev.id=pe.event_id WHERE pe.inquiry_id=i.id ORDER BY received_at,id LIMIT 1) e ON true
+    LEFT JOIN LATERAL wa_property_forward_evidence(i.id,e.id) f ON true
+    WHERE i.id=$1::uuid AND i.source='whatsapp' AND i.property_id IS NOT NULL`,
+    [inquiryId],
+  );
+  const listing = String(row?.listing_no ?? row?.public_listing_no ?? "");
+  const target =
+    row?.arm_id && row?.allowed && !row?.requested && !row?.pending && !row?.dispatch_state
+      ? {
+          eventId: String(row.event_id),
+          recipientId: String(row.recipient_id),
+          propertyId: String(row.property_id),
+          armId: String(row.arm_id),
+          version: Number(row.copy_version),
+          listing,
+        }
+      : null;
+  return {
+    listing,
+    recipient: String(row?.name_zh ?? ""),
+    target,
+    state: row?.dispatch_state
+      ? String(row.dispatch_state)
+      : row?.requested
+        ? ["queued", "running"].includes(String(row.job_status))
+          ? "queued"
+          : "unavailable"
+        : row?.pending
+          ? "queued"
+          : target
+            ? "ready"
+            : "unavailable",
+    reason: row?.safe_error ? String(row.safe_error) : null,
+  };
+}
+export async function approvePropertyFollowup(
+  inquiryId: string,
+  actor: string,
+  target: {
+    eventId: string;
+    armId: string;
+    version: number;
+    listing: string;
+    recipientId: string;
+    propertyId: string;
+  },
+) {
+  const [row] = await queryRows(
+    "SELECT wa_queue_property_forward($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::integer,$6::text,$7::uuid,$8::uuid) AS queued",
+    [
+      inquiryId,
+      target.eventId,
+      actor,
+      target.armId,
+      target.version,
+      target.listing,
+      target.recipientId,
+      target.propertyId,
+    ],
+  );
+  return row?.queued === true;
+}

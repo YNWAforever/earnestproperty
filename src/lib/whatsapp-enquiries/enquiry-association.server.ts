@@ -112,7 +112,23 @@ export async function associatePortalEnquiry(
       if (!snapshot) throw error;
     }
   }
-  const refs = snapshot.resolution.map((result) => ({
+  // The original parser retains a review warning for a multi-link message. Recheck
+  // each scoped offering independently when multiplicity is the only conflict.
+  const perProperty = process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED === "true";
+  const interpretation = snapshot.interpretation;
+  const matches =
+    perProperty &&
+    interpretation.references.length > 1 &&
+    interpretation.warnings.every((w) =>
+      ["multiple_references", "propertyhk_shape_unverified", "unverified_28hse_shape"].includes(w),
+    )
+      ? await resolvePortalReferences(
+          { ...interpretation, requiresReview: false },
+          { channelId: event.channel_id, at: new Date(event.received_at).toISOString() },
+          makePortalResolutionPorts(query),
+        )
+      : snapshot.resolution;
+  const refs = matches.map((result) => ({
     referenceKey: referenceKey(event.channel_id, result),
     source: result.reference.source,
     scopeId: result.snapshot.scopeId,
@@ -126,8 +142,14 @@ export async function associatePortalEnquiry(
     snapshot: result.snapshot,
   }));
   if (refs.length === 0) return review;
+  const propertyFollowup =
+    perProperty &&
+    (refs.some((r) => r.status === "resolved" && r.reasons.length === 0) ||
+      /EPWA:/.test(event.text));
   const [associated] = await query<{ inquiry_id: string | null }>(
-    "SELECT wa_associate_no_link($1::uuid,$2::uuid,$3::uuid,$4::jsonb) AS inquiry_id",
+    propertyFollowup
+      ? "SELECT wa_associate_property_portal($1::uuid,$2::uuid,$3::uuid,$4::jsonb) AS inquiry_id"
+      : "SELECT wa_associate_no_link($1::uuid,$2::uuid,$3::uuid,$4::jsonb) AS inquiry_id",
     [eventId, receipt.id, snapshot.id, JSON.stringify(refs)],
   );
   return {
