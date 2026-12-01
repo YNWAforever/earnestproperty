@@ -229,12 +229,44 @@ try {
     ).toBe(true);
     expect(stacks.body).not.toContain("Variable");
   });
+  for (const width of [390, 1280]) {
+    await check(
+      `property follow-up preview for two enquiries at ${width}px`,
+      width,
+      async (page) => {
+        await page
+          .context()
+          .addInitScript(() => sessionStorage.setItem("no-link-fixture-two-enquiries", "true"));
+        await open(page, url(ids.a));
+        await reveal(page, "查詢跟進");
+        const region = page
+          .getByRole("region", { name: "查詢及分派證據" })
+          .filter({ visible: true });
+        const choices = region.getByRole("combobox");
+        await expect(choices.getByRole("option")).toHaveCount(3);
+        const review = region.getByRole("button", { name: "核對樓盤跟進通知" });
+        await expect(review).toHaveCount(0);
+        for (const [index, listing] of [
+          [1, "A074714"],
+          [2, "A074715"],
+        ]) {
+          await choices.selectOption({ index });
+          await expect(region.getByText(/· 張秋 ·/)).toHaveCount(0);
+          await review.click();
+          await expect(region.getByText(`${listing} · 張秋 · 可補發`)).toBeVisible();
+          await expect(region.getByRole("button", { name: /批准補發/ })).toHaveCount(0);
+        }
+      },
+      "manager",
+    );
+  }
   await check("verified staff names replace ordinary UUIDs", 1280, async (page) => {
     await open(page, url(ids.a));
     await reveal(page, "查詢跟進");
     const evidence = page.getByRole("region", { name: "查詢及分派證據" });
     await expect(evidence).toContainText("已確認負責人：合成同事甲");
     await expect(evidence).toContainText("指定同事：合成同事甲");
+    await expect(evidence.getByRole("button", { name: "核對樓盤跟進通知" })).toHaveCount(0);
     await expect(evidence).not.toContainText(ids.staff);
     await expect(evidence).toContainText("分派：已確認");
     await expect(evidence).not.toContainText("尚未執行自動分派");

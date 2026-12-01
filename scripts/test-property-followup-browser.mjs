@@ -16,7 +16,7 @@ const bundle = await build({
     import {PropertyFollowup} from './src/components/admin/whatsapp/PropertyFollowup';
     const root=createRoot(document.getElementById('root'));
     window.selectEnquiry=(id)=>root.render(<PropertyFollowup key={id} inquiryId={id} current={()=>true}/>);
-    window.selectEnquiry('C010698');`,
+    window.selectEnquiry('Z700111');`,
   },
   plugins: [
     {
@@ -45,20 +45,20 @@ try {
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const review = page.getByRole("button", { name: "核對樓盤跟進通知" });
     await review.click();
-    await expect(page.getByRole("button", { name: "批准補發 C010698 給張秋" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "批准補發 Z700111 給張秋" })).toBeVisible();
     assert.deepEqual(await page.evaluate(() => window.approved), []);
-    await page.evaluate(() => window.selectEnquiry("B069572"));
-    await expect(page.getByText("批准補發 C010698 給張秋")).toHaveCount(0);
+    await page.evaluate(() => window.selectEnquiry("Z700222"));
+    await expect(page.getByText("批准補發 Z700111 給張秋")).toHaveCount(0);
     await review.click();
-    await page.getByRole("button", { name: "批准補發 B069572 給張秋" }).click();
-    await expect(page.getByText("B069572 · 張秋 · 已排期")).toBeVisible();
-    assert.deepEqual(await page.evaluate(() => window.approved), ["B069572"]);
+    await page.getByRole("button", { name: "批准補發 Z700222 給張秋" }).click();
+    await expect(page.getByText("Z700222 · 張秋 · 已排期")).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => window.approved), ["Z700222"]);
     await page.evaluate(() => {
       window.previewOnly = true;
-      window.selectEnquiry("C010698");
+      window.selectEnquiry("Z700111");
     });
     await review.click();
-    await expect(page.getByText("C010698 · 張秋 · 可補發")).toBeVisible();
+    await expect(page.getByText("Z700111 · 張秋 · 可補發")).toBeVisible();
     await expect(page.getByRole("button", { name: /批准補發/ })).toHaveCount(0);
     await page.close();
     console.log(`PASS per-property approval at ${width}px`);
