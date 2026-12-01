@@ -23,6 +23,32 @@ import {
 } from "./job-handlers.server.ts";
 import * as jobsServer from "./jobs.server.ts";
 
+test("staff audit category filters before limiting and preserves unfiltered audits", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { listAuditLogs } = await import("./audit.server.ts");
+  const db = new PGlite();
+  const query = async (sql, params) => (await db.query(sql, params)).rows;
+  try {
+    await db.exec(`CREATE TABLE ops_audit_logs (id uuid, actor_staff_id uuid, permission text, action text, resource_type text, resource_id text, outcome text, request_id uuid, metadata jsonb, created_at timestamptz);
+      INSERT INTO ops_audit_logs (id,action,created_at) SELECT gen_random_uuid(), CASE WHEN n<=2 THEN 'staff.invite' ELSE 'job.retry' END, now()+n*interval '1 second' FROM generate_series(1,8) n;`);
+    assert.deepEqual(
+      (await listAuditLogs({ limit: 5 }, query)).rows.map((row) => row.action),
+      Array(5).fill("job.retry"),
+    );
+    const staff = await listAuditLogs({ limit: 1, category: "staff" }, query);
+    assert.equal(staff.rows[0].action, "staff.invite");
+    const next = await listAuditLogs(
+      { limit: 1, category: "staff", cursor: staff.nextCursor },
+      query,
+    );
+    assert.equal(next.rows[0].action, "staff.invite");
+    assert.notEqual(next.rows[0].id, staff.rows[0].id);
+    assert.equal(next.nextCursor, null);
+  } finally {
+    await db.close();
+  }
+});
+
 test("permission matrix defaults to deny", () => {
   assert.equal(hasPermission(["agent"], "system.health.read"), true);
   assert.equal(hasPermission(["agent"], "system.jobs.retry"), false);

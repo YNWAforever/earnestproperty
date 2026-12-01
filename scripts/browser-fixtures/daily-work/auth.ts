@@ -9,7 +9,7 @@ let auth = {
   signOut: async () => {},
 };
 export function changeActor(id: string) {
-  if (auth.user.id === id) return;
+  // Auth can publish a new user object for the same account after renewing a session.
   auth = { ...auth, user: { ...auth.user, id } };
   for (const listener of listeners) listener();
 }

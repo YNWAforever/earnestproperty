@@ -12,6 +12,7 @@ const auditQuerySchema = z
     limit: z.coerce.number().int().min(1).max(100).default(20),
     outcome: z.enum(["success", "failure", "denied"]).optional(),
     action: z.string().min(1).max(100).optional(),
+    category: z.literal("staff").optional(),
     requestId: z.string().uuid().optional(),
   })
   .strict();

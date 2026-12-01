@@ -123,6 +123,10 @@ const media = ["屋苑正面", "屋苑花園", "屋苑會所"].map((alt_text, in
   owner_id: estateId,
   alt_text,
 }));
+export async function fetchAdminEstateFaqs({ data }: { data: { id: string } }) {
+  const scope = data.id === estateId ? `estate:${estate.slug}` : null;
+  return { scope, faqs: faqs.filter((faq) => faq.scope === scope) };
+}
 export async function fetchAdminCms() {
   return { estates: [estate], articles: [article], faqs, faqGroups: [] };
 }
@@ -153,9 +157,10 @@ export async function fetchAdminAiKnowledgeStatus() {
 }
 export async function saveAdminFaq({ data }: { data: Row }) {
   adminFaqSchema.parse(data);
-  faqs.push({ ...data, id: `faq-${faqs.length + 1}`, created_at: null });
+  const id = crypto.randomUUID();
+  faqs.push({ ...data, id, published: true, created_at: null });
   saves.push({ faq: data });
-  return { id: `faq-${faqs.length}` };
+  return { id };
 }
 export const checkAdminFaqConflicts = async () => ({ existing: [], archived: [] });
 export const deleteAdminFaq = async ({ data }: { data: unknown }) => {

@@ -158,6 +158,7 @@ test("Overview reads operational sources independently without polling", () => {
   );
   assert.match(overview, /role="alert"/);
   assert.match(overview, /重新整理/);
+  assert.match(overview, /fetchOperationsAudit\(\{ limit: 5, category: "staff" \}\)/);
   assert.match(overview, /entry\.action\.startsWith\("staff\."\)/);
   assert.match(overview, /function staffActivityLabel\(action: string\)/);
   assert.doesNotMatch(overview, /\{entry\.action\}/);
@@ -645,9 +646,8 @@ test("admin routes expose functional workflows, not only read-only tables", () =
   assert.match(listingRoute, /sequence.current === request/);
   const listingTable = read("src/components/admin/AdminPropertyTable.tsx");
   assert.match(listingRoute, /<AdminPropertyTable\s/);
-  assert.match(listingTable, /className="hidden [^"]*lg:block"/);
+  // The browser suite checks the active layout and preserved selection across a resize.
   assert.match(listingTable, /<table\s/);
-  assert.match(listingTable, /className="[^"]*lg:hidden"/);
   assert.match(listingTable, /<article\s/);
   assert.match(listingRoute, /data.total/);
   assert.match(listingEditRoute, /AdminPropertyWorkspace/);

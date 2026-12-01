@@ -82,19 +82,27 @@ export const Route = createFileRoute("/admin/transactions")({
 function AdminTransactions({ identity }: { identity: string }) {
   const isWorkspaceCurrent = useStaffWorkspaceCurrent(identity);
   const { user } = useNeonAuth();
-  const { session: staffSession } = useStaffSession(user?.id ?? null);
+  const userId = user?.id ?? null;
+  const { session: staffSession } = useStaffSession(userId);
   const canSeeFinance =
     staffSession?.status === "ok" &&
     (staffSession.roles.includes("admin") || staffSession.roles.includes("manager"));
   const [rows, setRows] = useState<AdminTransactionRow[] | null>(null);
   const [estates, setEstates] = useState<Estate[]>([]);
   const [filters, setFilters] = useState<TransactionFilters>(defaultFilters);
+  const [query, setQuery] = useState(defaultFilters.q);
+  useEffect(() => {
+    if (query === filters.q) return;
+    const timer = window.setTimeout(() => setFilters((current) => ({ ...current, q: query })), 300);
+    return () => window.clearTimeout(timer);
+  }, [query, filters.q]);
+  const [estateError, setEstateError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingRows, setLoadingRows] = useState(false);
   const requestIdRef = useRef(0);
 
   const refreshTransactions = useCallback(async () => {
-    if (!user || !isWorkspaceCurrent()) return;
+    if (!userId || !isWorkspaceCurrent()) return;
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setLoadingRows(true);
@@ -111,18 +119,18 @@ function AdminTransactions({ identity }: { identity: string }) {
     } finally {
       if (isWorkspaceCurrent() && requestId === requestIdRef.current) setLoadingRows(false);
     }
-  }, [filters, user, isWorkspaceCurrent]);
+  }, [filters, userId, isWorkspaceCurrent]);
 
   useEffect(() => {
-    if (!user || !isWorkspaceCurrent()) return;
+    if (!userId || !isWorkspaceCurrent()) return;
     fetchAdminEstateOptions()
       .then((data) => {
         if (isWorkspaceCurrent()) setEstates(data as Estate[]);
       })
       .catch((err) => {
-        if (isWorkspaceCurrent()) setError(err instanceof Error ? err.message : String(err));
+        if (isWorkspaceCurrent()) setEstateError(err instanceof Error ? err.message : String(err));
       });
-  }, [user, isWorkspaceCurrent]);
+  }, [userId, isWorkspaceCurrent]);
 
   useEffect(() => {
     refreshTransactions();
@@ -146,8 +154,8 @@ function AdminTransactions({ identity }: { identity: string }) {
         filters={
           <>
             <Input
-              value={filters.q}
-              onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
               placeholder="搜尋屋苑"
               aria-label="搜尋成交"
               className="h-11 w-full sm:w-56 lg:h-9"
@@ -229,6 +237,7 @@ function AdminTransactions({ identity }: { identity: string }) {
         }
       />
 
+      {estateError ? <AdminError message={`屋苑篩選未能載入：${estateError}`} /> : null}
       {error ? <AdminError message={error} /> : null}
       {loadingRows && !rows ? <Skeleton className="h-72 w-full" /> : null}
       {rows && rows.length === 0 ? (

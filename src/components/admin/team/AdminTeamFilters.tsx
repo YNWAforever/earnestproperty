@@ -12,6 +12,8 @@ import {
 } from "@/components/ui/select";
 import type { AdminTeamFilterState } from "@/lib/neon/admin-team.types";
 import type { StaffRole } from "@/lib/neon/auth.server";
+import { STAFF_ROLES } from "@/lib/control-plane/role-permissions";
+import { teamRoleLabel } from "./AdminTeamStatusBadge";
 
 export type TeamFilters = { q: string; role?: StaffRole; state?: AdminTeamFilterState };
 
@@ -60,9 +62,11 @@ export function AdminTeamFilters({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部角色</SelectItem>
-            <SelectItem value="admin">管理員</SelectItem>
-            <SelectItem value="manager">主管</SelectItem>
-            <SelectItem value="agent">經紀</SelectItem>
+            {STAFF_ROLES.map((role) => (
+              <SelectItem key={role} value={role}>
+                {teamRoleLabel(role)}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>

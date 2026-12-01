@@ -133,8 +133,9 @@ function AdminTeam() {
   const [team, setTeam] = useState<AdminTeamList | null>(null);
   const [detail, setDetail] = useState<AdminTeamMemberDetail | null>(null);
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
   const [forbidden, setForbidden] = useState(false);
@@ -236,6 +237,7 @@ function AdminTeam() {
   const loadDetail = useCallback(
     async (staffId: string) => {
       const request = detailRequestRef.current.begin();
+      setDetailError(null);
       setSelectedMemberId(staffId);
       detailRef.current = null;
       setDetail(null);
@@ -245,7 +247,6 @@ function AdminTeam() {
         if (!detailRequestRef.current.isCurrent(request)) return;
         detailRef.current = nextDetail;
         setDetail(nextDetail);
-        setError(null);
       } catch (reason) {
         if (!detailRequestRef.current.isCurrent(request)) return;
         if (serverErrorStatus(reason) === 404) {
@@ -255,9 +256,13 @@ function AdminTeam() {
           pendingDetailUrlRef.current = true;
           requestedMemberRef.current = null;
           replaceSearch({ ...search, member: undefined });
+          toast.error(safeError(reason));
           void loadTeam();
+        } else {
+          setDetailError(
+            serverErrorStatus(reason) ? safeError(reason) : "未能載入成員詳情，請重試。",
+          );
         }
-        setError(safeError(reason));
       } finally {
         if (detailRequestRef.current.isCurrent(request)) setDetailLoading(false);
       }
@@ -272,6 +277,7 @@ function AdminTeam() {
       setDetail(null);
       setDetailLoading(false);
       setSelectedMemberId(null);
+      setDetailError(null);
       closeConfirmation(false);
       if (syncUrl) {
         pendingDetailUrlRef.current = true;
@@ -592,7 +598,7 @@ function AdminTeam() {
           ).map(([label, count]) => (
             <div className="rounded-lg border bg-card p-3" key={label}>
               <p className="text-xs text-muted-foreground">{label}</p>
-              <p className="mt-1 text-2xl font-semibold">{count}</p>
+              <p className="mt-1 text-2xl font-semibold">{team ? count : "—"}</p>
             </div>
           ))}
         </div>
@@ -649,12 +655,12 @@ function AdminTeam() {
               </div>
             ) : null}
           </>
-        ) : (
+        ) : team ? (
           <AdminEmptyState
             title="找不到團隊成員"
             description="調整搜尋或篩選條件，或在你有權限時邀請新成員。"
           />
-        )}
+        ) : null}
       </div>
       <AdminDetailPanel
         description="帳戶身份、存取權與安全活動。"
@@ -666,6 +672,17 @@ function AdminTeam() {
       >
         {detailLoading && !detail ? (
           <Skeleton className="h-72 w-full" />
+        ) : detailError && selectedMemberId ? (
+          <div className="space-y-2">
+            <AdminError message={detailError} />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void loadDetail(selectedMemberId)}
+            >
+              重新載入成員詳情
+            </Button>
+          </div>
         ) : detail ? (
           <AdminTeamDetailPanel
             canManage={canManage}

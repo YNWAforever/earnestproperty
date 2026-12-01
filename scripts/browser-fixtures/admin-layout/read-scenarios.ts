@@ -8,6 +8,7 @@ export const fetchAdminPage = read("page", base.fetchAdminPage, (value) => ({
   total: 0,
   nextCursor: null,
 }));
+export const fetchAdminEstateFaqs = read("estate-faqs", base.fetchAdminEstateFaqs);
 export const fetchAdminCms = read("cms", base.fetchAdminCms, (value) => ({
   ...value,
   estates: [],
@@ -37,6 +38,7 @@ export const fetchAdminTransaction = read("transaction", base.fetchAdminTransact
 export const fetchAdminCrmSegments = read("segments", base.fetchAdminCrmSegments, () => []);
 export const fetchAdminCampaigns = read("campaigns", base.fetchAdminCampaigns, () => []);
 export const fetchAdminBlastOptions = read("campaign-options", base.fetchAdminBlastOptions);
+export const getAdminTeamMember = read("team-member", base.getAdminTeamMember);
 export const listAdminTeam = read("team", base.listAdminTeam, (value) => ({
   ...value,
   members: [],

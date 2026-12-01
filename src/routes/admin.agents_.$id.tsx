@@ -10,7 +10,6 @@ import { AgentEditorReadError } from "@/components/admin/AgentEditorReadError";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useNeonAuth } from "@/hooks/use-neon-auth";
 import {
   fetchAdminAgentEditorContext,
   fetchAdminAgentProfile,
@@ -43,7 +42,6 @@ function EditAdminAgent({ identity }: { identity: string }) {
     error: contextError,
     retry: retryContext,
   } = useAgentEditorContext(identity);
-  const { user, loading } = useNeonAuth();
   const navigate = useNavigate();
   const [profile, setProfile] = useState<AdminAgentProfileRow | null>(null);
   const [fetching, setFetching] = useState(true);
@@ -64,11 +62,7 @@ function EditAdminAgent({ identity }: { identity: string }) {
   }, [isWorkspaceCurrent]);
 
   useEffect(() => {
-    if (loading) return;
-    if (!user) {
-      setFetching(false);
-      return;
-    }
+    if (!isWorkspaceCurrent()) return;
     let cancelled = false;
     setFetching(true);
     setProfile(null);
@@ -88,7 +82,7 @@ function EditAdminAgent({ identity }: { identity: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id, loading, user, readAttempt, isWorkspaceCurrent]);
+  }, [id, readAttempt, isWorkspaceCurrent]);
 
   return (
     <AdminShell
@@ -111,7 +105,7 @@ function EditAdminAgent({ identity }: { identity: string }) {
             返回
           </Link>
         </Button>
-        {loading || fetching || contextPending ? <Skeleton className="h-96 w-full" /> : null}
+        {fetching || contextPending ? <Skeleton className="h-96 w-full" /> : null}
         {readError ? (
           <div>
             <AdminError message="未能載入代理資料，並非確認資料不存在。請重試或核對存取權限。" />
@@ -138,8 +132,7 @@ function EditAdminAgent({ identity }: { identity: string }) {
             </Button>
           </div>
         ) : null}
-        {!loading &&
-        !fetching &&
+        {!fetching &&
         !contextPending &&
         !readError &&
         !contextError &&
@@ -151,13 +144,7 @@ function EditAdminAgent({ identity }: { identity: string }) {
             </Button>
           </div>
         ) : null}
-        {!loading &&
-        !fetching &&
-        !contextPending &&
-        !readError &&
-        !contextError &&
-        profile &&
-        editorContext ? (
+        {!fetching && !contextPending && !readError && !contextError && profile && editorContext ? (
           <AgentProfileForm
             isWorkspaceCurrent={isWorkspaceCurrent}
             profile={profile}

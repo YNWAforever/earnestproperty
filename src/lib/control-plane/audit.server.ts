@@ -140,10 +140,12 @@ export async function listAuditLogs(
     limit?: number;
     outcome?: "success" | "failure" | "denied";
     action?: string;
+    category?: "staff";
     requestId?: string;
   } = {},
+  runQuery?: typeof import("../neon/db.server.ts").queryRows,
 ) {
-  const { queryRows } = await import("../neon/db.server.ts");
+  const queryRows = runQuery ?? (await import("../neon/db.server.ts")).queryRows;
   const limit = Math.min(Math.max(Math.trunc(input.limit ?? 20), 1), 100);
   const cursor = decodeAuditCursor(input.cursor);
   // Typed explicitly: spreading an untyped DbRow into an object literal drops
@@ -182,6 +184,7 @@ export async function listAuditLogs(
      FROM ops_audit_logs
      WHERE ($1::text IS NULL OR outcome = $1)
        AND ($2::text IS NULL OR action = $2)
+       ${input.category === "staff" ? "AND action LIKE 'staff.%'" : ""}
        AND ($3::uuid IS NULL OR request_id = $3::uuid)
        AND (
          $4::timestamptz IS NULL

@@ -1,6 +1,6 @@
 import { useWorkspaceCurrent } from "@/hooks/use-workspace-current";
 import { ADMIN_ERROR_CODES, adminErrorMessage } from "@/components/admin/admin-error-text";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CmsImageField } from "@/components/admin/CmsEditorFields";
 import type { FormEvent } from "react";
 import { flushSync } from "react-dom";
@@ -34,11 +34,10 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import {
   deleteAdminFaq,
-  fetchAdminCms,
+  fetchAdminEstateFaqs,
   fetchAdminDistrictOptions,
   saveAdminFaq,
 } from "@/lib/neon/admin-data";
-import type { AdminFaqCmsRow } from "@/lib/neon/admin-data.types";
 import {
   archiveAdminCmsResource,
   fetchAdminCmsEditor,
@@ -180,10 +179,12 @@ export function AdminEstateEditorForm({
   resourceId,
   payload,
   editState,
+  initialRevisions,
   onSaved,
   isWorkspaceCurrent,
 }: {
   resourceId?: string;
+  initialRevisions?: CmsRevisionSummary[];
   editState?: CmsEditState<Record<string, CmsPayloadValue>> | null;
   payload?: Record<string, CmsPayloadValue> | null;
   isWorkspaceCurrent?: () => boolean;
@@ -210,8 +211,13 @@ export function AdminEstateEditorForm({
   const [districtError, setDistrictError] = useState(false);
   const [districtLoading, setDistrictLoading] = useState(false);
   const [districtAttempt, setDistrictAttempt] = useState(0);
-  const [revisions, setRevisions] = useState<CmsRevisionSummary[] | null>(null);
-  const [faqs, setFaqs] = useState<AdminFaqCmsRow[] | null>(null);
+  const [revisions, setRevisions] = useState<CmsRevisionSummary[] | null>(initialRevisions ?? null);
+  const [faqData, setFaqData] = useState<Awaited<ReturnType<typeof fetchAdminEstateFaqs>> | null>(
+    null,
+  );
+  const [faqError, setFaqError] = useState(false);
+  const faqRequest = useRef(0);
+  const [faqSaving, setFaqSaving] = useState(false);
   const [editingFaq, setEditingFaq] = useState<{
     id?: string;
     question: string;
@@ -261,30 +267,25 @@ export function AdminEstateEditorForm({
     }
   }
 
-  async function refreshFaqs(slug: string) {
-    if (!slug) {
-      setFaqs(null);
-      return;
-    }
+  const refreshFaqs = useCallback(async () => {
+    const request = ++faqRequest.current;
+    setFaqData(null);
+    setFaqError(false);
+    if (!resourceId || !isCurrent()) return;
     try {
-      if (!isCurrent()) return;
-      const cms = await fetchAdminCms();
-      if (!isCurrent()) return;
-
-      const scope = `estate:${slug}`;
-      setFaqs((cms.faqs as AdminFaqCmsRow[]).filter((faq) => faq.scope === scope));
+      const data = await fetchAdminEstateFaqs({ data: { id: resourceId } });
+      if (isCurrent() && request === faqRequest.current) setFaqData(data);
     } catch {
-      if (!isCurrent()) return;
-
-      setFaqs(null);
+      if (isCurrent() && request === faqRequest.current) setFaqError(true);
     }
-  }
+  }, [resourceId, isCurrent]);
 
   useEffect(() => {
-    void refreshRevisions(resourceId);
-    if (form.slug) void refreshFaqs(form.slug);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resourceId]);
+    void refreshFaqs();
+    return () => {
+      faqRequest.current += 1;
+    };
+  }, [refreshFaqs]);
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -332,10 +333,6 @@ export function AdminEstateEditorForm({
 
       if (!isCurrent()) return;
       await refreshRevisions(result.resourceId);
-      if (!isCurrent()) return;
-
-      if (!isCurrent()) return;
-      await refreshFaqs(form.slug);
       if (!isCurrent()) return;
 
       toast.success("草稿已儲存");
@@ -388,7 +385,8 @@ export function AdminEstateEditorForm({
       onSaved(draft.resourceId);
 
       if (!isCurrent()) return;
-      await refreshRevisions(draft.resourceId);
+      setRevisions(editor.revisions);
+      await refreshFaqs();
       if (!isCurrent()) return;
 
       toast.success("屋苑已發布");
@@ -422,8 +420,7 @@ export function AdminEstateEditorForm({
       setPristine(restored);
 
       if (!isCurrent()) return;
-      await refreshRevisions(result.resourceId);
-      if (!isCurrent()) return;
+      setRevisions(editor.revisions);
 
       toast.success("已還原為新草稿，請檢查內容後發布");
     } catch (err) {
@@ -450,7 +447,7 @@ export function AdminEstateEditorForm({
       setArchiving(false);
 
       if (!isCurrent()) return;
-      await refreshRevisions(form.id);
+      await Promise.all([refreshRevisions(form.id), refreshFaqs()]);
       if (!isCurrent()) return;
 
       toast.success("屋苑已封存");
@@ -467,17 +464,18 @@ export function AdminEstateEditorForm({
 
   async function handleSaveFaq(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editingFaq || !form.slug) return;
+    if (!editingFaq || !faqData?.scope || faqSaving) return;
     if (!editingFaq.question.trim() || !editingFaq.answer.trim()) {
       toast.error("請填寫問題及答案");
       return;
     }
     try {
       if (!isCurrent()) return;
+      setFaqSaving(true);
       const result = await saveAdminFaq({
         data: {
           id: editingFaq.id,
-          scope: `estate:${form.slug}`,
+          scope: faqData.scope,
           question: editingFaq.question,
           answer: editingFaq.answer,
           // Keep the FAQ's order; a new FAQ starts at 0 as before.
@@ -494,7 +492,7 @@ export function AdminEstateEditorForm({
       setEditingFaq(null);
 
       if (!isCurrent()) return;
-      await refreshFaqs(form.slug);
+      await refreshFaqs();
       if (!isCurrent()) return;
 
       toast.success("FAQ 已儲存");
@@ -502,6 +500,8 @@ export function AdminEstateEditorForm({
       if (!isCurrent()) return;
 
       toast.error(adminErrorMessage(err, "未能儲存 FAQ"));
+    } finally {
+      if (isCurrent()) setFaqSaving(false);
     }
   }
 
@@ -512,7 +512,7 @@ export function AdminEstateEditorForm({
       if (!isCurrent()) return;
 
       if (!isCurrent()) return;
-      await refreshFaqs(form.slug);
+      await refreshFaqs();
       if (!isCurrent()) return;
 
       if (!result.ok) {
@@ -528,6 +528,7 @@ export function AdminEstateEditorForm({
   }
 
   // Archived FAQs are restored from 內容中心 › FAQ; here they are only counted.
+  const faqs = faqData?.faqs;
   const publishedFaqs = faqs?.filter((faq) => faq.published) ?? [];
   const archivedFaqCount = (faqs?.length ?? 0) - publishedFaqs.length;
 
@@ -826,12 +827,24 @@ export function AdminEstateEditorForm({
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={!faqData?.scope || faqSaving || disabled}
                 onClick={() => setEditingFaq({ question: "", answer: "" })}
               >
                 新增 FAQ
               </Button>
             </div>
-            {publishedFaqs.length ? (
+            {faqError ? (
+              <div role="alert">
+                未能載入屋苑 FAQ。{" "}
+                <Button type="button" variant="outline" onClick={() => void refreshFaqs()}>
+                  重新載入 FAQ
+                </Button>
+              </div>
+            ) : !faqData ? (
+              <p role="status">正在載入 FAQ…</p>
+            ) : !faqData.scope ? (
+              <p className="text-sm text-muted-foreground">發布屋苑後即可管理 FAQ。</p>
+            ) : publishedFaqs.length ? (
               <ul className="space-y-2">
                 {publishedFaqs.map((faq) => (
                   <li key={faq.id} className="rounded-md border p-3 text-sm">
@@ -957,7 +970,7 @@ export function AdminEstateEditorForm({
       <Dialog
         open={editingFaq !== null}
         onOpenChange={(open) => {
-          if (!open) setEditingFaq(null);
+          if (!open && !faqSaving) setEditingFaq(null);
         }}
       >
         <DialogContent>
@@ -968,6 +981,7 @@ export function AdminEstateEditorForm({
             <form onSubmit={handleSaveFaq} className="grid gap-4">
               <Field label="問題" htmlFor="faq_question">
                 <Input
+                  disabled={faqSaving}
                   id="faq_question"
                   value={editingFaq.question}
                   onChange={(e) => setEditingFaq({ ...editingFaq, question: e.target.value })}
@@ -975,6 +989,7 @@ export function AdminEstateEditorForm({
               </Field>
               <Field label="答案" htmlFor="faq_answer">
                 <Textarea
+                  disabled={faqSaving}
                   id="faq_answer"
                   value={editingFaq.answer}
                   onChange={(e) => setEditingFaq({ ...editingFaq, answer: e.target.value })}
@@ -982,10 +997,17 @@ export function AdminEstateEditorForm({
                 />
               </Field>
               <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setEditingFaq(null)}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={faqSaving}
+                  onClick={() => setEditingFaq(null)}
+                >
                   取消
                 </Button>
-                <Button type="submit">儲存</Button>
+                <Button type="submit" disabled={faqSaving}>
+                  儲存
+                </Button>
               </DialogFooter>
             </form>
           ) : null}

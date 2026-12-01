@@ -74,6 +74,51 @@ test("incremental message merges preserve history and deduplicate equal timestam
 
 import { buildAdminPageQuery } from "./admin-pagination-query.ts";
 const actor = { staffId: "00000000-0000-4000-8000-000000000001", roles: ["agent"] };
+test("estate directory returns live table fields in update order and searches across pages", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  const input = { resource: "estateDirectory", limit: 40 };
+  const manager = { ...actor, roles: ["manager"] };
+  const read = async (options) => {
+    const query = buildAdminPageQuery({ ...input, ...options }, manager);
+    const {
+      rows: [result],
+    } = await db.query(
+      `WITH estates AS (
+      SELECT lpad(i::text, 32, '0')::uuid AS id, 'Estate ' || i AS name_zh,
+        'estate-' || i AS slug, 'central' AS district_slug, i AS total_units,
+        timestamptz '2026-01-01' - i * interval '1 day' AS updated_at
+      FROM generate_series(1,41) i
+    ) SELECT * FROM (${query.statement}) result`,
+      query.params,
+    );
+    return finishAdminPage(result.rows, input.limit, query.binding, result.total);
+  };
+  try {
+    assert.throws(() => buildAdminPageQuery(input, actor), /FORBIDDEN/);
+    const first = await read({});
+    assert.equal(first.total, 41);
+    assert.equal(first.rows.length, 40);
+    assert.equal(first.rows[0].slug, "estate-1");
+    assert.deepEqual(Object.keys(first.rows[0]).sort(), [
+      "district_slug",
+      "id",
+      "name_zh",
+      "slug",
+      "total_units",
+    ]);
+    const next = await read({ cursor: first.nextCursor });
+    assert.deepEqual(
+      next.rows.map((row) => row.slug),
+      ["estate-41"],
+    );
+    assert.equal(next.nextCursor, null);
+    assert.deepEqual((await read({ q: "ESTATE-41" })).rows, next.rows);
+    assert.equal((await read({ q: "%" })).total, 0);
+  } finally {
+    await db.close();
+  }
+});
 test("query scopes rows before count and binds SQL metacharacters", () => {
   const q = buildAdminPageQuery({ resource: "leads", q: "%';DROP TABLE crm_leads;--" }, actor);
   assert.match(q.statement, /l.assigned_agent_id=\$1::uuid/);

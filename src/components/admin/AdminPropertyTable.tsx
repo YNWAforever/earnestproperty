@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+import { formatHkDateTime } from "@/lib/format";
 import { AgentShareLinkButton } from "@/components/admin/AgentShareLinkButton";
 import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
 import type { AgentShareLinkContext } from "@/lib/neon/admin-data.types";
@@ -100,19 +102,14 @@ function Actions({
     </div>
   );
 }
-function updated(value: string | null) {
-  return value
-    ? new Date(value).toLocaleString("zh-HK", {
-        timeZone: "Asia/Hong_Kong",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      })
-    : "—";
+const desktopQuery = "(min-width: 64rem)";
+function subscribeToLayout(onChange: () => void) {
+  const media = window.matchMedia(desktopQuery);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
 }
+const isDesktop = () => window.matchMedia(desktopQuery).matches;
+const serverLayout = () => false;
 export function AdminPropertyTable({
   rows,
   selected,
@@ -127,6 +124,7 @@ export function AdminPropertyTable({
   onToggleAll: () => void;
 }) {
   const { context } = useAgentShareContext();
+  const desktop = useSyncExternalStore(subscribeToLayout, isDesktop, serverLayout);
   const selectable = rows.filter(canSelectProperty);
   const checked = selectable.length > 0 && selectable.every((row) => selected.has(row.propertyNo));
   const any = selectable.some((row) => selected.has(row.propertyNo));
@@ -156,77 +154,82 @@ export function AdminPropertyTable({
         />
         選擇本頁（{selectable.length} 個可管理物業）
       </label>
-      <div
-        data-admin-table-region
-        role="region"
-        aria-label="物業列表"
-        tabIndex={0}
-        className="hidden min-w-0 overflow-x-auto rounded-xl border lg:block"
-      >
-        <table className="w-full text-left text-sm">
-          <caption className="sr-only">樓盤管理；每個樓編一行，售租價格與狀態分開顯示</caption>
-          <thead className="bg-muted/50">
-            <tr>
-              {["選擇", "物業", "出售", "出租", "實用面積", "更新時間", "操作"].map((text) => (
-                <th key={text} scope="col" className="whitespace-nowrap p-3 font-medium">
-                  {text}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr
-                key={row.propertyNo}
-                className={`border-t align-top ${selected.has(row.propertyNo) ? "bg-primary/5" : "hover:bg-muted/20"}`}
-              >
-                <td className="p-3">{check(row)}</td>
-                <td className="p-3">
-                  <Identity row={row} />
-                </td>
-                <td className="p-3">
-                  <Offer offer={row.offerings.sale} />
-                </td>
-                <td className="p-3">
-                  <Offer offer={row.offerings.rent} />
-                </td>
-                <td className="whitespace-nowrap p-3 tabular-nums">
-                  {row.saleableArea === null ? "—" : `${row.saleableArea} 呎`}
-                </td>
-                <td className="p-3 text-xs text-muted-foreground">{updated(row.updatedAt)}</td>
-                <td className="p-3">
-                  <Actions row={row} context={context} />
-                </td>
+      {desktop ? (
+        <div
+          data-admin-table-region
+          role="region"
+          aria-label="物業列表"
+          tabIndex={0}
+          className="min-w-0 overflow-x-auto rounded-xl border"
+        >
+          <table className="w-full text-left text-sm">
+            <caption className="sr-only">樓盤管理；每個樓編一行，售租價格與狀態分開顯示</caption>
+            <thead className="bg-muted/50">
+              <tr>
+                {["選擇", "物業", "出售", "出租", "實用面積", "更新時間", "操作"].map((text) => (
+                  <th key={text} scope="col" className="whitespace-nowrap p-3 font-medium">
+                    {text}
+                  </th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="space-y-3 lg:hidden">
-        {rows.map((row) => (
-          <article key={row.propertyNo} className="space-y-3 rounded-xl border p-4">
-            <div className="flex items-start gap-3">
-              {check(row)}
-              <Identity row={row} />
-            </div>
-            <div className="flex flex-wrap gap-6">
-              {existingOfferingDeals(row.offerings).map((deal) => (
-                <div key={deal}>
-                  <p className="mb-1 text-xs text-muted-foreground">
-                    {deal === "sale" ? "出售" : "出租"}
-                  </p>
-                  <Offer offer={row.offerings[deal]} />
-                </div>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr
+                  key={row.propertyNo}
+                  className={`border-t align-top ${selected.has(row.propertyNo) ? "bg-primary/5" : "hover:bg-muted/20"}`}
+                >
+                  <td className="p-3">{check(row)}</td>
+                  <td className="p-3">
+                    <Identity row={row} />
+                  </td>
+                  <td className="p-3">
+                    <Offer offer={row.offerings.sale} />
+                  </td>
+                  <td className="p-3">
+                    <Offer offer={row.offerings.rent} />
+                  </td>
+                  <td className="whitespace-nowrap p-3 tabular-nums">
+                    {row.saleableArea === null ? "—" : `${row.saleableArea} 呎`}
+                  </td>
+                  <td className="p-3 text-xs text-muted-foreground">
+                    {formatHkDateTime(row.updatedAt) ?? "—"}
+                  </td>
+                  <td className="p-3">
+                    <Actions row={row} context={context} />
+                  </td>
+                </tr>
               ))}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {row.saleableArea === null ? "面積未填" : `${row.saleableArea} 實呎`} · 更新{" "}
-              {updated(row.updatedAt)}
-            </p>
-            <Actions row={row} context={context} />
-          </article>
-        ))}
-      </div>
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {rows.map((row) => (
+            <article key={row.propertyNo} className="space-y-3 rounded-xl border p-4">
+              <div className="flex items-start gap-3">
+                {check(row)}
+                <Identity row={row} />
+              </div>
+              <div className="flex flex-wrap gap-6">
+                {existingOfferingDeals(row.offerings).map((deal) => (
+                  <div key={deal}>
+                    <p className="mb-1 text-xs text-muted-foreground">
+                      {deal === "sale" ? "出售" : "出租"}
+                    </p>
+                    <Offer offer={row.offerings[deal]} />
+                  </div>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {row.saleableArea === null ? "面積未填" : `${row.saleableArea} 實呎`} · 更新{" "}
+                {formatHkDateTime(row.updatedAt) ?? "—"}
+              </p>
+              <Actions row={row} context={context} />
+            </article>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

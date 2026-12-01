@@ -79,7 +79,8 @@ function AdminListings() {
 }
 function AdminListingsWorkspace({ identity }: { identity: string }) {
   const { user } = useNeonAuth();
-  const { session } = useStaffSession(user?.id ?? null);
+  const userId = user?.id ?? null;
+  const { session } = useStaffSession(userId);
   // Link pages and the snapshot behind 全部符合篩選 are admin/manager on the server; an agent
   // would only be offered buttons that end in 403.
   const canMakeLinks =
@@ -133,18 +134,23 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
     [identity],
   );
   const [query, setQuery] = useState(search.q ?? "");
+  const [optionsError, setOptionsError] = useState(false);
+  const [optionsRetry, setOptionsRetry] = useState(0);
   const [estates, setEstates] = useState<{ id: string; name_zh: string }[]>([]);
   const [agents, setAgents] = useState<{ id: string; name: string | null; email: string | null }[]>(
     [],
   );
-  function filter(patch: Partial<PropertyGroupFilters>) {
-    if (!isWorkspaceCurrent()) return;
-    void navigate({
-      search: parseListingSearch({ ...search, ...patch, page: 1 }),
-      replace: true,
-      resetScroll: false,
-    });
-  }
+  const filter = useCallback(
+    (patch: Partial<PropertyGroupFilters>) => {
+      if (!isWorkspaceCurrent()) return;
+      void navigate({
+        search: (current) => parseListingSearch({ ...current, ...patch, page: 1 }),
+        replace: true,
+        resetScroll: false,
+      });
+    },
+    [isWorkspaceCurrent, navigate],
+  );
   useEffect(() => {
     setQuery(search.q ?? "");
   }, [search.q]);
@@ -153,28 +159,26 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
       if (query.trim() !== (search.q ?? "")) filter({ q: query });
     }, 300);
     return () => clearTimeout(timer);
-    // URL changes are deliberately debounced only for the query.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, search.q]);
+  }, [query, search.q, filter]);
   useEffect(() => {
-    if (!user || !isWorkspaceCurrent()) return;
+    if (!userId || !isWorkspaceCurrent()) return;
     let cancelled = false;
-    Promise.all([fetchAdminEstateOptions(), fetchAdminAgents()])
-      .then(([e, a]) => {
-        if (!cancelled && isWorkspaceCurrent()) {
-          setEstates(e);
-          setAgents(a);
-        }
-      })
-      .catch(() => {
-        if (!cancelled && isWorkspaceCurrent()) setError("篩選選項未能載入，請重新整理。");
-      });
+    setOptionsError(false);
+    function onError() {
+      if (!cancelled && isWorkspaceCurrent()) setOptionsError(true);
+    }
+    void fetchAdminEstateOptions().then((result) => {
+      if (!cancelled && isWorkspaceCurrent()) setEstates(result);
+    }, onError);
+    void fetchAdminAgents().then((result) => {
+      if (!cancelled && isWorkspaceCurrent()) setAgents(result);
+    }, onError);
     return () => {
       cancelled = true;
     };
-  }, [user, isWorkspaceCurrent]);
+  }, [userId, isWorkspaceCurrent, optionsRetry]);
   useEffect(() => {
-    if (!user || !isWorkspaceCurrent()) return;
+    if (!userId || !isWorkspaceCurrent()) return;
     const request = ++sequence.current;
     setBusy(true);
 
@@ -203,7 +207,7 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
     return () => {
       sequence.current = request + 1;
     };
-  }, [user, search, retry, isWorkspaceCurrent]);
+  }, [userId, search, retry, isWorkspaceCurrent]);
   function openLinkWizard(offers: LinkOfferSelection[], scope: string) {
     if (!isWorkspaceCurrent()) return;
     if (!offers.length) {
@@ -358,12 +362,26 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
                 </option>
               ))}
             </select>
-            <Button variant="ghost" onClick={() => void navigate({ search: {}, replace: true })}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setQuery("");
+                void navigate({ search: {}, replace: true });
+              }}
+            >
               重設
             </Button>
           </>
         }
       />
+      {optionsError ? (
+        <div className="mb-4">
+          <AdminError message="部分篩選選項未能載入。" />
+          <Button variant="outline" onClick={() => setOptionsRetry((v) => v + 1)}>
+            重新載入篩選選項
+          </Button>
+        </div>
+      ) : null}
       {error ? (
         <div className="mb-4">
           <AdminError message={error} />

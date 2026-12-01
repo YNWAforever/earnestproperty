@@ -76,10 +76,12 @@ export function formatHkDate(input: string | number | Date | null | undefined): 
   }).format(date);
 }
 
+let hkDateTimeFormatter: Intl.DateTimeFormat | undefined;
+
 export function formatHkDateTime(input: string | number | Date | null | undefined): string | null {
   const date = toValidDate(input);
   if (!date) return null;
-  return new Intl.DateTimeFormat(HK_DATE_LOCALE, {
+  hkDateTimeFormatter ??= new Intl.DateTimeFormat(HK_DATE_LOCALE, {
     timeZone: HK_TIME_ZONE,
     year: "numeric",
     month: "2-digit",
@@ -87,7 +89,8 @@ export function formatHkDateTime(input: string | number | Date | null | undefine
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  }).format(date);
+  });
+  return hkDateTimeFormatter.format(date);
 }
 
 export function formatFreshness(

@@ -5,6 +5,37 @@ import test from "node:test";
 
 const read = (path) => readFileSync(join(process.cwd(), path), "utf8");
 
+test("estate FAQ read finds later scopes, keeps sort order and distinguishes a draft-only estate", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { listAdminEstateFaqs } = await import("../lib/neon/admin-estate-faqs.server.ts");
+  const db = new PGlite();
+  const id = "70000000-0000-4000-8000-000000000001";
+  const readFaqs = (id) =>
+    listAdminEstateFaqs(id, async (sql, params) => (await db.query(sql, params)).rows);
+  try {
+    await db.exec(`CREATE TABLE estates (id uuid PRIMARY KEY, slug text);
+      CREATE TABLE faqs (id int PRIMARY KEY, scope text, question text, answer text, sort_order int, published boolean, created_at timestamptz);
+      INSERT INTO faqs SELECT n,'estate:a','other','answer',0,true,now() FROM generate_series(1,120) n;
+      INSERT INTO faqs VALUES (121,'estate:z','later','answer',2,true,now()),(122,'estate:z','first','answer',1,false,now());`);
+    assert.deepEqual(await readFaqs(id), { scope: null, faqs: [] });
+    await db.query("INSERT INTO estates VALUES ($1,'empty')", [id]);
+    assert.deepEqual(await readFaqs(id), { scope: "estate:empty", faqs: [] });
+    await db.query("UPDATE estates SET slug='z' WHERE id=$1", [id]);
+    const result = await readFaqs(id);
+    assert.equal(result.scope, "estate:z");
+    assert.deepEqual(
+      result.faqs.map((row) => [row.question, row.published]),
+      [
+        ["first", false],
+        ["later", true],
+      ],
+    );
+    assert.match(result.faqs[1].version, /^[a-f0-9]{32}$/);
+  } finally {
+    await db.close();
+  }
+});
+
 test("estate editor routes exist and export a Route", () => {
   for (const [path, routePath] of [
     ["src/routes/admin.estates.tsx", "/admin/estates"],

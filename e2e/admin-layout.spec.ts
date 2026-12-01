@@ -9,6 +9,7 @@ type ScopeFixture = {
   adminLayoutReads: {
     mode: string;
     hold: string[];
+    reads: string[];
     pendingReads: { name: string; release: () => void }[];
   };
 };
@@ -27,6 +28,206 @@ test("SEC review command center drops private board on same-account downgrade", 
   await changeScope(page, "agent");
   await expect(page.getByText("合成跟進客戶", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "重新 AI 分析", exact: true })).toHaveCount(0);
+});
+
+test("overview points to the team filter when attention falls beyond its first page", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin", state: "team-attention-next-page" });
+  const card = page.locator('[aria-labelledby="overview-attention"]');
+  await expect(card.getByRole("link", { name: "查看所有需要跟進的成員" })).toHaveAttribute(
+    "href",
+    /\/admin\/team\?state=attention/,
+  );
+  await expect(card.getByText("目前沒有需要立即處理的團隊項目。")).toHaveCount(0);
+});
+
+test("estate FAQ read failure offers a scoped retry without claiming there are no FAQs", async ({
+  page,
+}) => {
+  await fixture.open(page, {
+    path: "/admin/estates/70000000-0000-4000-8000-000000000001",
+    state: "error:estate-faqs",
+  });
+  await expect(page.getByText("此屋苑暫無 FAQ。")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "新增 FAQ" })).toBeDisabled();
+  await page.evaluate(() => ((window as unknown as ScopeFixture).adminLayoutReads.mode = "normal"));
+  await page.getByRole("button", { name: "重新載入 FAQ" }).click();
+  await expect(page.getByText("此屋苑暫無 FAQ。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "新增 FAQ" })).toBeEnabled();
+});
+
+test("lead filters retire the prior rows and bulk selection before a slow read completes", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads" });
+  const first = page.getByRole("checkbox", { name: "選擇 每日工作合成查詢0", exact: true });
+  await first.check();
+  await expect(page.getByText("已選 1 筆客戶查詢")).toBeVisible();
+  await page.evaluate(() => (window as unknown as ScopeFixture).adminLayoutReads.hold.push("page"));
+  await page.getByRole("button", { name: "新查詢", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as ScopeFixture).adminLayoutReads.pendingReads.length),
+    )
+    .toBe(1);
+  await expect(first).toHaveCount(0);
+  await expect(page.getByText("已選 1 筆客戶查詢")).toHaveCount(0);
+  await page.evaluate(() =>
+    (window as unknown as ScopeFixture).adminLayoutReads.pendingReads[0].release(),
+  );
+  await expect(page.getByRole("region", { name: "客戶查詢列表" })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "全選本頁客戶查詢" })).not.toBeChecked();
+  await expect(page.getByText("已選 1 筆客戶查詢")).toHaveCount(0);
+});
+
+test("a failed lead filter read leaves no old rows or bulk action and can be retried", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads" });
+  const table = page.getByRole("region", { name: "客戶查詢列表" });
+  await table.getByRole("checkbox", { name: "選擇 每日工作合成查詢0", exact: true }).check();
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "error:page";
+  });
+  await page.getByRole("button", { name: "新查詢", exact: true }).click();
+  const retry = page.getByRole("button", { name: "重新載入客戶查詢" });
+  await expect(retry).toBeVisible();
+  await expect(table).toHaveCount(0);
+  await expect(page.getByText("已選 1 筆客戶查詢")).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "normal";
+  });
+  await retry.click();
+  await expect(table).toBeVisible();
+  await expect(table.getByRole("checkbox", { name: "全選本頁客戶查詢" })).not.toBeChecked();
+  expect(
+    await page.evaluate(() =>
+      (window as unknown as ScopeFixture).adminLayoutReads.reads.filter((n) => n === "agents"),
+    ),
+  ).toHaveLength(1);
+});
+
+test("lead directory errors survive list refresh and retry only the directory", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads", state: "error:agents" });
+  const retry = page.getByRole("button", { name: "重新載入代理名單" });
+  await page.getByRole("button", { name: "新查詢", exact: true }).click();
+  await expect(page.getByRole("region", { name: "客戶查詢列表" })).toBeVisible();
+  await expect(retry).toBeVisible();
+  const reads = () =>
+    page.evaluate(() =>
+      (window as unknown as ScopeFixture).adminLayoutReads.reads.filter((n) => n === "page"),
+    );
+  await expect.poll(reads).toHaveLength(2);
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "normal";
+  });
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  expect(await reads()).toHaveLength(2);
+});
+
+test("lead session renewal keeps list and agent reads at one each", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/leads" });
+  await changeScope(page, "admin");
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  const reads = await page.evaluate(
+    () => (window as unknown as ScopeFixture).adminLayoutReads.reads,
+  );
+  expect(reads.filter((n) => n === "page")).toHaveLength(1);
+  expect(reads.filter((n) => n === "agents")).toHaveLength(1);
+});
+
+test("estate editor retains unsaved edits through the same account's session renewal", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/estates/70000000-0000-4000-8000-000000000001" });
+  const name = page.getByLabel("中文名", { exact: true });
+  await name.fill("保留中的屋苑名稱");
+  await changeScope(page, "admin");
+  const reads = await page.evaluate(async () => {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    return (window as unknown as ScopeFixture).adminLayoutReads.reads;
+  });
+  expect(reads.filter((n) => n === "fetchAdminCmsEditor")).toHaveLength(1);
+  await expect(name).toHaveValue("保留中的屋苑名稱");
+});
+
+test("estate directory pages and searches beyond the first forty without reading the CMS", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/estates" });
+  const table = page.getByRole("region", { name: "屋苑清單" });
+  const olderEstate = table.getByText("合成屋苑 41", { exact: true });
+  await expect(table.getByRole("link", { name: "編輯" })).toHaveCount(40);
+  await expect(olderEstate).toHaveCount(0);
+  await page.getByRole("button", { name: "下一頁" }).click();
+  await expect(olderEstate).toBeVisible();
+  await page.getByRole("button", { name: "第一頁" }).click();
+  await expect(olderEstate).toHaveCount(0);
+  await page.getByRole("searchbox", { name: "搜尋屋苑" }).pressSequentially("estate-41");
+  await expect(olderEstate).toBeVisible();
+  await expect(table.getByRole("link", { name: "編輯" })).toHaveCount(1);
+  const reads = await page.evaluate(
+    () => (window as unknown as ScopeFixture).adminLayoutReads.reads,
+  );
+  expect(reads.filter((n) => n === "page")).toHaveLength(4);
+  expect(reads).not.toContain("cms");
+});
+
+test("transaction search sends one read for a burst of typing", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/transactions" });
+  const reads = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).adminLayoutReads.reads.filter(
+          (name) => name === "transactions",
+        ).length,
+    );
+  await expect.poll(reads).toBe(1);
+  await page.getByRole("textbox", { name: "搜尋成交" }).pressSequentially("castle");
+  await expect.poll(reads).toBe(2);
+});
+
+test("transaction rows remain usable when estate filters fail", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/transactions", state: "error:estate-options" });
+  await expect(page.getByRole("region", { name: "成交列表" })).toBeVisible();
+  await expect(page.getByText(/屋苑篩選未能載入/)).toBeVisible();
+});
+
+test("listing filter retry restores options without reloading rows", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/listings", state: "error:estate-options" });
+  await expect(page.getByRole("link", { name: "#A000001", exact: true })).toBeVisible();
+  const agents = page.getByRole("combobox", { name: "代理", exact: true });
+  await expect.poll(() => agents.locator("option").count()).toBeGreaterThan(1);
+  const retry = page.getByRole("button", { name: "重新載入篩選選項" });
+  await expect(retry).toBeVisible();
+  const groupReads = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).adminLayoutReads.reads.filter(
+          (name) => name === "fetchAdminPropertyGroups",
+        ).length,
+    );
+  const before = await groupReads();
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "normal";
+  });
+  await retry.click();
+  await expect
+    .poll(() => page.getByRole("combobox", { name: "屋苑", exact: true }).locator("option").count())
+    .toBeGreaterThan(1);
+  await expect(retry).toHaveCount(0);
+  expect(await groupReads()).toBe(before);
 });
 
 test("SEC review transaction draft belongs to its staff binding", async ({ page }) => {
@@ -191,6 +392,47 @@ for (const role of ["agent", "viewer"] as const)
         await fixture.open(page, { role, path: item.path, ...viewport });
         await expectGeometry(page, viewport.width, item.variant);
       });
+
+test("a failed team member read can be retried inside the open panel without reading the directory", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/team", state: "error:team-member" });
+  await page.getByRole("button", { name: "受限合成團隊成員", exact: true }).click();
+  const panel = page.getByRole("dialog");
+  await expect(panel.getByRole("alert")).toBeVisible();
+  const before = await page.evaluate(() => {
+    const reads = (window as unknown as ScopeFixture).adminLayoutReads;
+    reads.mode = "normal";
+    return reads.reads.filter((read) => read === "team").length;
+  });
+  await panel.getByRole("button", { name: "重新載入成員詳情" }).click();
+  await expect(
+    panel.getByRole("heading", { name: "受限合成團隊成員", exact: true }).first(),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).adminLayoutReads.reads.filter((read) => read === "team")
+          .length,
+    ),
+  ).toBe(before);
+});
+
+test("a failed initial team directory read does not report an empty team", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team", state: "error:team" });
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("找不到團隊成員")).toHaveCount(0);
+  await page.evaluate(() => ((window as unknown as ScopeFixture).adminLayoutReads.mode = "normal"));
+  await page.getByRole("button", { name: "重試", exact: true }).click();
+  await expect(page.getByRole("button", { name: "受限合成團隊成員", exact: true })).toBeVisible();
+});
+
+test("the team role filter offers the viewer role", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team" });
+  await page.getByRole("combobox", { name: "角色", exact: true }).click();
+  await page.getByRole("option", { name: "檢視者", exact: true }).click();
+  await expect(page).toHaveURL(/role=viewer/);
+});
 
 test("manager team read never exposes staff management actions", async ({ page }) => {
   await fixture.open(page, { role: "manager", path: "/admin/team" });
@@ -429,14 +671,16 @@ for (const [path, readName, privateText] of [
   ["/admin/leads/command-center", "command-center", "合成跟進客戶"],
   ["/admin/cms", "page", "合成屋苑"],
   ["/admin/agents", "agent-profiles", "合成代理甲"],
-  ["/admin/estates", "cms", "合成屋苑"],
+  ["/admin/estates", "page", "合成屋苑"],
   ["/admin/segments", "segments", "合成客戶分群"],
   ["/admin/transactions", "transactions", "合成屋苑"],
   ["/admin/agents/20000000-0000-4000-8000-000000000001", "agent-profile", "合成代理甲"],
   ["/admin/estates/70000000-0000-4000-8000-000000000001", "fetchAdminCmsEditor", "合成屋苑"],
   ["/admin/transactions/70000000-0000-4000-8000-0000000000aa", "transaction", "合成屋苑"],
 ])
-  test(`SEC review delayed ${readName} cannot repopulate a rebound workspace`, async ({ page }) => {
+  test(`SEC review delayed ${readName} cannot repopulate a rebound workspace ${path}`, async ({
+    page,
+  }) => {
     await fixture.open(page, { path, state: `hold:${readName}` });
     await expect
       .poll(() =>
