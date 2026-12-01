@@ -11,6 +11,8 @@ const states: Record<string, string> = {
   unknown: "送達結果未明",
   suppressed: "已停止發送",
   failed: "發送失敗",
+  cancelled: "已取消",
+  unsent: "未有發送",
   unavailable: "未能核實原有樓盤或收件資格",
 };
 export function PropertyFollowup({

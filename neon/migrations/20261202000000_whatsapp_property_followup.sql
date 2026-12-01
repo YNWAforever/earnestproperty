@@ -5,6 +5,9 @@ CREATE TABLE whatsapp_property_enquiry_events (
   event_id uuid NOT NULL REFERENCES whatsapp_enquiry_events(id),
   property_id uuid NOT NULL REFERENCES properties(id),
   link_open_id uuid REFERENCES whatsapp_link_opens(id),
+  -- Association holds the conversation lock. This breaks ties between distinct receipts
+  -- captured in the same millisecond without ordering them by random provider-event UUID.
+  link_order bigint GENERATED ALWAYS AS IDENTITY,
   PRIMARY KEY(event_id,property_id), UNIQUE(inquiry_id,event_id)
 );
 CREATE TABLE whatsapp_property_forward_requests (
@@ -49,14 +52,16 @@ CREATE FUNCTION wa_property_listing_codes(prose text) RETURNS TABLE(listing_no t
    '(?<![A-Z0-9])([A-Z][0-9]{6})(?![A-Z0-9])(?:[[:space:]]*[（(]?(出售|出租|放售|放租|SALE|RENT)[）)]?)?','g') code
 $$;
 
--- Keep v1 reservations and every possibly accepted send unique. A fresh property event
--- may recover a preflight block or a definitive provider refusal. Its attempt key is new.
+-- A legacy failure without a recorded provider refusal may have reached the phone.
+CREATE FUNCTION wa_property_attempt_covers(state text, reason text, snapshot jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+ SELECT state<>'suppressed' AND (state<>'failed' OR (NOT (snapshot ? 'triggerEventId') AND reason IS DISTINCT FROM 'provider_refused'))
+$$;
+-- Keep v1 reservations and every possibly accepted send unique across both payload versions.
 CREATE UNIQUE INDEX staff_attempts_forward_v1_inquiry_recipient ON staff_notification_attempts(forwarding_inquiry_id,forwarding_recipient_id)
  WHERE forwarding_inquiry_id IS NOT NULL AND forwarding_recipient_id IS NOT NULL AND NOT (routing_snapshot ? 'triggerEventId');
 DROP INDEX staff_attempts_forward_inquiry_recipient;
 CREATE UNIQUE INDEX staff_attempts_forward_inquiry_recipient ON staff_notification_attempts(forwarding_inquiry_id,forwarding_recipient_id)
- WHERE forwarding_inquiry_id IS NOT NULL AND forwarding_recipient_id IS NOT NULL AND dispatch_state<>'suppressed'
-   AND (dispatch_state<>'failed' OR NOT (routing_snapshot ? 'triggerEventId'));
+ WHERE forwarding_inquiry_id IS NOT NULL AND forwarding_recipient_id IS NOT NULL AND wa_property_attempt_covers(dispatch_state,safe_error,routing_snapshot);
 
 -- Re-read the scoped evidence on every dispatch, including when approving an old intake.
 CREATE FUNCTION wa_property_references(subject_event uuid)
@@ -127,10 +132,87 @@ RETURNS TABLE(arm_id uuid, automatic boolean, listing_no text, copy_id uuid, cop
  AND NOT EXISTS(SELECT 1 FROM staff_notification_internal_events x WHERE x.channel_id=e.channel_id AND x.member_id=e.member_id)
 $$;
 
+-- Intake and job settlement serialize on the job row. A running worker keeps its lease
+-- and payload. Its terminal transition can use receipts already linked while it worked.
+CREATE FUNCTION wa_recover_property_forward(subject uuid, candidate_event uuid DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE previous record; evidence record; candidate uuid; job_state text; job_key text:='property-forward:'||subject;
+BEGIN
+ SELECT status INTO job_state FROM ops_jobs WHERE idempotency_key=job_key AND job_type='woztell.enquiry.forward' AND payload_version=2 FOR NO KEY UPDATE;
+ IF NOT FOUND THEN
+   -- Intake holds the original job lock. While that job owns delivery, only advance the receipt.
+   IF candidate_event IS NULL OR NOT EXISTS(SELECT 1 FROM ops_jobs WHERE idempotency_key='enquiry-forward:whatsapp:'||subject AND status IN ('queued','running')) THEN RETURN false; END IF;
+   job_state:='awaiting_original';
+ ELSIF job_state NOT IN ('succeeded','failed','queued') THEN RETURN false; END IF;
+ -- Read the request after acquiring the job lock. Another transaction may have advanced it.
+ SELECT q.event_id,q.arm_id,e.received_at,pe.link_order INTO previous
+ FROM whatsapp_property_forward_requests q JOIN whatsapp_enquiry_events e ON e.id=q.event_id
+ JOIN whatsapp_property_enquiry_events pe ON pe.inquiry_id=q.inquiry_id AND pe.event_id=q.event_id
+ WHERE q.inquiry_id=subject AND q.approved_by IS NULL;
+ IF NOT FOUND THEN RETURN false; END IF;
+ FOR candidate IN SELECT pe.event_id FROM whatsapp_property_enquiry_events pe
+   JOIN whatsapp_enquiry_events e ON e.id=pe.event_id WHERE pe.inquiry_id=subject
+   AND (candidate_event IS NULL OR pe.event_id=candidate_event)
+   AND (e.received_at,pe.link_order)>(previous.received_at,previous.link_order)
+   ORDER BY e.received_at DESC,pe.link_order DESC LOOP
+   SELECT f.arm_id,f.copy_id INTO evidence FROM wa_property_forward_evidence(subject,candidate) f WHERE f.automatic;
+   IF NOT FOUND THEN CONTINUE; END IF;
+   IF job_state='awaiting_original' THEN
+     UPDATE whatsapp_property_forward_requests SET event_id=candidate,arm_id=evidence.arm_id,created_at=now() WHERE inquiry_id=subject;
+     RETURN false;
+   END IF;
+   IF job_state='queued' AND previous.arm_id=evidence.arm_id THEN RETURN false; END IF;
+   IF NOT EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.forwarding_inquiry_id=subject
+       AND t.routing_snapshot->>'triggerEventId'=previous.event_id::text AND t.dispatch_state IN ('queued','suppressed','failed'))
+     AND (EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.forwarding_inquiry_id=subject AND t.forwarding_recipient_id=evidence.copy_id
+          AND wa_property_attempt_covers(t.dispatch_state,t.safe_error,t.routing_snapshot))
+       OR EXISTS(SELECT 1 FROM enquiry_notification_recipients r WHERE r.id=evidence.copy_id AND wa_property_legacy_phone_attempt(subject,r.staff_id,r.phone) IS NOT NULL)) THEN RETURN false; END IF;
+   UPDATE staff_notification_attempts SET dispatch_state='suppressed',safe_error='superseded_by_fresh_enquiry',finished_at=now(),updated_at=now()
+     WHERE forwarding_inquiry_id=subject AND routing_snapshot->>'triggerEventId'=previous.event_id::text AND dispatch_state='queued';
+   UPDATE whatsapp_property_forward_requests SET event_id=candidate,arm_id=evidence.arm_id,created_at=now() WHERE inquiry_id=subject;
+   UPDATE ops_jobs SET payload=jsonb_set(payload,'{triggerEventId}',to_jsonb(candidate)),status='queued',run_after=now(),
+     max_attempts=greatest(max_attempts,attempt_count+3),lease_owner=NULL,lease_expires_at=NULL,last_error_code=NULL,last_error_summary=NULL,updated_at=now() WHERE idempotency_key=job_key;
+   RETURN true;
+ END LOOP;
+ RETURN false;
+END $$;
+
+CREATE FUNCTION wa_original_forward_has_miss(subject uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.forwarding_inquiry_id=subject AND
+     (t.dispatch_state='queued' OR NOT wa_property_attempt_covers(t.dispatch_state,t.safe_error,t.routing_snapshot)))
+   OR NOT EXISTS(SELECT 1 FROM staff_notification_attempts t JOIN enquiry_notification_recipients r ON r.id=t.forwarding_recipient_id AND r.recipient_key='copy'
+     WHERE t.forwarding_inquiry_id=subject AND wa_property_attempt_covers(t.dispatch_state,t.safe_error,t.routing_snapshot))
+$$;
+CREATE FUNCTION wa_enqueue_property_request(subject uuid) RETURNS boolean LANGUAGE sql AS $$
+ WITH queued AS (INSERT INTO ops_jobs(job_type,payload_version,payload,status,max_attempts,run_after,idempotency_key)
+   SELECT 'woztell.enquiry.forward',2,jsonb_build_object('source','whatsapp','subjectId',subject,'triggerEventId',q.event_id),'queued',3,now(),'property-forward:'||subject
+   FROM whatsapp_property_forward_requests q WHERE q.inquiry_id=subject
+   ON CONFLICT(idempotency_key) DO NOTHING RETURNING id)
+ SELECT EXISTS(SELECT 1 FROM queued)
+$$;
+CREATE FUNCTION wa_settle_property_forward() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE subject uuid:=(NEW.payload->>'subjectId')::uuid;
+BEGIN
+ IF NEW.payload_version=2 THEN PERFORM wa_recover_property_forward(subject);
+ -- Intake already stored the request under the original job lock. Settlement reads it without
+ -- taking the enquiry lock, so a concurrent intake can safely wait on this job row.
+ ELSIF EXISTS(SELECT 1 FROM whatsapp_property_forward_requests q WHERE q.inquiry_id=subject AND q.approved_by IS NULL)
+   AND wa_original_forward_has_miss(subject) THEN PERFORM wa_enqueue_property_request(subject); END IF;
+ RETURN NULL;
+END $$;
+CREATE TRIGGER wa_settle_property_forward AFTER UPDATE OF status ON ops_jobs FOR EACH ROW
+ WHEN (NEW.job_type='woztell.enquiry.forward' AND NEW.status IN ('succeeded','failed') AND OLD.status IS DISTINCT FROM NEW.status
+   AND (NEW.payload_version=2 OR (NEW.payload_version=1 AND NEW.idempotency_key='enquiry-forward:whatsapp:'||(NEW.payload->>'subjectId'))))
+ EXECUTE FUNCTION wa_settle_property_forward();
+
 CREATE FUNCTION wa_queue_property_forward(subject uuid, trigger_event uuid, reviewer uuid DEFAULT NULL, expected_arm uuid DEFAULT NULL, expected_version integer DEFAULT NULL, expected_listing text DEFAULT NULL, expected_recipient uuid DEFAULT NULL, expected_property uuid DEFAULT NULL) RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE evidence record; previous record; job_state text; job_key text:='property-forward:'||subject;
+DECLARE evidence record; original_status text;
 BEGIN
  PERFORM 1 FROM inquiries WHERE id=subject FOR UPDATE;
+ SELECT status INTO original_status FROM ops_jobs WHERE idempotency_key='enquiry-forward:whatsapp:'||subject FOR NO KEY UPDATE;
+ IF EXISTS(SELECT 1 FROM whatsapp_property_forward_requests WHERE inquiry_id=subject) THEN
+   IF reviewer IS NOT NULL THEN RETURN false; END IF;
+   RETURN wa_recover_property_forward(subject,trigger_event);
+ END IF;
  SELECT * INTO evidence FROM wa_property_forward_evidence(subject,trigger_event);
  IF NOT FOUND THEN RETURN false; END IF;
  IF reviewer IS NULL THEN
@@ -141,38 +223,21 @@ BEGIN
    OR EXISTS(SELECT 1 FROM enquiry_notification_recipients r WHERE r.id=evidence.copy_id AND wa_property_legacy_phone_attempt(subject,r.staff_id,r.phone) IS NOT NULL)
    OR NOT wa_can_read_enquiry(reviewer,subject)
    OR NOT EXISTS(SELECT 1 FROM staff_roles r WHERE r.staff_user_id=reviewer AND r.role IN ('admin','manager')) THEN RETURN false; END IF;
- IF EXISTS(SELECT 1 FROM ops_jobs WHERE idempotency_key='enquiry-forward:whatsapp:'||subject AND status IN ('queued','running')) THEN RETURN false; END IF;
- SELECT q.*,e.received_at INTO previous FROM whatsapp_property_forward_requests q JOIN whatsapp_enquiry_events e ON e.id=q.event_id WHERE q.inquiry_id=subject;
- IF FOUND THEN
-   IF reviewer IS NOT NULL OR previous.approved_by IS NOT NULL OR previous.event_id=trigger_event
-      OR NOT EXISTS(SELECT 1 FROM whatsapp_enquiry_events e WHERE e.id=trigger_event AND e.received_at>previous.received_at) THEN RETURN false; END IF;
-   SELECT status INTO job_state FROM ops_jobs WHERE idempotency_key=job_key AND job_type='woztell.enquiry.forward' AND payload_version=2 FOR UPDATE;
-   IF NOT FOUND OR NOT (job_state IN ('succeeded','failed') OR (job_state='queued' AND previous.arm_id<>evidence.arm_id)) THEN RETURN false; END IF;
-   -- The old job has no owner. Only definite misses and unclaimed reservations can be replaced.
-   IF NOT EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.forwarding_inquiry_id=subject
-       AND t.routing_snapshot->>'triggerEventId'=previous.event_id::text AND t.dispatch_state IN ('queued','suppressed','failed'))
-     AND (EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.forwarding_inquiry_id=subject AND t.forwarding_recipient_id=evidence.copy_id
-          AND t.dispatch_state<>'suppressed' AND (t.dispatch_state<>'failed' OR NOT (t.routing_snapshot ? 'triggerEventId')))
-       OR EXISTS(SELECT 1 FROM enquiry_notification_recipients r WHERE r.id=evidence.copy_id AND wa_property_legacy_phone_attempt(subject,r.staff_id,r.phone) IS NOT NULL)) THEN RETURN false; END IF;
-   UPDATE staff_notification_attempts SET dispatch_state='suppressed',safe_error='superseded_by_fresh_enquiry',finished_at=now(),updated_at=now()
-     WHERE forwarding_inquiry_id=subject AND routing_snapshot->>'triggerEventId'=previous.event_id::text AND dispatch_state='queued';
-   -- Keep the same job and cumulative attempt history. A concurrent claimant sees either
-   -- the existing lease or the new payload after this transaction commits.
-   UPDATE whatsapp_property_forward_requests SET event_id=trigger_event,arm_id=evidence.arm_id,created_at=now() WHERE inquiry_id=subject;
-   UPDATE ops_jobs SET payload=jsonb_set(payload,'{triggerEventId}',to_jsonb(trigger_event)),status='queued',run_after=now(),
-     max_attempts=greatest(max_attempts,attempt_count+3),lease_owner=NULL,lease_expires_at=NULL,last_error_code=NULL,last_error_summary=NULL,updated_at=now() WHERE idempotency_key=job_key;
-   RETURN true;
+ IF reviewer IS NOT NULL THEN
+   IF original_status IN ('queued','running') OR EXISTS(SELECT 1 FROM staff_notification_attempts
+     WHERE forwarding_inquiry_id=subject AND forwarding_recipient_id=evidence.copy_id) THEN RETURN false; END IF;
+ ELSIF original_status IS NOT NULL THEN
+   -- Only a distinct qualifying customer receipt can follow the original intake job.
+   IF NOT EXISTS(SELECT 1 FROM inquiries i JOIN whatsapp_enquiry_events root ON root.message_id=i.intake_message_id AND root.inquiry_id=i.id
+     JOIN whatsapp_enquiry_events fresh ON fresh.id=trigger_event AND fresh.id<>root.id AND fresh.received_at>=root.received_at WHERE i.id=subject) THEN RETURN false; END IF;
+   IF original_status NOT IN ('queued','running') AND NOT wa_original_forward_has_miss(subject) THEN RETURN false; END IF;
  END IF;
- IF EXISTS(SELECT 1 FROM staff_notification_attempts WHERE forwarding_inquiry_id=subject AND forwarding_recipient_id=evidence.copy_id
-   AND (reviewer IS NOT NULL OR dispatch_state<>'suppressed')) THEN RETURN false; END IF;
  INSERT INTO whatsapp_property_enquiry_events(inquiry_id,event_id,property_id,link_open_id)
  SELECT id,trigger_event,property_id,evidence.link_open_id FROM inquiries WHERE id=subject ON CONFLICT DO NOTHING;
  INSERT INTO whatsapp_property_forward_requests(inquiry_id,event_id,arm_id,approved_by,approved_recipient,recipient_version)
  VALUES(subject,trigger_event,evidence.arm_id,reviewer,CASE WHEN reviewer IS NOT NULL THEN evidence.copy_id END,CASE WHEN reviewer IS NOT NULL THEN evidence.copy_version END) ON CONFLICT DO NOTHING;
- IF NOT FOUND THEN RETURN false; END IF;
- INSERT INTO ops_jobs(job_type,payload_version,payload,status,max_attempts,run_after,idempotency_key)
- VALUES('woztell.enquiry.forward',2,jsonb_build_object('source','whatsapp','subjectId',subject,'triggerEventId',trigger_event),'queued',3,now(),job_key);
- RETURN true;
+ IF NOT FOUND OR original_status IN ('queued','running') THEN RETURN false; END IF;
+ RETURN wa_enqueue_property_request(subject);
 END $$;
 
 CREATE VIEW whatsapp_property_forward_sources AS
@@ -204,7 +269,7 @@ BEGIN
        INSERT INTO inquiries(source,name,crm_contact_id,conversation_id,intake_message_id,property_id,public_listing_no,entry_point_type,placement_source,attribution_method,link_open_id,tracking_link_id,requested_staff_id,customer_message_at,webhook_received_at,service_state,association_review,effects_eligible,activation_id)
        SELECT 'whatsapp',c.name,c.id,m.conversation_id,CASE WHEN primary_id IS NULL THEN m.id END,ref.property_id,ref.listing_no,coalesce(o.context_snapshot->>'entryPointType','reception'),coalesce(o.context_snapshot->>'placementSource',CASE WHEN portal.source='28hse' THEN '28hse' ELSE 'other' END),CASE WHEN o.id IS NULL THEN 'explicit_customer_statement' ELSE 'reference' END,o.id,o.link_id,coalesce((o.context_snapshot->>'requestedStaffId')::uuid,(portal.resolution->>'requestedStaffId')::uuid),e.occurred_at,e.received_at,'unmeasured',false,e.effects_eligible AND portal.source IS NULL,e.activation_id FROM crm_contacts c LEFT JOIN whatsapp_link_opens o ON o.id=ref.link_open_id LEFT JOIN LATERAL (SELECT l.source,l.resolution FROM whatsapp_enquiry_reference_links l WHERE l.event_id=e.id AND l.property_id=ref.property_id AND l.resolution->>'status'='resolved' AND l.resolution->'reasons'='[]'::jsonb ORDER BY (l.resolution->>'requestedStaffId') IS NULL,l.ref_index LIMIT 1) portal ON true WHERE c.id=m.contact_id RETURNING id INTO picked;
      END IF;
-     INSERT INTO whatsapp_property_enquiry_events VALUES(picked,e.id,ref.property_id,ref.link_open_id);
+     INSERT INTO whatsapp_property_enquiry_events(inquiry_id,event_id,property_id,link_open_id) VALUES(picked,e.id,ref.property_id,ref.link_open_id);
      UPDATE whatsapp_enquiry_reference_links SET inquiry_id=picked,association_review=false WHERE event_id=e.id AND property_id=ref.property_id AND resolution->>'status'='resolved' AND resolution->'reasons'='[]'::jsonb;
    END IF;
    primary_id:=coalesce(primary_id,picked);

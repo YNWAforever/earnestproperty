@@ -29,7 +29,7 @@ const bundle = await build({
         b.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
           contents: `
       window.approved=[];
-      export async function reviewPropertyAlert(id){const sent=window.approved.includes(id);return {listing:id,recipient:'張秋',state:sent?'queued':'ready',target:sent?null:{listing:id},previewOnly:!!window.previewOnly};}
+      export async function reviewPropertyAlert(id){const state=window.reviewState ?? (window.approved.includes(id)?'queued':'ready');return {listing:id,recipient:'張秋',state,target:state==='ready'?{listing:id}:null,previewOnly:!!window.previewOnly};}
       export async function queuePropertyAlert({inquiryId,target}){if(inquiryId!==target.listing)throw Error('Wrong enquiry');window.approved.push(inquiryId);return true;}`,
         }));
       },
@@ -60,8 +60,22 @@ try {
     await review.click();
     await expect(page.getByText("Z700111 · 張秋 · 可補發")).toBeVisible();
     await expect(page.getByRole("button", { name: /批准補發/ })).toHaveCount(0);
+    for (const [state, label] of Object.entries({
+      failed: "發送失敗",
+      cancelled: "已取消",
+      unsent: "未有發送",
+      unknown: "送達結果未明",
+    })) {
+      await page.evaluate((value) => {
+        window.reviewState = value;
+        window.previewOnly = false;
+      }, state);
+      await review.click();
+      await expect(page.getByText(`Z700111 · 張秋 · ${label}`)).toBeVisible();
+      await expect(page.getByRole("button", { name: /批准補發/ })).toHaveCount(0);
+    }
     await page.close();
-    console.log(`PASS per-property approval at ${width}px`);
+    console.log(`PASS per-property approval and terminal delivery states at ${width}px`);
   }
 } finally {
   await browser.close();

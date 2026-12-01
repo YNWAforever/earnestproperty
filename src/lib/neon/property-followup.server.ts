@@ -6,14 +6,19 @@ import { queryRows } from "./db.server";
 export async function previewPropertyFollowup(inquiryId: string, actorId: string) {
   const [row] = await queryRows(
     `SELECT i.public_listing_no, c.name_zh, f.event_id, i.property_id, r.id AS recipient_id, f.arm_id, f.copy_version, f.listing_no,
-    coalesce(a.dispatch_state::text,wa_property_legacy_phone_attempt(i.id,r.staff_id,r.phone)) AS dispatch_state, a.safe_error, q.inquiry_id IS NOT NULL AS requested, job.status AS job_status, EXISTS(SELECT 1 FROM ops_jobs j WHERE j.idempotency_key='enquiry-forward:whatsapp:'||i.id AND j.status IN ('queued','running')) AS pending
+    CASE WHEN a.dispatch_state='dispatching' AND NOT EXISTS(SELECT 1 FROM ops_jobs owner WHERE owner.id=a.job_id AND owner.status='running' AND owner.lease_expires_at>clock_timestamp()) THEN 'unknown'
+      ELSE coalesce(a.dispatch_state,wa_property_legacy_phone_attempt(i.id,r.staff_id,r.phone)) END AS dispatch_state,
+    CASE WHEN a.property_attempt OR (a.dispatch_state='queued' AND job.status IN ('queued','running') AND original.status IN ('succeeded','failed')) THEN job.status
+      WHEN NOT a.property_attempt THEN original.status END AS attempt_job_status,
+    a.safe_error, q.inquiry_id IS NOT NULL AS requested, coalesce(job.status,original.status) AS job_status, original.status IN ('queued','running') AS pending
     FROM inquiries i JOIN enquiry_notification_recipients r ON r.recipient_key='copy' JOIN staff_users c ON c.id=r.staff_id
     LEFT JOIN whatsapp_property_forward_requests q ON q.inquiry_id=i.id
     LEFT JOIN ops_jobs job ON job.idempotency_key='property-forward:'||q.inquiry_id
-    LEFT JOIN LATERAL (SELECT t.dispatch_state,t.safe_error FROM staff_notification_attempts t
+    LEFT JOIN ops_jobs original ON original.idempotency_key='enquiry-forward:whatsapp:'||i.id
+    LEFT JOIN LATERAL (SELECT t.job_id,t.dispatch_state,t.safe_error,t.routing_snapshot ? 'triggerEventId' AS property_attempt FROM staff_notification_attempts t
       WHERE t.forwarding_inquiry_id=i.id AND t.forwarding_recipient_id=r.id
         AND (t.dispatch_state NOT IN ('suppressed','failed') OR q.inquiry_id IS NULL OR t.routing_snapshot->>'triggerEventId'=q.event_id::text
-          OR (t.dispatch_state='failed' AND NOT (t.routing_snapshot ? 'triggerEventId')))
+          OR (t.dispatch_state='failed' AND wa_property_attempt_covers(t.dispatch_state,t.safe_error,t.routing_snapshot)))
       ORDER BY (t.dispatch_state NOT IN ('suppressed','failed')) DESC,t.created_at DESC,t.id LIMIT 1) a ON true
     LEFT JOIN LATERAL (
       SELECT e.id AS event_id, evidence.* FROM (
@@ -41,16 +46,25 @@ export async function previewPropertyFollowup(inquiryId: string, actorId: string
           listing,
         }
       : null;
+  const jobStates: Record<string, string> = {
+    queued: "queued",
+    running: "queued",
+    failed: "failed",
+    cancelled: "cancelled",
+    succeeded: "unsent",
+  };
+  const attemptState =
+    row?.dispatch_state === "queued" && row.attempt_job_status
+      ? jobStates[String(row.attempt_job_status)]
+      : row?.dispatch_state;
   return {
     listing,
     recipient: String(row?.name_zh ?? ""),
     target,
-    state: row?.dispatch_state
-      ? String(row.dispatch_state)
+    state: attemptState
+      ? String(attemptState)
       : row?.requested
-        ? ["queued", "running"].includes(String(row.job_status))
-          ? "queued"
-          : "unavailable"
+        ? (jobStates[String(row.job_status)] ?? "unavailable")
         : row?.pending
           ? "queued"
           : target

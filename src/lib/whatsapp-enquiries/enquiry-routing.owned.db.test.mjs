@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { withOwnedPostgres } from "../../../scripts/acceptance/owned-postgres-test.mjs";
+import {
+  migrationsBefore,
+  migrationStatements,
+} from "../../../scripts/acceptance/migrated-schema.mjs";
 import { MIGRATION_VERSIONS } from "../control-plane/migration-versions.js";
 import { resolveEnquiryForwarding } from "./enquiry-routing.server.ts";
 import {
@@ -664,5 +668,69 @@ test("owned forwarding schema is disabled by default and routes only approved ne
       );
     },
     { migrationVersions: versions },
+  );
+});
+
+test("a populated property upgrade preserves legacy jobs, audit records and protected deliveries", async () => {
+  const version = "20261202000000_whatsapp_property_followup.sql";
+  await withOwnedPostgres(
+    async ({ query, transaction }) => {
+      await seedOwnedEnquiryCopy(query);
+      const cases = [
+        ["accepted", null],
+        ["unknown", null],
+        ["failed", null],
+        ["failed", "provider_refused"],
+      ];
+      const rows = [];
+      const reserve = (subject, state, reason, snapshot) =>
+        query(
+          `INSERT INTO staff_notification_attempts(forwarding_inquiry_id,forwarding_recipient_id,transport,dispatch_state,safe_error,attempt_key,routing_snapshot)
+      SELECT $1,id,'staff_whatsapp',$2,$3,$4,$5::jsonb FROM enquiry_notification_recipients WHERE recipient_key='copy' RETURNING id`,
+          [subject, state, reason, randomUUID(), JSON.stringify(snapshot)],
+        );
+      for (const [state, reason] of cases) {
+        const [enquiry] = await query(
+          "INSERT INTO inquiries(source,name) VALUES('whatsapp','Owned upgrade enquiry') RETURNING id",
+        );
+        const [attempt] = await reserve(enquiry.id, state, reason, { purpose: "enquiry_forward" });
+        rows.push({ subject: enquiry.id, attempt: attempt.id, state, reason });
+      }
+      const [job] = await query(
+        `INSERT INTO ops_jobs(job_type,payload_version,payload,status,max_attempts,idempotency_key)
+      VALUES('woztell.enquiry.forward',1,jsonb_build_object('source','whatsapp','subjectId',$1::text),'queued',3,'enquiry-forward:whatsapp:'||$1) RETURNING id,status,payload`,
+        [rows[0].subject],
+      );
+      await transaction(migrationStatements(version).map((statement) => ({ statement })));
+      assert.deepEqual(
+        await query("SELECT id,status,payload FROM ops_jobs WHERE id=$1", [job.id]),
+        [job],
+      );
+      assert.deepEqual(
+        await query(
+          "SELECT (SELECT count(*)::int FROM whatsapp_property_forward_requests) AS requests,(SELECT count(*)::int FROM ops_jobs WHERE job_type='woztell.enquiry.forward' AND payload_version=2) AS jobs",
+        ),
+        [{ requests: 0, jobs: 0 }],
+      );
+      for (const { subject, attempt, state, reason } of rows) {
+        assert.deepEqual(
+          await query(
+            "SELECT forwarding_inquiry_id,dispatch_state,safe_error FROM staff_notification_attempts WHERE id=$1",
+            [attempt],
+          ),
+          [{ forwarding_inquiry_id: subject, dispatch_state: state, safe_error: reason }],
+        );
+        await assert.rejects(reserve(subject, "queued", null, { purpose: "enquiry_forward" }), {
+          code: "23505",
+        });
+        const next = reserve(subject, "queued", null, {
+          purpose: "enquiry_forward",
+          triggerEventId: randomUUID(),
+        });
+        if (reason === "provider_refused") assert.equal((await next).length, 1);
+        else await assert.rejects(next, { code: "23505" });
+      }
+    },
+    { migrationVersions: migrationsBefore(version) },
   );
 });

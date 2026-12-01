@@ -344,6 +344,7 @@ test(
             };
             const intakeWhatsapp = async ({
               pendingReceipt = false,
+              receivedAt,
               fromPrearm = false,
               previous,
               allowReview = false,
@@ -396,7 +397,7 @@ test(
                       origin: "live_webhook",
                       bodyDigest: createHash("sha256").update(JSON.stringify(raw)).digest("hex"),
                       providerOccurredAt: normalized.timestamp,
-                      receivedAt: new Date(),
+                      receivedAt: receivedAt ?? new Date(),
                       capture: { mode: "observe", activationId: null, effectsEligible: false },
                     },
                     { query, transaction },
@@ -417,7 +418,7 @@ test(
               )[0];
               const event = randomUUID();
               await query(
-                "INSERT INTO whatsapp_enquiry_events(id,dedupe_key,origin,app_id,channel_id,member_id,external_message_id,message_id,kind,occurred_at,received_at,timing,identity_quality,capture_mode,effects_eligible) VALUES($1,$2,'live_webhook','owned-app',$3,$4,$5,$6,'customer_message',now(),now(),'fresh',$7,'observe',false)",
+                "INSERT INTO whatsapp_enquiry_events(id,dedupe_key,origin,app_id,channel_id,member_id,external_message_id,message_id,kind,occurred_at,received_at,timing,identity_quality,capture_mode,effects_eligible) VALUES($1,$2,'live_webhook','owned-app',$3,$4,$5,$6,'customer_message',coalesce($8::timestamptz,now()),coalesce($8::timestamptz,now()),'fresh',$7,'observe',false)",
                 [
                   event,
                   event.replaceAll("-", "").repeat(2),
@@ -428,6 +429,7 @@ test(
                   projected.identityCertainty === "provider"
                     ? "provider_id"
                     : "synthetic_ambiguous",
+                  receivedAt ?? null,
                 ],
               );
               const inquiry = portal
@@ -526,6 +528,8 @@ test(
                       boundaryErrors.push(error.message);
                       throw error;
                     }
+                    if (mode === "late_property_pause")
+                      delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
                     if (mode === "late_disable")
                       await query(
                         "UPDATE enquiry_notification_recipients SET enabled=false WHERE phone=$1 AND channel_id=$2",
@@ -1336,6 +1340,434 @@ test(
                   await query("DELETE FROM staff_roles WHERE staff_user_id=$1 AND role='admin'", [
                     actor,
                   ]);
+                  delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                }
+              },
+            );
+          for (const timing of ["queued", "running", "equal receipt time"])
+            await t.test(
+              `a fresh property reference recovers a missed phone with ${timing}`,
+              async () => {
+                const s = await scenario();
+                const { completeJob } = await import("../control-plane/jobs.server.ts");
+                process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+                try {
+                  const receivedAt = timing === "equal receipt time" ? new Date() : undefined;
+                  const first = await s.intakeWhatsapp({ text: s.listingNo, receivedAt });
+                  const payload = await queuedPropertyPayload(first);
+                  const receive = () =>
+                    s.intakeWhatsapp({
+                      previous: first,
+                      text: `${s.listingNo} 想約星期日`,
+                      receivedAt,
+                    });
+                  let next = timing === "queued" ? await receive() : null;
+                  const worker = await s.lease(payload);
+                  const provider = s.provider({
+                    mode: "refuse",
+                    async hook() {
+                      if (timing === "running" && !next) next = await receive();
+                    },
+                  });
+                  assert.equal((await s.dispatch(payload, provider, worker)).summary.accepted, 1);
+                  assert.equal((await completeJob(worker)).id, worker.jobId);
+                  next ??= await receive();
+                  const recovery = await queuedPropertyPayload(next);
+                  const retry = await s.lease(recovery);
+                  const second = s.provider();
+                  assert.equal((await s.dispatch(recovery, second, retry)).summary.accepted, 1);
+                  assert.deepEqual(
+                    second.sends.map((send) => send.phone),
+                    [s.staff[0].phone],
+                  );
+                  assert.equal((await completeJob(retry)).id, worker.jobId);
+                  await observeEpisode(first.eventId, query);
+                  assert.deepEqual(
+                    await query("SELECT status,attempt_count FROM ops_jobs WHERE id=$1", [
+                      worker.jobId,
+                    ]),
+                    [{ status: "succeeded", attempt_count: 2 }],
+                  );
+                } finally {
+                  delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                }
+              },
+            );
+          for (const outcome of ["accepted", "unknown"])
+            await t.test(
+              `a pending newer receipt protects ${outcome} phones when the job settles`,
+              async () => {
+                const s = await scenario();
+                const { completeJob } = await import("../control-plane/jobs.server.ts");
+                process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+                try {
+                  const first = await s.intakeWhatsapp({ text: s.listingNo });
+                  const payload = await queuedPropertyPayload(first);
+                  const worker = await s.lease(payload);
+                  const newer = await s.intakeWhatsapp({ previous: first, text: s.listingNo });
+                  const provider = s.provider({ mode: outcome });
+                  assert.equal((await s.dispatch(payload, provider, worker)).summary[outcome], 2);
+                  await completeJob(worker);
+                  await observeEpisode(newer.eventId, query);
+                  assert.equal(provider.sends.length, 2);
+                  assert.deepEqual(
+                    await query("SELECT status,payload,attempt_count FROM ops_jobs WHERE id=$1", [
+                      worker.jobId,
+                    ]),
+                    [{ status: "succeeded", payload, attempt_count: 1 }],
+                  );
+                } finally {
+                  delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                }
+              },
+            );
+          await t.test(
+            "a concurrent job completion and receipt commit without losing the outstanding phone",
+            async () => {
+              const s = await scenario();
+              const { completeJob } = await import("../control-plane/jobs.server.ts");
+              process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+              const holder = await pool.connect();
+              const pending = [];
+              try {
+                const first = await s.intakeWhatsapp({ text: s.listingNo });
+                const payload = await queuedPropertyPayload(first);
+                const worker = await s.lease(payload);
+                assert.equal(
+                  (await s.dispatch(payload, s.provider({ mode: "refuse" }), worker)).summary
+                    .accepted,
+                  1,
+                );
+                const next = await s.intakeWhatsapp({ previous: first, text: s.listingNo });
+                await holder.query("BEGIN");
+                await holder.query("SELECT id FROM ops_jobs WHERE id=$1 FOR UPDATE", [
+                  worker.jobId,
+                ]);
+                // Queue real completion first, then intake holding the enquiry lock, behind the job row.
+                for (const [run, statement] of [
+                  [() => completeJob(worker), "%WITH completed AS%"],
+                  [
+                    () => s.intakeWhatsapp({ previous: first, text: s.listingNo }),
+                    "%wa_associate_property_event($1%",
+                  ],
+                ]) {
+                  const operation = run();
+                  operation.catch(() => {});
+                  pending.push(operation);
+                  const deadline = Date.now() + 10000;
+                  while (
+                    !(
+                      await query(
+                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE $1 AND wait_event_type='Lock' AND cardinality(pg_blocking_pids(pid))>0) AS waiting",
+                        [statement],
+                      )
+                    )[0].waiting
+                  ) {
+                    assert.ok(
+                      Date.now() < deadline,
+                      "both sessions must actually wait on the job row",
+                    );
+                    await delay(10);
+                  }
+                }
+                await holder.query("COMMIT");
+                const [done, concurrent] = await Promise.all(pending);
+                assert.equal(done.id, worker.jobId);
+                assert.equal(concurrent.subjectId, first.subjectId);
+                const retry = await queuedPropertyPayload(next);
+                const second = await s.lease(retry);
+                const provider = s.provider();
+                assert.equal((await s.dispatch(retry, provider, second)).summary.accepted, 1);
+                assert.deepEqual(
+                  provider.sends.map((send) => send.phone),
+                  [s.staff[0].phone],
+                );
+                await completeJob(second);
+                assert.deepEqual(
+                  await query(
+                    "SELECT attempt_number,outcome FROM ops_job_attempts WHERE job_id=$1 ORDER BY attempt_number",
+                    [worker.jobId],
+                  ),
+                  [
+                    { attempt_number: 1, outcome: "succeeded" },
+                    { attempt_number: 2, outcome: "succeeded" },
+                  ],
+                );
+                assert.deepEqual(
+                  await query("SELECT status,payload FROM ops_jobs WHERE id=$1", [worker.jobId]),
+                  [{ status: "succeeded", payload: retry }],
+                );
+              } finally {
+                await holder.query("ROLLBACK");
+                holder.release();
+                await Promise.allSettled(pending);
+                delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+              }
+            },
+          );
+          await t.test(
+            "a copy recovery after reassignment sends only the outstanding copy",
+            async () => {
+              const s = await scenario();
+              const { completeJob } = await import("../control-plane/jobs.server.ts");
+              process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+              try {
+                const first = await s.intakeWhatsapp({ text: s.listingNo });
+                const payload = await queuedPropertyPayload(first);
+                const oldWorker = await s.lease(payload);
+                const [{ phone: copyPhone }] = await query(
+                  "SELECT phone FROM enquiry_notification_recipients WHERE recipient_key='copy'",
+                );
+                assert.equal(
+                  (
+                    await s.dispatch(
+                      payload,
+                      s.provider({ mode: "refuse", refusedPhone: copyPhone }),
+                      oldWorker,
+                    )
+                  ).summary.accepted,
+                  1,
+                );
+                await completeJob(oldWorker);
+                await transaction([
+                  {
+                    statement: "DELETE FROM property_agents WHERE property_id=$1 AND position=1",
+                    params: [s.propertyId],
+                  },
+                  {
+                    statement:
+                      "UPDATE property_agents SET position=1 WHERE property_id=$1 AND position=2",
+                    params: [s.propertyId],
+                  },
+                ]);
+                const later = await s.intakeWhatsapp({ previous: first, text: s.listingNo });
+                const target = await queuedPropertyPayload(later);
+                assert.ok(
+                  (await resolveEnquiryForwarding(query, target)).recipients.some(
+                    (r) => r.staffId === s.staff[1].id,
+                  ),
+                );
+                const recovery = s.provider();
+                await s.dispatch(target, recovery);
+                assert.deepEqual(
+                  recovery.sends.map((send) => send.phone),
+                  [copyPhone],
+                );
+              } finally {
+                delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+              }
+            },
+          );
+          await t.test(
+            "a terminal job with an unsent reservation shows a failed copy in review",
+            async () => {
+              const s = await scenario();
+              const actor = s.staff[1].id;
+              const { failJob, cancelJob, retryJob, completeJob } =
+                await import("../control-plane/jobs.server.ts");
+              const { previewPropertyFollowup } =
+                await import("../neon/property-followup.server.ts");
+              await query("INSERT INTO staff_roles(staff_user_id,role) VALUES($1,'admin')", [
+                actor,
+              ]);
+              process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+              try {
+                const first = await s.intakeWhatsapp({ text: s.listingNo });
+                const payload = await queuedPropertyPayload(first);
+                const worker = await s.lease(payload);
+                await assert.rejects(
+                  dispatchEnquiryForwarding(payload, worker, {
+                    query,
+                    transaction,
+                    runtime: () => ({ ...s.runtime(), enabled: false }),
+                    transport: s.provider().factory,
+                  }),
+                  { code: "ENQUIRY_FORWARD_NOT_READY" },
+                );
+                await failJob({
+                  ...worker,
+                  retryable: false,
+                  errorCode: "ENQUIRY_FORWARD_NOT_READY",
+                  errorSummary: "owned stopped before provider",
+                });
+                assert.equal(
+                  (await previewPropertyFollowup(first.subjectId, actor)).state,
+                  "failed",
+                );
+                await cancelJob({ jobId: worker.jobId });
+                assert.equal(
+                  (await previewPropertyFollowup(first.subjectId, actor)).state,
+                  "cancelled",
+                );
+                await retryJob(worker.jobId);
+                const retry = await s.lease(payload);
+                delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                assert.equal((await s.dispatch(payload, s.provider(), retry)).summary.blocked, 1);
+                await completeJob(retry);
+                assert.equal(
+                  (await previewPropertyFollowup(first.subjectId, actor)).state,
+                  "unsent",
+                );
+                // A stopped worker may have crossed the provider boundary before recording its result.
+                await query(
+                  `UPDATE staff_notification_attempts SET dispatch_state='dispatching',job_id=$2
+                  WHERE forwarding_inquiry_id=$1 AND routing_snapshot->>'recipientKind'='copy' AND dispatch_state='queued'`,
+                  [first.subjectId, worker.jobId],
+                );
+                const orphaned = await previewPropertyFollowup(first.subjectId, actor);
+                assert.equal(orphaned.state, "unknown");
+                assert.equal(orphaned.target, null);
+              } finally {
+                await query("DELETE FROM staff_roles WHERE staff_user_id=$1 AND role='admin'", [
+                  actor,
+                ]);
+                delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+              }
+            },
+          );
+          for (const outcome of ["unclaimed", "refused", "unknown"])
+            await t.test(
+              `a fresh listing behind a v1 job preserves its ${outcome} destinations`,
+              async () => {
+                const s = await scenario();
+                const { completeJob, failJob, retryJob } =
+                  await import("../control-plane/jobs.server.ts");
+                const token = randomUUID().replaceAll("-", "");
+                await query(
+                  `WITH link AS (INSERT INTO whatsapp_tracking_links(code) VALUES($1) RETURNING id), version AS (
+                INSERT INTO whatsapp_tracking_link_versions(link_id,version,channel_id,placement_source,entry_point_type,public_listing_no,property_id,deal_type)
+                SELECT id,1,$2,'website','sales',$3,$4,'sale' FROM link RETURNING link_id,version)
+                INSERT INTO whatsapp_link_opens(reference_hash,link_id,link_version,channel_id,context_snapshot)
+                SELECT encode(digest($1,'sha256'),'hex'),link_id,version,$2,$5::jsonb FROM version`,
+                  [
+                    token,
+                    s.channel,
+                    s.listingNo,
+                    s.propertyId,
+                    JSON.stringify({
+                      propertyId: s.propertyId,
+                      publicListingNo: s.listingNo,
+                      dealType: "sale",
+                      entryPointType: "sales",
+                      placementSource: "website",
+                    }),
+                  ],
+                );
+                delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                const first = await s.intakeWhatsapp({ text: `EPWA:${token}` });
+                const original = await s.lease(first);
+                process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+                try {
+                  await s.intakeWhatsapp({ previous: first, text: s.listingNo });
+                  const newer = await s.intakeWhatsapp({ previous: first, text: s.listingNo });
+                  assert.equal(newer.subjectId, first.subjectId);
+                  assert.deepEqual(
+                    await query(
+                      "SELECT id FROM ops_jobs WHERE job_type='woztell.enquiry.forward' AND payload->>'subjectId'=$1",
+                      [first.subjectId],
+                    ),
+                    [{ id: original.jobId }],
+                  );
+                  assert.deepEqual(
+                    await query(
+                      "SELECT event_id FROM whatsapp_property_forward_requests WHERE inquiry_id=$1",
+                      [first.subjectId],
+                    ),
+                    [{ event_id: newer.eventId }],
+                  );
+                  if (outcome === "unclaimed") {
+                    await assert.rejects(
+                      dispatchEnquiryForwarding(
+                        { source: "whatsapp", subjectId: first.subjectId },
+                        original,
+                        {
+                          query,
+                          transaction,
+                          runtime: () => ({ ...s.runtime(), enabled: false }),
+                          transport: s.provider().factory,
+                        },
+                      ),
+                      { code: "ENQUIRY_FORWARD_NOT_READY" },
+                    );
+                    await failJob({
+                      ...original,
+                      retryable: false,
+                      errorCode: "ENQUIRY_FORWARD_NOT_READY",
+                      errorSummary: "owned older job stopped",
+                    });
+                  } else {
+                    const result = await s.dispatch(
+                      first,
+                      s.provider({ mode: outcome === "refused" ? "refuse" : "unknown" }),
+                      original,
+                    );
+                    assert.equal(
+                      outcome === "refused" ? result.summary.accepted : result.summary.unknown,
+                      outcome === "refused" ? 1 : 2,
+                    );
+                    await completeJob(original);
+                  }
+                  const later = await query(
+                    "SELECT payload FROM ops_jobs WHERE idempotency_key=$1 AND status='queued'",
+                    [`property-forward:${newer.subjectId}`],
+                  );
+                  const recovered = s.provider();
+                  assert.equal(later.length, outcome === "unknown" ? 0 : 1);
+                  if (later.length) {
+                    const payload = later[0].payload;
+                    assert.equal(payload.triggerEventId, newer.eventId);
+                    const propertyWorker = await s.lease(payload);
+                    if (outcome === "unclaimed") {
+                      await retryJob(original.jobId);
+                      await assert.rejects(s.dispatch(payload, recovered, propertyWorker), {
+                        code: "JOB_DEFERRED",
+                      });
+                      assert.equal(recovered.sends.length, 0);
+                      const originalRetry = await s.lease(first);
+                      await failJob({
+                        ...originalRetry,
+                        retryable: false,
+                        errorCode: "ENQUIRY_FORWARD_NOT_READY",
+                        errorSummary: "owned earlier-format retry stopped",
+                      });
+                    }
+                    await s.dispatch(payload, recovered, propertyWorker);
+                  }
+                  const [copy] = await query(
+                    "SELECT phone FROM enquiry_notification_recipients WHERE recipient_key='copy'",
+                  );
+                  const expected =
+                    outcome === "unclaimed"
+                      ? [s.staff[0].phone, copy.phone]
+                      : outcome === "refused"
+                        ? [s.staff[0].phone]
+                        : [];
+                  assert.deepEqual(
+                    recovered.sends.map((send) => send.phone).sort(),
+                    expected.sort(),
+                  );
+                } finally {
+                  delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                }
+              },
+            );
+          for (const phase of ["at claim", "before provider I/O"])
+            await t.test(
+              `disabling property follow-up ${phase} prevents a property send`,
+              async () => {
+                const s = await scenario();
+                process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+                try {
+                  const first = await s.intakeWhatsapp({ text: s.listingNo });
+                  const payload = await queuedPropertyPayload(first);
+                  if (phase === "at claim") delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                  const provider = s.provider({
+                    mode: phase === "at claim" ? undefined : "late_property_pause",
+                  });
+                  const result = await s.dispatch(payload, provider);
+                  assert.equal(provider.sends.length, 0);
+                  assert.equal(result.summary.accepted, 0);
+                } finally {
                   delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
                 }
               },
