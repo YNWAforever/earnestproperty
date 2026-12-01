@@ -127,10 +127,10 @@ function AdminTeam() {
   const navigate = Route.useNavigate();
   const filters = useMemo<TeamFilters>(
     () => ({ q: search.q ?? "", role: search.role, state: search.state }),
-    [search],
+    [search.q, search.role, search.state],
   );
-  const [queryDraft, setQueryDraft] = useState(filters.q);
-  const [team, setTeam] = useState<AdminTeamList | null>(null);
+  const [snapshot, setTeam] = useState<{ filters: TeamFilters; data: AdminTeamList } | null>(null);
+  const team = snapshot?.filters === filters ? snapshot.data : null;
   const [detail, setDetail] = useState<AdminTeamMemberDetail | null>(null);
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -158,7 +158,6 @@ function AdminTeam() {
   const [inviteRoles, setInviteRoles] = useState<StaffRole[]>(["agent"]);
   const [manualShareUrl, setManualShareUrl] = useState("");
   const requestRef = useRef(0);
-  const teamRef = useRef<AdminTeamList | null>(null);
   const detailRef = useRef<AdminTeamMemberDetail | null>(null);
   const detailRequestRef = useRef(createLatestRequestGuard());
   const pendingDetailUrlRef = useRef(false);
@@ -180,13 +179,16 @@ function AdminTeam() {
       setLoading(true);
       try {
         const nextTeam = await listAdminTeam({
-          data: { q: search.q, role: search.role, state: search.state, cursor },
+          data: { q: filters.q || undefined, role: filters.role, state: filters.state, cursor },
         });
         if (request !== requestRef.current) return;
-        const resolvedTeam =
-          cursor && teamRef.current ? mergeAdminTeamPages(teamRef.current, nextTeam) : nextTeam;
-        setTeam(resolvedTeam);
-        teamRef.current = resolvedTeam;
+        setTeam((previous) => ({
+          filters,
+          data:
+            cursor && previous?.filters === filters
+              ? mergeAdminTeamPages(previous.data, nextTeam)
+              : nextTeam,
+        }));
         setError(null);
         setStale(false);
         setForbidden(false);
@@ -195,35 +197,34 @@ function AdminTeam() {
         if (serverErrorStatus(reason) === 403) {
           setForbidden(true);
           setTeam(null);
-          teamRef.current = null;
           detailRequestRef.current.invalidate();
           detailRef.current = null;
           setDetail(null);
           setSelectedMemberId(null);
         } else {
           setError(safeError(reason));
-          setStale(Boolean(teamRef.current));
+          setStale(true);
         }
       } finally {
         if (request === requestRef.current) setLoading(false);
       }
     },
-    [search.cursor, search.q, search.role, search.state, user],
+    [search.cursor, filters, user],
   );
 
   useEffect(() => {
     void loadTeam();
   }, [loadTeam]);
-  useEffect(() => {
-    setQueryDraft(filters.q);
-  }, [filters.q]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      if (queryDraft.trim() !== filters.q)
-        replaceSearch({ ...search, q: queryDraft.trim() || undefined, cursor: undefined });
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [filters.q, queryDraft, replaceSearch, search]);
+  const submitQuery = useCallback(
+    (q: string) => {
+      void navigate({
+        search: (current) => parseTeamSearch({ ...current, q, cursor: undefined }),
+        replace: true,
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
 
   const closeConfirmation = useCallback((open: boolean) => {
     if (!open) {
@@ -315,7 +316,6 @@ function AdminTeam() {
   );
 
   const refreshAll = useCallback(async () => {
-    teamRef.current = null;
     setTeam(null);
     void replaceSearch(resetAdminTeamPage(search));
     await loadTeam(true);
@@ -584,8 +584,7 @@ function AdminTeam() {
           filters={filters}
           onChange={(change) => replaceSearch({ ...search, ...change, cursor: undefined })}
           onClear={() => replaceSearch({})}
-          onQueryDraftChange={setQueryDraft}
-          queryDraft={queryDraft}
+          onQueryChange={submitQuery}
         />
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {(
@@ -608,7 +607,7 @@ function AdminTeam() {
             role="alert"
           >
             <span>
-              {stale ? "顯示上次成功資料：" : ""}
+              {stale && team ? "顯示上次成功資料：" : ""}
               {error}
             </span>
             <Button onClick={() => void loadTeam()} size="sm" type="button" variant="outline">

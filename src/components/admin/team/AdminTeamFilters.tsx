@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -19,18 +20,41 @@ export type TeamFilters = { q: string; role?: StaffRole; state?: AdminTeamFilter
 
 export function AdminTeamFilters({
   filters,
-  queryDraft,
-  onQueryDraftChange,
+  onQueryChange,
   onChange,
   onClear,
 }: {
   filters: TeamFilters;
-  queryDraft: string;
-  onQueryDraftChange: (value: string) => void;
+  onQueryChange: (value: string) => void;
   onChange: (filters: Partial<TeamFilters>) => void;
   onClear: () => void;
 }) {
-  const hasFilters = Boolean(filters.q || filters.role || filters.state);
+  const [queryDraft, setQueryDraft] = useState(filters.q);
+  const composing = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    setQueryDraft(filters.q);
+    return () => window.clearTimeout(timer.current);
+  }, [filters.q]);
+
+  function editQuery(value: string) {
+    setQueryDraft(value);
+    window.clearTimeout(timer.current);
+    const q = value.trim();
+    if (!composing.current && q !== filters.q) {
+      timer.current = window.setTimeout(() => onQueryChange(q), 300);
+    }
+  }
+
+  function clearFilters() {
+    window.clearTimeout(timer.current);
+    composing.current = false;
+    setQueryDraft("");
+    onClear();
+  }
+
+  const hasFilters = Boolean(queryDraft || filters.q || filters.role || filters.state);
   return (
     <div className="grid gap-3 rounded-lg border bg-card p-3 shadow-sm sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_11rem_11rem_auto]">
       <div className="space-y-1.5">
@@ -42,7 +66,16 @@ export function AdminTeamFilters({
           />
           <Input
             id="team-query"
-            onChange={(event) => onQueryDraftChange(event.target.value)}
+            onChange={(event) => editQuery(event.target.value)}
+            onCompositionStart={() => {
+              composing.current = true;
+              window.clearTimeout(timer.current);
+            }}
+            onCompositionEnd={(event) => {
+              if (!composing.current) return;
+              composing.current = false;
+              editQuery(event.currentTarget.value);
+            }}
             placeholder="姓名或電郵"
             value={queryDraft}
             className="pl-9"
@@ -94,7 +127,7 @@ export function AdminTeamFilters({
         <Button
           className="w-full"
           disabled={!hasFilters}
-          onClick={onClear}
+          onClick={clearFilters}
           type="button"
           variant="outline"
         >

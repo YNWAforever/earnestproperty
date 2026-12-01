@@ -427,6 +427,99 @@ test("a failed initial team directory read does not report an empty team", async
   await expect(page.getByRole("button", { name: "受限合成團隊成員", exact: true })).toBeVisible();
 });
 
+test("team search waits for Chinese composition before reading the directory", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team" });
+  await page.clock.install();
+  const query = page.getByRole("textbox", { name: "搜尋成員" });
+  await query.dispatchEvent("compositionstart");
+  await query.fill("chan");
+  await page.clock.runFor(450);
+  expect(new URL(page.url()).searchParams.get("q")).toBeNull();
+  const reads = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).adminLayoutReads.reads.filter((n) => n === "team")
+          .length,
+    );
+  expect(await reads()).toBe(1);
+  await query.fill("陳");
+  await query.dispatchEvent("compositionend", { data: "陳" });
+  await page.clock.runFor(450);
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("陳");
+  await expect.poll(reads).toBe(2);
+});
+
+test("clearing team filters cancels an unsubmitted search", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team?role=agent" });
+  const query = page.getByRole("textbox", { name: "搜尋成員" });
+  await page.clock.install();
+  await query.fill("pending");
+  await page.getByRole("button", { name: "清除篩選" }).click();
+  await page.clock.runFor(500);
+  await expect(query).toHaveValue("");
+  expect(new URL(page.url()).search).toBe("");
+});
+
+test("a failed new team search removes the previous results and can recover", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team" });
+  const table = page.getByRole("region", { name: "團隊成員目錄" });
+  await expect(table).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "error:team";
+  });
+  await page.getByRole("textbox", { name: "搜尋成員" }).fill("different");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(table).toHaveCount(0);
+  await expect(page.getByText("顯示上次成功資料：", { exact: false })).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "empty";
+  });
+  await page.getByRole("button", { name: "重試", exact: true }).click();
+  await expect(page.getByText("找不到團隊成員")).toBeVisible();
+});
+
+test("a late team search cannot overwrite a newer result", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team" });
+  const table = page.getByRole("region", { name: "團隊成員目錄" });
+  const query = page.getByRole("textbox", { name: "搜尋成員" });
+  await page.evaluate(() => {
+    const reads = (window as unknown as ScopeFixture).adminLayoutReads;
+    reads.mode = "empty";
+    reads.hold.push("team");
+  });
+  await query.fill("first");
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as ScopeFixture).adminLayoutReads.pendingReads.length),
+    )
+    .toBe(1);
+  await expect(table).toHaveCount(0);
+  await page.evaluate(() => {
+    const reads = (window as unknown as ScopeFixture).adminLayoutReads;
+    reads.hold = [];
+    reads.mode = "normal";
+  });
+  await query.fill("second");
+  await expect(table).toBeVisible();
+  await page.evaluate(() =>
+    (window as unknown as ScopeFixture).adminLayoutReads.pendingReads[0].release(),
+  );
+  await expect(table).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("q")).toBe("second");
+});
+
+test("a failed next team page keeps the current filter's loaded members", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/team?role=agent", state: "team-attention-next-page" });
+  const table = page.getByRole("region", { name: "團隊成員目錄" });
+  await expect(table).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "error:team";
+  });
+  await page.getByRole("button", { name: "載入更多成員" }).click();
+  await expect(page.getByRole("alert")).toContainText("顯示上次成功資料");
+  await expect(table.getByRole("button", { name: "受限合成團隊成員", exact: true })).toBeVisible();
+});
+
 test("the team role filter offers the viewer role", async ({ page }) => {
   await fixture.open(page, { path: "/admin/team" });
   await page.getByRole("combobox", { name: "角色", exact: true }).click();
