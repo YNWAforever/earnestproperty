@@ -74,8 +74,8 @@ export async function associatePortalEnquiry(
     "SELECT to_regprocedure('wa_associate_no_link(uuid,uuid,uuid,jsonb)') IS NOT NULL AS available",
   );
   if (!capability?.available) return review;
-  const [receipt] = await query<{ id: string }>(
-    `SELECT id FROM whatsapp_inbound_receipts
+  const [receipt] = await query<{ id: string; identity_key: string | null }>(
+    `SELECT id,identity_key FROM whatsapp_inbound_receipts
      WHERE app_id=$1 AND channel_id=$2 AND member_id=$3
        AND (identity_key=$4 OR $4='wa-ambiguous:'||id::text)
      ORDER BY received_at DESC,id DESC LIMIT 1`,
@@ -114,7 +114,9 @@ export async function associatePortalEnquiry(
   }
   // The original parser retains a review warning for a multi-link message. Recheck
   // each scoped offering independently when multiplicity is the only conflict.
-  const perProperty = process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED === "true";
+  const perProperty =
+    process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED === "true" &&
+    receipt.identity_key === event.external_message_id;
   const interpretation = snapshot.interpretation;
   const matches =
     perProperty &&

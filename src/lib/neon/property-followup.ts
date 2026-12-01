@@ -20,13 +20,13 @@ const preview = createServerFn({ method: "GET" })
   .inputValidator(enquiry)
   .handler(async ({ data }) => {
     const { requireStaffAccess } = await import("./auth.server");
-    await requireStaffAccess(getRequest(), ["admin", "manager"]);
+    const actor = await requireStaffAccess(getRequest(), ["admin", "manager"]);
     if (process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED !== "true")
       throw new Response("樓盤補發功能尚未啟用。", { status: 409 });
     return {
       ...(await (
         await import("./property-followup.server")
-      ).previewPropertyFollowup(data.inquiryId)),
+      ).previewPropertyFollowup(data.inquiryId, actor.staffId)),
       previewOnly: process.env.VERCEL_ENV !== "production",
     };
   });

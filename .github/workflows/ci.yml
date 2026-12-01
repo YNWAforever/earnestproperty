@@ -249,6 +249,7 @@ jobs:
       # Actual inbox route/shell/CSS with test-only Auth/API adapters. The runner
       # owns a loopback server and blocks every external or mutation request.
       - run: npm run acceptance:whatsapp-no-link:synthetic
+      - run: npm run acceptance:property-followup
   browser-staging:
     if: ${{ vars.STAGING_BASE_URL != '' }}
     runs-on: ubuntu-latest

@@ -114,7 +114,8 @@ BEGIN
    OR evidence.copy_id IS DISTINCT FROM expected_recipient OR NOT EXISTS(SELECT 1 FROM inquiries i WHERE i.id=subject AND i.property_id=expected_property)
    OR NOT EXISTS(SELECT 1 FROM whatsapp_enquiry_events e JOIN enquiry_notification_recipients r ON r.id=evidence.copy_id WHERE e.id=trigger_event AND enquiry_info_recipient_allowed(e.app_id,e.channel_id,r.phone))
    OR EXISTS(SELECT 1 FROM enquiry_notification_recipients r WHERE r.id=evidence.copy_id AND wa_property_legacy_phone_attempt(subject,r.staff_id,r.phone) IS NOT NULL)
-   OR NOT EXISTS(SELECT 1 FROM staff_users s JOIN staff_roles r ON r.staff_user_id=s.id WHERE s.id=reviewer AND s.active AND r.role IN ('admin','manager')) THEN RETURN false; END IF;
+   OR NOT wa_can_read_enquiry(reviewer,subject)
+   OR NOT EXISTS(SELECT 1 FROM staff_roles r WHERE r.staff_user_id=reviewer AND r.role IN ('admin','manager')) THEN RETURN false; END IF;
  IF EXISTS(SELECT 1 FROM staff_notification_attempts WHERE forwarding_inquiry_id=subject AND forwarding_recipient_id=evidence.copy_id)
  OR EXISTS(SELECT 1 FROM ops_jobs WHERE idempotency_key='enquiry-forward:whatsapp:'||subject AND status IN ('queued','running')) THEN RETURN false; END IF;
  INSERT INTO whatsapp_property_enquiry_events(inquiry_id,event_id,property_id,link_open_id)

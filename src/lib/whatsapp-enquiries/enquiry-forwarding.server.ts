@@ -368,6 +368,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
       FROM jsonb_to_recordset($5::jsonb) AS d(key text,kind text,phone text,staff_id uuid,attempt_key text,snapshot jsonb)
       LEFT JOIN enquiry_notification_recipients r ON r.recipient_key=d.key
       WHERE EXISTS(SELECT 1 FROM ops_jobs j WHERE j.id=$2::uuid AND ${lease()} AND j.job_type='woztell.enquiry.forward' AND ${jobPayloadSql(payload, "$6", "$1")})
+        ${propertyEvent ? "AND wa_property_legacy_phone_attempt($1::uuid,d.staff_id,d.phone) IS NULL" : ""}
         AND NOT EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose} ${propertyEvent ? "AND (t.forwarding_recipient_id=r.id OR t.routing_snapshot->>'recipientPhone'=d.phone)" : ""})
       ON CONFLICT(attempt_key) DO NOTHING RETURNING id`,
           params: [

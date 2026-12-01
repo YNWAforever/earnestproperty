@@ -1,8 +1,9 @@
 import "@tanstack/react-start/server-only";
+import { wakeAfterCommit } from "../control-plane/job-wake.server.ts";
 import { queryRows } from "./db.server";
 
 /** Preview is read-only. Approval repeats these checks inside the queue transaction. */
-export async function previewPropertyFollowup(inquiryId: string) {
+export async function previewPropertyFollowup(inquiryId: string, actorId: string) {
   const [row] = await queryRows(
     `SELECT i.public_listing_no, c.name_zh, e.id AS event_id, i.property_id, r.id AS recipient_id, f.arm_id, f.copy_version, f.listing_no,
     coalesce(a.dispatch_state::text,wa_property_legacy_phone_attempt(i.id,r.staff_id,r.phone)) AS dispatch_state, a.safe_error, q.inquiry_id IS NOT NULL AS requested, job.status AS job_status, EXISTS(SELECT 1 FROM ops_jobs j WHERE j.idempotency_key='enquiry-forward:whatsapp:'||i.id AND j.status IN ('queued','running')) AS pending,
@@ -14,8 +15,10 @@ export async function previewPropertyFollowup(inquiryId: string) {
     LEFT JOIN LATERAL (SELECT ev.* FROM whatsapp_enquiry_events ev WHERE ev.message_id=i.intake_message_id AND ev.inquiry_id=i.id
       UNION ALL SELECT ev.* FROM whatsapp_property_enquiry_events pe JOIN whatsapp_enquiry_events ev ON ev.id=pe.event_id WHERE pe.inquiry_id=i.id ORDER BY received_at,id LIMIT 1) e ON true
     LEFT JOIN LATERAL wa_property_forward_evidence(i.id,e.id) f ON true
-    WHERE i.id=$1::uuid AND i.source='whatsapp' AND i.property_id IS NOT NULL`,
-    [inquiryId],
+    WHERE i.id=$1::uuid AND i.source='whatsapp' AND i.property_id IS NOT NULL
+      AND wa_can_read_enquiry($2::uuid,i.id)
+      AND EXISTS(SELECT 1 FROM staff_roles role WHERE role.staff_user_id=$2::uuid AND role.role IN ('admin','manager'))`,
+    [inquiryId, actorId],
   );
   const listing = String(row?.listing_no ?? row?.public_listing_no ?? "");
   const target =
@@ -72,5 +75,7 @@ export async function approvePropertyFollowup(
       target.propertyId,
     ],
   );
-  return row?.queued === true;
+  if (row?.queued !== true) return false;
+  wakeAfterCommit("service");
+  return true;
 }
