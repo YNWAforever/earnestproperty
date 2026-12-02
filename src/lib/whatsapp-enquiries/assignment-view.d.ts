@@ -29,6 +29,7 @@ export type AssignmentContextView = {
     firstResponseAt: string | null;
     dueAt: string | null;
     review: boolean;
+    followup: { name: string; state: "accepted" | "delivered" } | null;
   }[];
   /** Admin only (`system.diagnostics.read`); null for every other role. */
   diagnostics: null | AssignmentContextDiagnostics;

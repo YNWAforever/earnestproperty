@@ -25,6 +25,10 @@ export function toAssignmentContextView(raw, { diagnostics }) {
       firstResponseAt: text(e.firstResponseAt),
       dueAt: text(e.dueAt),
       review: e.review === true,
+      followup:
+        e.followup?.name && ["accepted", "delivered"].includes(e.followup.state)
+          ? { name: String(e.followup.name), state: e.followup.state }
+          : null,
     })),
     diagnostics: diagnostics
       ? {

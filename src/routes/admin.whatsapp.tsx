@@ -1709,6 +1709,7 @@ function ConversationWorkspace({
 }) {
   const replyInputId = useId();
   const replyCountId = useId();
+  const [enquiryOpenCount, setEnquiryOpenCount] = useState(0);
   if (loading && !detail) return <Skeleton className="h-[32rem] w-full rounded-none" />;
   if (error)
     return selectedEnquiryId ? (
@@ -1825,6 +1826,10 @@ function ConversationWorkspace({
           refresh leaked another 查詢跟進 block and remounted the timeline. */}
       <details
         key={`enquiry-panel:${detail.id}`}
+        onToggle={(event) => {
+          if (event.currentTarget.open && event.target === event.currentTarget)
+            setEnquiryOpenCount((count) => count + 1);
+        }}
         className="max-h-[24dvh] shrink-0 overflow-y-auto border-b"
       >
         <summary className="cursor-pointer px-4 py-2 text-sm font-medium">查詢跟進</summary>
@@ -1833,6 +1838,8 @@ function ConversationWorkspace({
           key={`enquiry:${detail.id}`}
           conversationId={detail.id}
           refreshKey={
+            enquiryOpenCount +
+            ":" +
             detail.last_message_at +
             ":" +
             detail.messages.map((m) => m.id + ":" + m.status).join(",") +

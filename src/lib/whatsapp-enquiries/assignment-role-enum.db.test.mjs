@@ -37,8 +37,12 @@ test("assignment context authorizes real staff_role enum and assigned conversati
         property_id uuid, first_human_response_at timestamptz,
         response_due_at timestamptz, association_review boolean,
         created_at timestamptz, enquiry_owner_staff_id uuid, attribution_method text, link_open_id uuid,
-        service_state text
+        service_state text, assigned_agent_id uuid
       );
+      CREATE TABLE enquiry_notification_recipients(id uuid PRIMARY KEY, staff_id uuid, kind text);
+      CREATE TABLE staff_notification_attempts(id uuid PRIMARY KEY, forwarding_inquiry_id uuid,
+        forwarding_recipient_id uuid, routing_snapshot jsonb, transport text, dispatch_state text,
+        provider_accepted_at timestamptz, created_at timestamptz);
       CREATE TABLE properties(id uuid PRIMARY KEY, agent_id uuid, deal_type text);
       CREATE TABLE whatsapp_staff_channels(
         channel_id text, staff_id uuid, eligible boolean, retired_at timestamptz
