@@ -8,7 +8,7 @@ export async function previewPropertyFollowup(inquiryId: string, actorId: string
     `SELECT i.public_listing_no, c.name_zh, f.event_id, i.property_id, r.id AS recipient_id, f.arm_id, f.copy_version, f.listing_no,
     CASE WHEN a.dispatch_state='dispatching' AND NOT EXISTS(SELECT 1 FROM ops_jobs owner WHERE owner.id=a.job_id AND owner.status='running' AND owner.lease_expires_at>clock_timestamp()) THEN 'unknown'
       ELSE coalesce(a.dispatch_state,wa_property_legacy_phone_attempt(i.id,r.staff_id,r.phone)) END AS dispatch_state,
-    CASE WHEN a.property_attempt OR (a.dispatch_state='queued' AND job.status IN ('queued','running') AND original.status IN ('succeeded','failed')) THEN job.status
+    CASE WHEN a.property_attempt OR (a.dispatch_state='queued' AND job.status IN ('queued','running') AND original.status IN ('succeeded','failed','cancelled')) THEN job.status
       WHEN NOT a.property_attempt THEN original.status END AS attempt_job_status,
     a.safe_error, q.inquiry_id IS NOT NULL AS requested, coalesce(job.status,original.status) AS job_status, original.status IN ('queued','running') AS pending
     FROM inquiries i JOIN enquiry_notification_recipients r ON r.recipient_key='copy' JOIN staff_users c ON c.id=r.staff_id

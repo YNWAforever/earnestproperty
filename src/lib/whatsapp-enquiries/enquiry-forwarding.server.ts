@@ -375,7 +375,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
             // reservations after that job has finished, while holding its row through this insert.
             statement: `UPDATE staff_notification_attempts t SET dispatch_state='suppressed',safe_error='superseded_by_fresh_enquiry',finished_at=now(),updated_at=now()
           WHERE t.forwarding_inquiry_id=$1::uuid AND ${purpose} AND t.dispatch_state='queued' AND NOT (t.routing_snapshot ? 'triggerEventId')
-            AND EXISTS(SELECT 1 FROM ops_jobs WHERE idempotency_key=$5 AND status IN ('succeeded','failed'))
+            AND EXISTS(SELECT 1 FROM ops_jobs WHERE idempotency_key=$5 AND status IN ('succeeded','failed','cancelled'))
             AND EXISTS(SELECT 1 FROM ops_jobs j JOIN whatsapp_property_forward_sources f ON f.inquiry_id=$1::uuid AND f.event_id=(j.payload->>'triggerEventId')::uuid AND f.approved_by IS NULL
               WHERE j.id=$2::uuid AND ${lease()} AND j.job_type='woztell.enquiry.forward' AND ${jobPayloadSql(payload, "$4", "$1")})`,
             params: [
