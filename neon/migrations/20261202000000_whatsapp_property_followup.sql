@@ -25,8 +25,10 @@ CREATE TABLE whatsapp_property_forward_requests (
 -- Legacy notification intents use a different attempt key. Serialize their phone
 -- reservation on the same enquiry row used by wa_queue_property_forward.
 CREATE FUNCTION wa_property_legacy_phone_attempt(subject uuid,staff uuid,phone text) RETURNS text LANGUAGE sql STABLE AS $$
- SELECT t.dispatch_state::text FROM staff_notification_intents n JOIN staff_notification_attempts t ON t.notification_id=n.id
- WHERE n.inquiry_id=subject AND t.transport='staff_whatsapp' AND t.dispatch_state IN ('queued','dispatching','accepted','delivered','unknown')
+ SELECT CASE WHEN t.dispatch_state='failed' THEN 'unknown' ELSE t.dispatch_state END
+ FROM staff_notification_intents n JOIN staff_notification_attempts t ON t.notification_id=n.id
+ WHERE n.inquiry_id=subject AND t.transport='staff_whatsapp' AND (t.dispatch_state IN ('queued','dispatching','accepted','delivered','unknown')
+   OR (t.dispatch_state='failed' AND t.safe_error IS DISTINCT FROM 'provider_refused'))
  AND (n.recipient_staff_id=staff OR enquiry_notification_phone(t.destination_reference_snapshot)=phone)
  ORDER BY t.created_at,t.id LIMIT 1
 $$;
@@ -58,6 +60,13 @@ $$;
 -- A legacy failure without a recorded provider refusal may have reached the phone.
 CREATE FUNCTION wa_property_attempt_covers(state text, reason text, snapshot jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
  SELECT state<>'suppressed' AND (state<>'failed' OR (NOT (snapshot ? 'triggerEventId') AND reason IS DISTINCT FROM 'provider_refused'))
+$$;
+-- A Sales reservation ceded to an older staff notification follows that notification's
+-- live outcome. The frozen staff and phone identify who covered the role before reassignment.
+CREATE FUNCTION wa_property_destination_covered(subject uuid, state text, reason text, snapshot jsonb) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN state='suppressed' AND reason='legacy_sales_reservation' AND snapshot->>'recipientKind'='sales'
+    THEN wa_property_legacy_phone_attempt(subject,(snapshot->>'staffId')::uuid,snapshot->>'recipientPhone') IS NOT NULL
+    ELSE wa_property_attempt_covers(state,reason,snapshot) END
 $$;
 -- Keep v1 reservations and every possibly accepted send unique across both payload versions.
 CREATE UNIQUE INDEX staff_attempts_forward_v1_inquiry_recipient ON staff_notification_attempts(forwarding_inquiry_id,forwarding_recipient_id)
@@ -140,7 +149,7 @@ $$;
 CREATE FUNCTION wa_property_forward_has_miss(subject uuid, copy_only boolean DEFAULT false) RETURNS boolean LANGUAGE sql STABLE AS $$
  WITH attempts AS MATERIALIZED (
    SELECT t.forwarding_recipient_id,t.routing_snapshot->>'recipientKind' AS kind,t.routing_snapshot->>'reason' AS reason,
-     t.dispatch_state<>'queued' AND wa_property_attempt_covers(t.dispatch_state,t.safe_error,t.routing_snapshot) AS covered
+     t.dispatch_state<>'queued' AND wa_property_destination_covered(subject,t.dispatch_state,t.safe_error,t.routing_snapshot) AS covered
    FROM staff_notification_attempts t WHERE t.forwarding_inquiry_id=subject AND t.routing_snapshot->>'purpose'='enquiry_forward'
  ) SELECT EXISTS(SELECT 1 FROM enquiry_notification_recipients r WHERE r.recipient_key='copy'
      AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.covered AND a.forwarding_recipient_id=r.id)

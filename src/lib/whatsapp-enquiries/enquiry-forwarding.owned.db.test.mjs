@@ -676,17 +676,10 @@ test(
               dispatch,
             };
           }
-          await t.test(
-            "service worker sends the missed copy when the salesperson already received a legacy alert",
-            async () => {
-              const s = await scenario({ withPrearmReceipt: true, prearmListing: true });
-              process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
-              process.env.EP_WA_STAFF_ALERT_TEMPLATE = JSON.stringify(template);
-              try {
-                const original = await s.intakeWhatsapp({ fromPrearm: true });
-                await query(
-                  `WITH policy AS (
-                INSERT INTO whatsapp_service_policies(version) VALUES(1) RETURNING id
+          async function legacySalesAttempt(s, original, state) {
+            const [attempt] = await query(
+              `WITH policy AS (
+                INSERT INTO whatsapp_service_policies(version) VALUES($7) RETURNING id
               ), activation AS (
                 INSERT INTO whatsapp_enquiry_activations(mode,policy_id,created_by,ended_at)
                 SELECT 'active',id,$1,now() FROM policy RETURNING id
@@ -700,16 +693,29 @@ test(
                 INSERT INTO staff_notification_endpoints(staff_id,transport,channel_id,destination_reference)
                 VALUES($1,'staff_whatsapp',$5,$6) RETURNING id,version
               ) INSERT INTO staff_notification_attempts(notification_id,transport,endpoint_id,endpoint_version,attempt_key,dispatch_state)
-                SELECT intent.id,'staff_whatsapp',endpoint.id,endpoint.version,'owned-legacy:'||intent.id,'accepted' FROM intent,endpoint`,
-                  [
-                    s.staff[0].id,
-                    original.subjectId,
-                    original.eventId,
-                    original.conversationId,
-                    s.channel,
-                    s.staff[0].phone,
-                  ],
-                );
+                SELECT intent.id,'staff_whatsapp',endpoint.id,endpoint.version,'owned-legacy:'||intent.id,$8 FROM intent,endpoint RETURNING id`,
+              [
+                s.staff[0].id,
+                original.subjectId,
+                original.eventId,
+                original.conversationId,
+                s.channel,
+                s.staff[0].phone,
+                10000 + s.n,
+                state,
+              ],
+            );
+            return attempt.id;
+          }
+          await t.test(
+            "service worker sends the missed copy when the salesperson already received a legacy alert",
+            async () => {
+              const s = await scenario({ withPrearmReceipt: true, prearmListing: true });
+              process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+              process.env.EP_WA_STAFF_ALERT_TEMPLATE = JSON.stringify(template);
+              try {
+                const original = await s.intakeWhatsapp({ fromPrearm: true });
+                await legacySalesAttempt(s, original, "accepted");
                 const fresh = await s.intakeWhatsapp({ previous: original, text: s.listingNo });
                 assert.equal(fresh.subjectId, original.subjectId);
                 const { claimJobs, runClaimedJobs } =
@@ -732,7 +738,21 @@ test(
                   capabilities: SERVICE_CAPABILITIES,
                 });
                 assert.equal(result.succeeded, 1);
-                assert.deepEqual(recipientKeys(await s.attempts(fresh)), ["copy"]);
+                const attempts = await s.attempts(fresh);
+                assert.deepEqual(
+                  recipientKeys(attempts.filter((a) => a.dispatch_state === "accepted")),
+                  ["copy"],
+                );
+                assert.deepEqual(
+                  recipientKeys(
+                    attempts.filter(
+                      (a) =>
+                        a.dispatch_state === "suppressed" &&
+                        a.safe_error === "legacy_sales_reservation",
+                    ),
+                  ),
+                  [`sales:${s.staff[0].id}`],
+                );
                 assert.equal(provider.sends.length, 1);
                 assert.deepEqual(
                   await query(
@@ -748,6 +768,77 @@ test(
               }
             },
           );
+          for (const [initial, released] of [
+            ["accepted", null],
+            ["unknown", null],
+            ["failed", null],
+            ["queued", "suppressed"],
+            ["queued", "failed"],
+          ])
+            await t.test(
+              `fresh property intake tracks a legacy Sales ${initial} outcome after reassignment${released ? ` and release as ${released}` : ""}`,
+              async () => {
+                const s = await scenario({ withPrearmReceipt: true, prearmListing: true });
+                const { completeJob } = await import("../control-plane/jobs.server.ts");
+                process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = "true";
+                try {
+                  const original = await s.intakeWhatsapp({ fromPrearm: true });
+                  const old = await legacySalesAttempt(s, original, initial);
+                  const fresh = await s.intakeWhatsapp({ previous: original, text: s.listingNo });
+                  const payload = await queuedPropertyPayload(fresh);
+                  const worker = await s.lease(payload);
+                  const [{ phone }] = await query(
+                    "SELECT phone FROM enquiry_notification_recipients WHERE recipient_key='copy'",
+                  );
+                  const before = s.provider(
+                    released ? {} : { mode: "refuse", refusedPhone: phone },
+                  );
+                  await s.dispatch(payload, before, worker);
+                  assert.deepEqual(
+                    before.sends.map((send) => send.phone),
+                    [phone],
+                  );
+                  await completeJob(worker);
+                  if (released)
+                    await query(
+                      "UPDATE staff_notification_attempts SET dispatch_state=$2,safe_error=$3 WHERE id=$1 AND dispatch_state='queued'",
+                      [
+                        old,
+                        released,
+                        released === "failed" ? "provider_refused" : "notifications_disabled",
+                      ],
+                    );
+                  await transaction([
+                    {
+                      statement: "DELETE FROM property_agents WHERE property_id=$1 AND position=1",
+                      params: [s.propertyId],
+                    },
+                    {
+                      statement:
+                        "UPDATE property_agents SET position=1 WHERE property_id=$1 AND position=2",
+                      params: [s.propertyId],
+                    },
+                  ]);
+                  const later = await s.intakeWhatsapp({ previous: original, text: s.listingNo });
+                  const target = await queuedPropertyPayload(later);
+                  const next = await s.lease(target);
+                  const after = s.provider();
+                  await s.dispatch(target, after, next);
+                  assert.deepEqual(
+                    after.sends.map((send) => send.phone),
+                    [released ? s.staff[1].phone : phone],
+                  );
+                  await completeJob(next);
+                  await s.intakeWhatsapp({ previous: original, text: s.listingNo });
+                  assert.deepEqual(
+                    await query("SELECT status,payload FROM ops_jobs WHERE id=$1", [next.jobId]),
+                    [{ status: "succeeded", payload: target }],
+                  );
+                } finally {
+                  delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                }
+              },
+            );
           await t.test(
             "verified listings in one conversation receive separate first alerts and historical recovery is explicit",
             async () => {

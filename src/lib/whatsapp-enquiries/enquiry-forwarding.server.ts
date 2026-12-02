@@ -359,7 +359,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
     // A retry keeps that set even if Sales changes. A new receipt also checks all earlier sends.
     const propertyCoverage = propertyEvent
       ? `AND (t.routing_snapshot->>'triggerEventId'=d.snapshot->>'triggerEventId' OR (
-         wa_property_attempt_covers(t.dispatch_state,t.safe_error,t.routing_snapshot)
+         wa_property_destination_covered($1::uuid,t.dispatch_state,t.safe_error,t.routing_snapshot)
          AND (t.forwarding_recipient_id=r.id OR t.routing_snapshot->>'recipientPhone'=d.phone OR t.routing_snapshot->>'staffId'=d.staff_id::text
            OR (d.kind='sales' AND t.routing_snapshot->>'recipientKind'='sales'))))`
       : "";
@@ -395,7 +395,8 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
         {
           statement: `WITH candidates AS MATERIALIZED (
         SELECT r.id,r.version,r.destination_reference,d.attempt_key,d.snapshot||jsonb_build_object('destinationType',r.destination_type) AS snapshot,
-          CASE WHEN r.id IS NULL THEN 'recipient_not_configured' WHEN r.phone IS DISTINCT FROM d.phone THEN 'recipient_phone_changed'
+          CASE ${propertyEvent ? "WHEN legacy.state IS NOT NULL THEN 'legacy_sales_reservation'" : ""}
+            WHEN r.id IS NULL THEN 'recipient_not_configured' WHEN r.phone IS DISTINCT FROM d.phone THEN 'recipient_phone_changed'
             WHEN enquiry_forwarding_is_enabled($4) IS NOT TRUE THEN 'forwarding_disabled'
             WHEN d.snapshot->'info' IS NULL OR d.snapshot->'info'='null'::jsonb THEN 'info_policy_unavailable'
             WHEN (${enquiryInfoCausalReceiptSql("d.snapshot", propertyEvent)}) IS NOT TRUE THEN 'receipt_not_in_current_cutover'
@@ -403,11 +404,12 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
             WHEN (${recipientReady}) IS NOT TRUE OR r.kind IS DISTINCT FROM d.kind OR r.staff_id IS DISTINCT FROM d.staff_id THEN 'recipient_not_ready' END AS reason
         FROM jsonb_to_recordset($5::jsonb) AS d(key text,kind text,phone text,staff_id uuid,attempt_key text,snapshot jsonb)
         LEFT JOIN enquiry_notification_recipients r ON r.recipient_key=d.key
+        ${propertyEvent ? "CROSS JOIN LATERAL (SELECT wa_property_legacy_phone_attempt($1::uuid,d.staff_id,d.phone) AS state) legacy" : ""}
         WHERE EXISTS(SELECT 1 FROM ops_jobs j WHERE j.id=$2::uuid AND ${lease()} AND j.job_type='woztell.enquiry.forward' AND ${jobPayloadSql(payload, "$6", "$1")})
           ${
             propertyEvent
               ? `AND NOT EXISTS(SELECT 1 FROM ops_jobs WHERE idempotency_key='enquiry-forward:whatsapp:'||$1::text AND status IN ('queued','running'))
-            AND wa_property_legacy_phone_attempt($1::uuid,d.staff_id,d.phone) IS NULL`
+            AND (d.kind='sales' OR legacy.state IS NULL)`
               : ""
           }
           AND NOT EXISTS(SELECT 1 FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose} ${propertyCoverage})
