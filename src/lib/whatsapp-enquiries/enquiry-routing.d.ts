@@ -43,6 +43,7 @@ export type EnquiryForwardingPlan = EnquiryRoutingPlan & {
   customerPhone: string | null;
   summary: string;
   customerMessage: string;
+  listingDetails?: string;
   channelId?: string;
   conversationId?: string;
   sourceMessageId?: string;

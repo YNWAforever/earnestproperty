@@ -883,8 +883,14 @@ test(
             "actual selected and primary property correspondents receive Sales plus copy with no manager or auth role grants",
             async () => {
               const s = await scenario();
+              await query(
+                "UPDATE properties SET saleable_area=524,gross_area=703,price=6000000 WHERE id=$1",
+                [s.propertyId],
+              );
+              const customerText = "我想睇樓。".repeat(25) + "只可星期六下晝";
               for (const selected of [true, false]) {
                 const subject = await s.intake({
+                  message: customerText,
                   propertyId: s.propertyId,
                   listingNo: s.listingNo,
                   ...(selected ? { agentId: s.staff[1].id } : {}),
@@ -901,6 +907,17 @@ test(
                   [s.staff[selected ? 1 : 0].phone, "85297987775"].sort(),
                 );
                 const rows = await s.attempts(subject);
+                for (const send of p.sends) {
+                  const fields = send.template.components[0].parameters;
+                  assert.ok(fields[1].text.includes(customerText));
+                  assert.match(fields[1].text, /實用 524 呎 · 建築 703 呎 · 售價 \$6,000,000/);
+                  const attempt = rows.find(
+                    (r) => r.routing_snapshot.recipientPhone === send.phone,
+                  );
+                  assert.equal(new URL(fields[3].text).searchParams.get("dispatch"), attempt.id);
+                  if (attempt.routing_snapshot.recipientKind === "copy")
+                    assert.match(fields[1].text, /已交 WhatsApp 發送予同事/);
+                }
                 assert.deepEqual(
                   recipientKeys(rows),
                   ["copy", `sales:${s.staff[selected ? 1 : 0].id}`].sort(),
@@ -1206,11 +1223,30 @@ test(
                   (row) => row.forwarding_inquiry_id === subject.subjectId && row.lead_id === null,
                 ),
               );
-              assert.ok(
-                p.sends.every((scope) =>
-                  JSON.stringify(scope.template).includes(subject.conversationId),
-                ),
-              );
+              const { readDispatchDetail } = await import("./dispatch-detail.server.ts");
+              for (const send of p.sends) {
+                const attempt = rows.find(
+                  (row) => row.routing_snapshot.recipientPhone === send.phone,
+                );
+                const parameters = send.template.components[0].parameters;
+                const url = new URL(parameters.at(-1).text);
+                assert.equal(url.pathname, "/admin/enquiry");
+                assert.equal(url.searchParams.get("dispatch"), attempt.id);
+                const detail = await readDispatchDetail(
+                  attempt.id,
+                  attempt.routing_snapshot.staffId,
+                  query,
+                );
+                assert.equal(detail.message, "想問豪景花園兩房租盤");
+                if (attempt.routing_snapshot.recipientKind === "copy") {
+                  assert.match(detail.status, /已交 WhatsApp 發送予經理/);
+                  assert.ok(parameters[1].text.includes(detail.status));
+                }
+                await assert.rejects(
+                  readDispatchDetail(attempt.id, randomUUID(), query),
+                  (e) => e.status === 404,
+                );
+              }
               assert.deepEqual(
                 (
                   await query(
@@ -1247,6 +1283,20 @@ test(
               );
               await s.dispatch(subject, p, await s.lease(subject, "owned-wa-retry"));
               assert.equal(p.sends.length, 2);
+              const managerAttempt = rows.find(
+                (row) => row.routing_snapshot.recipientKind === "manager",
+              );
+              await query("UPDATE enquiry_notification_recipients SET enabled=false WHERE id=$1", [
+                managerAttempt.forwarding_recipient_id,
+              ]);
+              await assert.rejects(
+                readDispatchDetail(
+                  managerAttempt.id,
+                  managerAttempt.routing_snapshot.staffId,
+                  query,
+                ),
+                (response) => response.status === 404,
+              );
             },
           );
           await t.test(

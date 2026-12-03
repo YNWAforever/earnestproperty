@@ -23,7 +23,9 @@ import {
   staffDestinationKey,
   staffDestinationNotACustomer,
 } from "./staff-recipient-guard.ts";
-import { leadCopyStaffIds } from "../neon/lead-default-assignee.js";
+import { dispatchDetailLink, dispatchSource, listingDetails } from "./dispatch-details.ts";
+import { receptionStatus } from "./dispatch-detail.server.ts";
+import { leadCopyStaffIds, LEAD_COPY_STAFF_ID } from "../neon/lead-default-assignee.js";
 import { HISTORICAL_RESEND_ATTEMPT_PREFIX } from "../neon/historical-resend-dispatch/historical-resend-dispatch.mjs";
 import { providerChannelId } from "./wa-config.server.ts";
 import { forwardingCoversSubject } from "./enquiry-forwarding-coverage.server.ts";
@@ -181,7 +183,7 @@ export async function handleLeadStaffAlert(
     if (await forwardingCoversSubject("website", leadId, query)) return { summary };
     summary.unknown += (await reconcile(leadId, query, context)).unknown;
     [lead] = await query(
-      "SELECT l.id,l.source,l.property_id,l.enquiry_routing_context->>'notificationRoute' AS notification_route,p.listing_no,c.name,c.phone AS contact_phone,(SELECT i.message FROM inquiries i WHERE i.crm_lead_id=l.id AND i.source='website' AND l.source='website' ORDER BY i.created_at,i.id LIMIT 1) AS inquiry_message,EXISTS(SELECT 1 FROM crm_activities a WHERE a.lead_id=l.id AND a.activity_type='suspected_bot') AS suspected_bot FROM crm_leads l LEFT JOIN crm_contacts c ON c.id=l.contact_id LEFT JOIN properties p ON p.id=l.property_id WHERE l.id=$1::uuid",
+      "SELECT l.id,l.source,l.property_id,l.enquiry_routing_context->>'notificationRoute' AS notification_route,CASE WHEN l.enquiry_routing_context->>'notificationRoute'='staff_phone' THEN coalesce(pm.public_listing_no,p.listing_no) ELSE p.listing_no END AS listing_no,coalesce(e.name_zh,form_estate.name_zh) AS estate_name,p.title_zh,p.saleable_area,p.gross_area,p.deal_type,p.price,p.rent,c.name,c.phone AS contact_phone,(SELECT i.message FROM inquiries i WHERE i.crm_lead_id=l.id AND i.source='website' AND l.source='website' ORDER BY i.created_at,i.id LIMIT 1) AS inquiry_message,EXISTS(SELECT 1 FROM crm_activities a WHERE a.lead_id=l.id AND a.activity_type='suspected_bot') AS suspected_bot FROM crm_leads l LEFT JOIN crm_contacts c ON c.id=l.contact_id LEFT JOIN properties p ON p.id=l.property_id LEFT JOIN property_public_members pm ON pm.property_id=p.id LEFT JOIN estates e ON e.id=p.estate_id LEFT JOIN estates form_estate ON l.property_id IS NULL AND form_estate.slug=l.enquiry_routing_context->>'requestedEstateSlug' WHERE l.id=$1::uuid",
       [leadId],
     );
     // lead_missing: attempt.lead_id references crm_leads, so no row can be kept;
@@ -233,8 +235,8 @@ export async function handleLeadStaffAlert(
     else await plan(leadId, runtime.channelId!, transaction, summary);
     // Still before any claim: a failed read leaves the planned rows queued.
     queued = await query(
-      `SELECT id FROM staff_notification_attempts WHERE lead_id=$1::uuid AND attempt_key NOT LIKE '${HISTORICAL_ATTEMPT_LIKE}' AND dispatch_state='queued' ORDER BY created_at,id`,
-      [leadId],
+      `SELECT id,attempt_key=('website-phone:'||lead_id::text||':'||$2::text) AS is_copy FROM staff_notification_attempts WHERE lead_id=$1::uuid AND attempt_key NOT LIKE '${HISTORICAL_ATTEMPT_LIKE}' AND dispatch_state='queued' ORDER BY is_copy,created_at,id`,
+      [leadId, LEAD_COPY_STAFF_ID],
     );
   } catch (error) {
     if (
@@ -251,18 +253,36 @@ export async function handleLeadStaffAlert(
     );
   }
 
-  const template = buildStaffTemplateResponse(runtime.template!, {
+  const values = {
     name: String(lead.name ?? ""),
     source: sourceLabel(lead),
     context: String(lead.inquiry_message ?? ""),
     phone: formatCustomerPhone(lead.contact_phone as string | null | undefined),
     link: `${origin}/admin/leads?lead=${leadId}`,
-  });
+  };
   const message = `新查詢：${sourceLabel(lead)}`; // evidence only; the template is always sent
   const endpointJoins = phoneRoute ? PHONE_STAFF_JOIN : ENDPOINT_JOINS;
   const endpointEligible = phoneRoute ? PHONE_ELIGIBLE : ENDPOINT_ELIGIBLE;
   for (const attempt of queued) {
     await context.checkpoint();
+    const copyStatus =
+      phoneRoute && attempt.is_copy ? await receptionStatus(String(attempt.id), query) : "";
+    const template = buildStaffTemplateResponse(
+      runtime.template!,
+      phoneRoute
+        ? {
+            ...values,
+            source: dispatchSource(
+              runtime.template!,
+              values.source,
+              listingDetails(lead),
+              copyStatus,
+              values.context,
+            ),
+            link: dispatchDetailLink(origin!, String(attempt.id)),
+          }
+        : values,
+    );
     const claim = randomUUID();
     let claimed: Record<string, unknown>[][];
     try {
@@ -457,7 +477,7 @@ async function planPhoneRecipients(
         LEFT JOIN staff_notification_endpoints ep ON ep.staff_id=r.staff_id AND ep.channel_id=$2 AND ep.transport='website_lead_phone' AND ${priorHistoricalSend("$1", "ep")}
       ), destinations AS (
         SELECT DISTINCT ON (COALESCE(destination_reference,staff_id::text)) * FROM candidates
-        ORDER BY COALESCE(destination_reference,staff_id::text), reason NULLS FIRST, staff_id
+        ORDER BY COALESCE(destination_reference,staff_id::text), reason NULLS FIRST, (staff_id=ANY($3::uuid[])) DESC, staff_id
       )
       INSERT INTO staff_notification_attempts(lead_id,transport,endpoint_id,endpoint_version,attempt_key,dispatch_state,safe_error,finished_at)
       SELECT $1::uuid,'staff_whatsapp',d.id,d.version,'website-phone:'||$1::text||':'||d.staff_id::text,
