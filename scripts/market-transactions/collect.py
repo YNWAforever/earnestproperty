@@ -11,7 +11,8 @@ import threading
 import time
 import unicodedata
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
+import requests
 
 from bs4 import BeautifulSoup
 
@@ -37,7 +38,7 @@ def estate_match(estate, address):
 
 
 def list_url(estate, year, page):
-    return ORIGIN + '/tran_prop.php?' + urlencode(dict(page=page, startwith='', isSelect='', dcode=estate['dcode'], prop='R', bname=estate['bname'], searchType='B', sizeType='', year=year, month=''))
+    return ORIGIN + '/tran_prop.php?' + urlencode(dict(page=page if page>1 else '', startwith='', isSelect='1' if page>1 else '', dcode=estate['dcode'], prop='R', bname=estate['bname'], searchType='B', sizeType='', year=year, month=''))
 
 
 def detail_url(ref, year):
@@ -77,32 +78,38 @@ class Capture:
         self.root = directory
         self.lock = threading.Lock()
         self.next_request = 0
+        self.local = threading.local()
 
     def fetch(self, path, url):
         file = self.root / (path + '.html.gz')
         file.parent.mkdir(parents=True, exist_ok=True)
         if file.exists():
             return gzip.decompress(file.read_bytes())
-        for attempt in range(4):
+        if not hasattr(self.local, "session"):
+            self.local.session = requests.Session()
+            self.local.session.headers.update({"User-Agent": "EarnestProperty/1.0 estate market registration sync"})
+        for attempt in range(6):
             with self.lock:
                 start = max(time.monotonic(), self.next_request)
-                self.next_request = start + 0.25
+                self.next_request = start + 1.2
             time.sleep(max(0, start-time.monotonic()))
             try:
-                req = Request(url, headers={'User-Agent':'EarnestProperty/1.0 estate market registration sync'})
-                with urlopen(req, timeout=25) as response:
-                    require(response.geturl()==url and response.status==200, 'unexpected origin response')
-                    body=response.read(2_000_001)
+                response = self.local.session.get(url, timeout=(15,30), allow_redirects=False)
+                response.raise_for_status()
+                require(response.status_code==200, 'unexpected source status')
+                body = response.content
                 require(0 < len(body) <= 2_000_000 and b'</html>' in body.lower(), 'source HTML incomplete')
                 file.write_bytes(gzip.compress(body, compresslevel=3, mtime=0));return body
-            except OSError:
-                if attempt==3: raise
-                time.sleep(2**attempt)
+            except requests.RequestException as exc:
+                print(f"Source retry {attempt+1} for {path}: {type(exc).__name__}",flush=True)
+                if attempt==5: raise
+                with self.lock:
+                    self.next_request = max(self.next_request, time.monotonic()+min(90,8*2**attempt))
 
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--root', type=Path, required=True);parser.add_argument('--full', action='store_true');parser.add_argument('--cache', type=Path);options=parser.parse_args()
-    root=options.root;root.mkdir(exist_ok=True,parents=True);capture=Capture(root);latest=datetime.now(timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Hong_Kong')).year
+    root=options.root;root.mkdir(exist_ok=True,parents=True);capture=Capture(root);latest=datetime.now(timezone.utc).astimezone(ZoneInfo('Asia/Hong_Kong')).year
     probes={x['slug']:x for x in ROSTER}; require(len(probes)==62,'incomplete roster')
     def page_for(estate,year,page):
         raw=capture.fetch(f"lists/{estate['slug']}/{year}/{page}",list_url(estate,year,page));return parse_page(raw,estate,year,page)
@@ -122,7 +129,7 @@ def main():
                 combined.extend(rows);page+=1
             by_year[year]=combined
         print(estate['slug'],sum(map(len,by_year.values())),flush=True);return estate['slug'],by_year
-    with ThreadPoolExecutor(max_workers=5) as pool: lists=dict(pool.map(scan,ROSTER))
+    with ThreadPoolExecutor(max_workers=2) as pool: lists=dict(pool.map(scan,ROSTER))
     cache=json.loads(options.cache.read_text('utf-8')) if options.cache and options.cache.exists() else {}
     refs={}
     for slug,by_year in lists.items():
@@ -133,7 +140,7 @@ def main():
     def detail(key):
         year,ref=key.split('/');return len(capture.fetch('details/'+key,detail_url(ref,year)))
     requested=[k for k,v in refs.items() if options.full or cache.get(k)!=v];print('Reading',len(requested),'detail pages',flush=True)
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         for index,_ in enumerate(pool.map(detail,requested),1):
             if index%500==0: print('Verified detail responses',index,flush=True)
     (root/'complete.json').write_text(json.dumps({'at':datetime.now(timezone.utc).isoformat(),'estates':len(lists),'full':options.full,'details':len(requested)}),encoding='utf-8')
