@@ -15,6 +15,7 @@ import {
   requestAssetForBundle,
   recoveryPublicationAsset,
   verifyRecoveryBinding,
+  withdrawnPublicationAliases,
   candidateRetryPairs,
   publicationFromCandidates,
   failureClass,
@@ -24,6 +25,43 @@ import { hashPayload } from "../../src/lib/mls/ingestion-contract.mjs";
 import { incrementalBatch } from "../../src/lib/mls/incremental-test-fixtures.mjs";
 import { ingestSnapshot } from "../../src/lib/mls/ingestion-service.mjs";
 import { publishDaily } from "../../src/lib/mls/daily-publication.mjs";
+
+test("withdrawal recovery binds every receipt identity to the current detail page across sale and rent", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  try {
+    await db.exec(`CREATE TYPE deal_type AS ENUM ('sale','rent');
+      CREATE TABLE properties(id text,deal_type deal_type,status text,source_authority text,
+        source_updated_at timestamp,last_seen_at timestamp,updated_at timestamp,created_at timestamp);
+      CREATE TABLE property_public_members(property_id text,public_listing_no text);
+      INSERT INTO properties(id,deal_type,status,source_authority) VALUES
+        ('retired','sale','offline','28hse'),('legacy','sale','active',null),
+        ('closed','sale','inactive','28hse'),('other','rent','active',null),
+        ('sold','sale','sold','28hse');
+      INSERT INTO property_public_members VALUES ('retired','A'),('legacy','A'),('closed','B'),('other','B'),('sold','C');`);
+    const item = (publicListingNo, propertyId, dealType = "sale") => ({
+      publicListingNo,
+      propertyId,
+      dealType,
+    });
+    assert.deepEqual(
+      await withdrawnPublicationAliases(db, [
+        item("A", "retired"),
+        item("B", "closed"),
+        item("C", "sold"),
+      ]),
+      new Set(["A"]),
+    );
+    for (const other of [item("A", "missing"), item("A", "closed"), item("A", "retired", "rent")]) {
+      assert.deepEqual(
+        await withdrawnPublicationAliases(db, [item("A", "retired"), other]),
+        new Set(),
+      );
+    }
+  } finally {
+    await db.close();
+  }
+});
 
 function collectorPayload({ empty = false } = {}) {
   const payload = incrementalBatch(empty ? { candidates: [], listings: [] } : {});
@@ -480,6 +518,7 @@ test("incremental scheduling isolates paid collection from DB credentials and le
       job.steps.find((step) => step.id === id).if,
       "inputs.mode != 'incremental-recover'",
     );
+  assert.equal(job.steps.find((step) => step.id === "incremental-verify").if, publication.if);
   const accept = job.steps.find((step) => step.id === "incremental-accept");
   assert.equal(accept.if, "env.INCREMENTAL_APPLY == 'true'");
   assert.ok(job.env.PROPERTY_SYNC_28HSE_INCREMENTAL_AUTO_RECOVERY_ENABLED);

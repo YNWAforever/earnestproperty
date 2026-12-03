@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 const origin = "https://earnestproperty.com";
-async function publicPage(url, fetch, redirected = false) {
+async function publicPage(url, fetch, withdrawn = false, redirected = false) {
   const response = await fetch(url, {
     redirect: "manual",
     signal: AbortSignal.timeout(15000),
@@ -20,7 +20,12 @@ async function publicPage(url, fetch, redirected = false) {
     )
       throw Error("PUBLIC_PAGE_UNVERIFIED");
     await response.body?.cancel();
-    return publicPage(target.href, fetch, true);
+    return publicPage(target.href, fetch, withdrawn, true);
+  }
+  if (withdrawn) {
+    await response.body?.cancel();
+    if (response.status !== 404 && response.status !== 410) throw Error("WITHDRAWAL_UNVERIFIED");
+    return null;
   }
   if (
     response.status !== 200 ||
@@ -46,20 +51,30 @@ async function publicPage(url, fetch, redirected = false) {
   if (!html.includes("晉誠")) throw Error("PUBLIC_PAGE_UNVERIFIED");
   return html;
 }
-export async function verifyPublicReport(report, { fetch = globalThis.fetch } = {}) {
+export async function verifyPublicReport(
+  report,
+  { fetch = globalThis.fetch, withdrawnAliases = new Set() } = {},
+) {
   if (!Array.isArray(report.published) || report.published.length > 20)
     throw Error("PUBLICATION_REPORT_INVALID");
   const aliases = report.published.map((item) => item.publicListingNo);
   if (aliases.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(id)))
     throw Error("PUBLIC_ALIAS_REQUIRED");
   await publicPage(origin + "/", fetch);
+  const withdrawnVerified = [];
   for (const id of new Set(aliases)) {
-    const html = await publicPage(origin + "/property/" + encodeURIComponent(id), fetch);
-    if (!html.includes(id)) throw Error("PUBLIC_LISTING_UNVERIFIED");
+    const html = await publicPage(
+      origin + "/property/" + encodeURIComponent(id),
+      fetch,
+      withdrawnAliases.has(id),
+    );
+    if (html === null) withdrawnVerified.push(id);
+    else if (!html.includes(id)) throw Error("PUBLIC_LISTING_UNVERIFIED");
   }
   return {
     homepageVerified: true,
-    detailsVerified: new Set(aliases).size,
+    detailsVerified: new Set(aliases).size - withdrawnVerified.length,
+    ...(withdrawnVerified.length && { withdrawnVerified }),
     checkedAt: new Date().toISOString(),
     browserVerification: "BLOCKED_EXTERNAL",
   };

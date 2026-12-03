@@ -858,9 +858,10 @@ jobs:
         env:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
         run: node scripts/property-sync/backfill-property-agents.mjs --source=28hse --from-payload=.private-sync-evidence/incremental/bundle/request.json
+      # Recovery already verifies the old receipt against current listing visibility.
       - name: Verify public publication results
         id: incremental-verify
-        if: env.INCREMENTAL_APPLY == 'true'
+        if: env.INCREMENTAL_APPLY == 'true' && inputs.mode != 'incremental-recover'
         run: node scripts/property-sync/incremental-daily.mjs verify
       - name: Accept cache only after receipt and public verification
         id: incremental-accept
