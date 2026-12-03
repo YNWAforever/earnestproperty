@@ -1,5 +1,6 @@
 import "@tanstack/react-start/server-only";
 
+import { sendStaffInvitationEmail } from "./staff-invitation-email.server.ts";
 import type { StaffAccess, StaffRole } from "./auth.server.ts";
 import { staffLifecycleMemberFromRow } from "./admin-team.server.ts";
 import type {
@@ -87,6 +88,7 @@ type LifecycleResult = {
   retryAfter: string | null;
   requestId: string;
   failureCode?: StaffLifecycleFailureCode;
+  emailSubmitted?: boolean;
 };
 
 const providerFailureCodes = new Set<ProviderOutcomeCode>([
@@ -389,9 +391,18 @@ export function createStaffLifecycleService(dependencies: StaffLifecycleDependen
           targetStaffId: member.id,
           requestId,
           outcome: "success",
-          metadata: { beforeRoles: null, afterRoles: Array.from(new Set(input.roles)) },
+          metadata: {
+            beforeRoles: null,
+            afterRoles: Array.from(new Set(input.roles)),
+            emailSubmitted: invitationState === "sent",
+          },
         });
-        return { memberId: member.id, invitationState, requestId };
+        return {
+          memberId: member.id,
+          invitationState,
+          requestId,
+          emailSubmitted: invitationState === "sent",
+        };
       } catch (error) {
         const failure = await markProviderFailure({
           operationId: operation.operationId,
@@ -453,16 +464,7 @@ export function createStaffLifecycleService(dependencies: StaffLifecycleDependen
           status: 400,
         });
       }
-      // Only "never invited" blocks a resend. A terminal_failure row must NOT:
-      // terminal is reachable solely via PROVIDER_INVITATION_NOT_FOUND, i.e. a
-      // 404 from the provider's organization endpoint -- which is exactly what
-      // this deployment returns, because Neon Auth's organization plugin is
-      // disabled here. Since createLocalStaffInvitation records invitations
-      // locally, no provider can declare one permanently gone, so the guard now
-      // only poisons legacy rows. It had no escape hatch either: re-inviting
-      // reuses the same idempotency key and returns "failed" forever, so a
-      // member whose invite 404'd was bricked (surfaced as
-      // 這項團隊操作未能執行). Resending re-records locally and clears the state.
+      // Historical local invitations and failed submissions can both be resent by email.
       if (!persisted && !previous) {
         throw new Response("Invitation is not available to resend.", { status: 400 });
       }
@@ -508,8 +510,14 @@ export function createStaffLifecycleService(dependencies: StaffLifecycleDependen
           targetStaffId: member.id,
           requestId,
           outcome: "success",
+          metadata: { emailSubmitted: invitationState === "sent" },
         });
-        return { accepted: true, retryAfter: null, requestId };
+        return {
+          accepted: true,
+          retryAfter: null,
+          requestId,
+          emailSubmitted: invitationState === "sent",
+        };
       } catch (error) {
         const failure = await markProviderFailure({
           operationId: operation.operationId,
@@ -953,52 +961,19 @@ export function createNeonAuthSessionRevoker(
   };
 }
 
-/**
- * Record an invitation locally instead of POST /organization/invite-member.
- *
- * No server-side credential exists for the hosted organization endpoints
- * (cookie-session only, same as the admin surface), and even a working call
- * only sends email if the hosted service configured sendInvitationEmail --
- * unknowable from here, so a "successful" call could silently send nothing.
- * The provider invitation never carried access anyway: inviteStaffMember
- * commits the staff row (email, roles, NULL auth_user_id) before the provider
- * is consulted, and auth.server.ts's findStaff binds the member's Neon Auth
- * account by verified email at first sign-up. The invitation email was pure
- * notification; the Team UI now tells the admin to share the sign-up link
- * instead, so the recorded state stays honest.
- *
- * state "sent" here means "invitation recorded; awaiting sign-up" (the UI
- * labels it 已邀請); expiresAt is null because a locally recorded invitation
- * does not expire.
- */
-export function createLocalStaffInvitation(): (input: {
-  email: string;
-  organizationId: string;
-  request: Request;
-}) => Promise<ProviderInvitation> {
-  return async () => ({ state: "sent", expiresAt: null });
-}
-
 export async function createDefaultStaffLifecycleDependencies(
   loaders: DefaultStaffLifecycleLoaders = {},
 ): Promise<StaffLifecycleDependencies> {
   const loadAdminData = loaders.loadAdminData ?? (() => import("./admin-data.server.ts"));
   const loadAudit = loaders.loadAudit ?? (() => import("../control-plane/audit.server.ts"));
-  const localInvitation = createLocalStaffInvitation();
   return {
     organizationId: process.env.NEON_AUTH_ORGANIZATION_ID ?? "",
-    // Every identity operation that previously hit Neon Auth's authenticated
-    // admin/organization HTTP surface is served locally -- see
-    // createNeonAuthUserResolver, createNeonAuthSessionRevoker and
-    // createLocalStaffInvitation. The only HTTP call left on the provider is
-    // requestPasswordReset, whose endpoint is public (verified live) and is
-    // the one thing only the provider can do: send email.
     provider: {
       ...createStaffIdentityProvider({}),
       resolveUser: createNeonAuthUserResolver(),
       revokeUserSessions: createNeonAuthSessionRevoker(),
-      sendInvitation: localInvitation,
-      resendInvitation: localInvitation,
+      sendInvitation: sendStaffInvitationEmail,
+      resendInvitation: sendStaffInvitationEmail,
     },
     updateStaffRoles: async (input, actor) =>
       (await loadAdminData()).updateStaffRoles(input, actor),

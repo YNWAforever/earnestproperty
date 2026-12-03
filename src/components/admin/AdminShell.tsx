@@ -77,6 +77,13 @@ function StaffAccessDenied({
             </p>
           ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
+            {reason === "staff-email-unverified" && email ? (
+              <Button asChild size="sm">
+                <a href={`/auth/email-verification?email=${encodeURIComponent(email)}`}>
+                  輸入電郵驗證碼
+                </a>
+              </Button>
+            ) : null}
             <Button onClick={onRecheck} disabled={rechecking} size="sm" type="button">
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
               {rechecking ? "檢查中…" : "重新檢查"}

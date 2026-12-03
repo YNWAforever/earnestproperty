@@ -151,7 +151,7 @@ export function staffSessionDenialCopy(reason: StaffSessionDenialReason): {
     return {
       title: "帳戶尚未連結職員記錄",
       description:
-        "你已成功登入，但登入電郵尚未完成驗證，系統未有自動連結你的職員記錄。請先完成登入電郵驗證；如未收到驗證通知，請聯絡管理員檢查登入服務設定。完成驗證後再登入。",
+        "請按「輸入電郵驗證碼」，填入登入服務寄到你信箱的驗證碼。你可以在驗證頁要求重寄。如仍未收到，請聯絡管理員。完成驗證後，再登入職員後台。",
     };
   }
   if (reason === "unauthorized") {

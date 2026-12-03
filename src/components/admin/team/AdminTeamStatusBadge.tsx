@@ -29,7 +29,7 @@ const invitation = {
     className: "border-warning-accent/20 bg-warning-accent/10 text-warning-foreground",
   },
   sent: {
-    label: "待人工分享",
+    label: "已記錄邀請",
     icon: CheckCircle2,
     className: "border-success/20 bg-success/10 text-success-foreground",
   },

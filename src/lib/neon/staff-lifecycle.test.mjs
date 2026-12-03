@@ -158,6 +158,7 @@ test("invite normalizes email, upserts one local member/action, and forwards onl
   );
   assert.deepEqual(first, {
     memberId: targetId,
+    emailSubmitted: true,
     invitationState: "sent",
     requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   });
@@ -858,24 +859,54 @@ test("timestamp columns returned as Date objects still resolve the latest action
   assert.equal(result.accepted, true);
 });
 
-test("invitations are recorded locally without any provider HTTP call", async () => {
-  // No server-side credential exists for /organization/invite-member (Neon
-  // docs: cookie-session only), and even an authenticated call only emails if
-  // the hosted service configured sendInvitationEmail. Access never depended
-  // on the provider invitation anyway: the staff row is committed before the
-  // provider call, and auth.server.ts binds the account by verified email at
-  // first sign-up. Invitations are therefore recorded locally; the UI tells
-  // the admin to share the sign-up link.
-  assert.equal(typeof lifecycleModule.createLocalStaffInvitation, "function");
-
-  const invite = lifecycleModule.createLocalStaffInvitation();
-  const result = await invite({
-    email: "new@example.test",
-    organizationId: "",
-    request: new Request("https://earnest.test/x"),
+test("staff invitation submits an individual email with setup and verification instructions", async (t) => {
+  const { default: nodemailer } = await import("nodemailer");
+  const { sendStaffInvitationEmail } = await import("./staff-invitation-email.server.ts");
+  const keys = {
+    STAFF_SMTP_HOST: "mail.example.test",
+    STAFF_SMTP_USER: "mailer",
+    STAFF_SMTP_SECRET: "fixture",
+    STAFF_SMTP_PORT: "587",
+    STAFF_INVITATION_FROM: "staff@example.test",
+  };
+  const previous = Object.fromEntries(Object.keys(keys).map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
-
-  assert.deepEqual(result, { state: "sent", expiresAt: null });
+  Object.assign(process.env, keys);
+  const email = "new+agent@example.test";
+  let accepted = [email];
+  const messages = [];
+  const transport = t.mock.method(nodemailer, "createTransport", (options) => {
+    assert.equal(options.requireTLS, true);
+    return {
+      sendMail: async (message) => {
+        messages.push(message);
+        return { accepted };
+      },
+      close() {},
+    };
+  });
+  assert.deepEqual(await sendStaffInvitationEmail({ email }), { state: "sent", expiresAt: null });
+  assert.equal(messages[0].to.address, email);
+  assert.equal(messages[0].cc, undefined);
+  assert.equal(messages[0].bcc, undefined);
+  assert.match(messages[0].text, /https:\/\/www\.earnestproperty\.com\/auth\/sign-up/);
+  assert.ok(messages[0].text.includes("/auth/email-verification?email=new%2Bagent%40example.test"));
+  assert.match(messages[0].text, /\/auth\/sign-in/);
+  accepted = [];
+  await assert.rejects(sendStaffInvitationEmail({ email }), { code: "PROVIDER_UNAVAILABLE" });
+  await assert.rejects(sendStaffInvitationEmail({ email: "a@example.test,b@example.test" }), {
+    code: "PROVIDER_INVALID_REQUEST",
+  });
+  delete process.env.STAFF_SMTP_SECRET;
+  await assert.rejects(sendStaffInvitationEmail({ email }), {
+    code: "PROVIDER_CAPABILITY_UNAVAILABLE",
+  });
+  assert.equal(transport.mock.callCount(), 2);
 });
 
 test("identity resolution reads neon_auth.user locally instead of calling the provider's admin API", async () => {

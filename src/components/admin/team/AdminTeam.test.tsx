@@ -100,7 +100,7 @@ describe("Admin Team responsive directory", () => {
       }).format(new Date(member.updatedAt)),
     );
 
-    for (const value of ["陳大文", "tai.man@example.com", "經紀", "已啟用", "待人工分享"]) {
+    for (const value of ["陳大文", "tai.man@example.com", "經紀", "已啟用", "已記錄邀請"]) {
       expect(table.text()).toContain(value);
       expect(card.text()).toContain(value);
     }

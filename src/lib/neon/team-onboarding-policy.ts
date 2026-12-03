@@ -72,7 +72,7 @@ export function deriveTeamOnboarding(input: {
     if (!linked) reasons.push("IDENTITY_UNBOUND");
     if (input.invitation === "expired") reasons.push("INVITATION_EXPIRED");
     if (input.invitation === "failed") reasons.push("INVITATION_FAILED");
-    if (input.invitation === "sent" && !linked) reasons.push("INVITATION_MANUAL_SHARE");
+    if (input.invitation === "sent" && !linked) reasons.push("INVITATION_AWAITING_ACTIVATION");
     if (!input.roles.length) reasons.push("ROLE_MISSING");
     if (agent && !input.branchId) reasons.push("AGENT_BRANCH_MISSING");
     if (agent && input.readiness?.assignment.state === "blocked")
