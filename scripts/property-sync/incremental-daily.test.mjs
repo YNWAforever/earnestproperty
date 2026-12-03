@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
   acceptedMarkers,
   validateAcceptance,
   safeSummary,
+  prepareRecoveredCapture,
   runProcess,
   reconcileUnknownReceipt,
   publicationRetryPairs,
@@ -261,6 +262,36 @@ test("operator failure classification never leaks the error message", () => {
     stack: "Error: x\n    at foo (node:internal/process/task_queues:105:5)",
   });
   assert.deepEqual(failureFrames(foreign), []);
+});
+
+test("a recovered cache with no pending retries cannot collide with collector output or leak historical counts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "recovered-capture-"));
+  const authority = { receipt_id: "base", incremental_receipt_id: "previous" };
+  try {
+    const deps = {
+      context: {},
+      journal: async () => {},
+      rebind: async (path) => {
+        await mkdir(join(path, "bundle"));
+        await writeFile(join(path, "bundle/cache-next.json"), '{"entries":{}}');
+        await writeFile(join(path, "receipt.json"), '{"receipt_id":"previous"}');
+        await writeFile(join(path, "publication.json"), '{"published":[{}]}');
+        return { authority, publication: { held: [] } };
+      },
+    };
+    await prepareRecoveredCapture(root, "frozen", authority, deps);
+    const prepared = JSON.parse(await readFile(join(root, "prepared.json")));
+    assert.equal(prepared.replay, false);
+    assert.notEqual(prepared.cache, join(root, "bundle/cache-next.json"));
+    assert.deepEqual(JSON.parse(await readFile(prepared.cache)), { entries: {} });
+    await safeSummary(root);
+    const summary = JSON.parse(await readFile(join(root, "summary.json")));
+    assert.equal(summary.published, 0);
+    assert.equal(summary.receiptId, null);
+    assert.equal(summary.privateBundle, null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("recovery derives publication evidence from the frozen bundle name only", () => {
