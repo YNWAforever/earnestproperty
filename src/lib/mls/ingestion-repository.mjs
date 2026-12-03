@@ -1,3 +1,4 @@
+import { readStaffListingDecisions, staffDecisionConflicts } from "./staff-listing-decisions.mjs";
 import { isOwnerKeptField } from "./owner-review-resolution.mjs";
 import { isApprovedSavedCapture } from "./saved-capture-policy.mjs";
 import {
@@ -749,6 +750,28 @@ export async function applyIngestion(client, payload, options = {}) {
         }
       }
       const selected = selectSourceFields(sources);
+      if (batch.incremental && batch.source === "28hse_agent_540") {
+        const decisions = await readStaffListingDecisions(q, propertyId);
+        const conflicts = staffDecisionConflicts(decisions, {
+          ...Object.fromEntries(selected.clearFields.map((field) => [field, null])),
+          ...selected.values,
+          ...(selected.lifecycle && { status: selected.lifecycle }),
+        });
+        if (conflicts.length) {
+          const source = sources.find((row) => row.source === batch.source) ?? sources[0];
+          await review(
+            {
+              source: source.source,
+              externalId: source.external_listing_id,
+              dealType: property.deal_type,
+            },
+            "staff_listing_decision_conflict",
+            { fields: conflicts },
+            source.observation_id,
+          );
+          continue;
+        }
+      }
       if (options.controlledPatch === true && (selected.ambiguous || selected.conflicts.length))
         throw new SnapshotError("patch_projection_requires_review", 409);
       const patchFields =

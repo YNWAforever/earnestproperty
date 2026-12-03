@@ -862,6 +862,9 @@ jobs:
       - name: Verify public publication results
         id: incremental-verify
         if: env.INCREMENTAL_APPLY == 'true' && inputs.mode != 'incremental-recover'
+        env:
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+          PROPERTY_SYNC_EXPECTED_DATABASE_HOST: ${{ vars.PROPERTY_SYNC_EXPECTED_DATABASE_HOST }}
         run: node scripts/property-sync/incremental-daily.mjs verify
       - name: Accept cache only after receipt and public verification
         id: incremental-accept

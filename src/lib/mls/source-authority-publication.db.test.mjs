@@ -308,7 +308,7 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
     );
 
     await t.test(
-      "manual property facts and JSON trigger overrides transfer while opposite deal and SEO remain",
+      "staff withdrawal and price conflict hold the offering without transferring any overrides",
       async () => {
         const target = await seedProperty("A910005", { price: 123, bedrooms: 1 });
         const opposite = await seedProperty("A910005", {
@@ -352,17 +352,24 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
           capture.payload,
           options(capture, receipt),
         );
-        assert.equal(report.published[0].propertyId, target.id);
+        assert.equal(report.published.length, 0);
+        assert.equal(report.held[0].reason, "staff_listing_decision_conflict");
+        assert.deepEqual(report.held[0].fields.sort(), ["price", "status"]);
         const after = await jsonProperty(target.id);
-        assert.equal(Number(after.price), 7300000);
-        assert.equal(after.bedrooms, 4);
-        assert.equal(after.status, "active");
+        assert.equal(Number(after.price), 123);
+        assert.equal(after.bedrooms, 1);
+        assert.equal(after.status, "inactive");
         const override = (
           await q("SELECT * FROM admin_property_overrides WHERE property_no=$1", ["A910005"])
         )[0];
-        assert.deepEqual(override.shared, { seo_title: "Keep SEO", address: "Unobserved address" });
-        assert.deepEqual(override.sale, {});
-        assert.deepEqual(override.rent, { bedrooms: 2, status: "inactive" });
+        assert.deepEqual(override.shared, {
+          bedrooms: 1,
+          status: "inactive",
+          seo_title: "Keep SEO",
+          address: "Unobserved address",
+        });
+        assert.deepEqual(override.sale, { price: 123 });
+        assert.deepEqual(override.rent, { bedrooms: 2 });
         const fields = await q(
           "SELECT * FROM property_sync_fields WHERE property_id=$1 AND field_name=ANY($2::text[])",
           [target.id, ["bedrooms", "price", "status"]],
@@ -370,25 +377,61 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
         assert.equal(fields.length, 3);
         assert.ok(
           fields.every(
-            (field) =>
-              field.active_override === false &&
-              field.override_value === null &&
-              field.policy_version === SOURCE_AUTHORITY_POLICY,
+            (field) => field.active_override && field.selection_reason === "manual_override",
           ),
         );
-        const transfer = (
+        assert.deepEqual(
           await q(
-            "SELECT metadata FROM audit_logs WHERE action='mls.source_authority_override_transfer' AND subject_id=$1",
+            "SELECT id FROM audit_logs WHERE action='mls.source_authority_override_transfer' AND subject_id=$1",
             [target.id],
-          )
-        )[0].metadata;
-        assert.equal(transfer.overrides_before.shared.bedrooms, 1);
-        assert.equal(transfer.input_sha256, hashPayload(capture.payload));
+          ),
+          [],
+        );
         await q("UPDATE properties SET title_zh=title_zh WHERE id=$1", [opposite.id]);
         const retained = await jsonProperty(opposite.id);
         assert.equal(retained.bedrooms, 2);
         assert.equal(retained.status, "inactive");
         assert.equal(retained.seo_title, "Keep SEO");
+      },
+    );
+
+    await t.test(
+      "a staff rent audit holds the rent while the same company's sale still publishes",
+      async () => {
+        const target = await seedProperty("A910039", {
+          deal_type: "rent",
+          price: null,
+          rent: 19000,
+          status: "offline",
+        });
+        await q(
+          "INSERT INTO audit_logs(action,subject_type,subject_id,metadata) VALUES('property.price','property',$1,$2),('property.status','property',$1,$3)",
+          [
+            target.id,
+            { before: { rent: 21000 }, after: { rent: 19000 } },
+            { before: { status: "active" }, after: { status: "offline" } },
+          ],
+        );
+        const capture = authorityCapture([
+          { id: "9100039", ref: "A910039", deal: "rent" },
+          { id: "9100040", ref: "A910039" },
+        ]);
+        const receipt = await accept(capture);
+        const report = await reconcileSourceAuthority(
+          client,
+          capture.payload,
+          options(capture, receipt),
+        );
+        assert.deepEqual(
+          report.held.map((r) => [r.dealType, r.reason, r.fields.sort()]),
+          [["rent", "staff_listing_decision_conflict", ["rent", "status"]]],
+        );
+        assert.deepEqual(
+          report.published.map((r) => r.dealType),
+          ["sale"],
+        );
+        assert.equal((await jsonProperty(target.id)).status, "offline");
+        assert.equal(Number((await jsonProperty(target.id)).rent), 19000);
       },
     );
 
@@ -458,6 +501,36 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
           [peer.id],
         );
         assert.equal((await publicWinner("A910006")).id, target.id);
+      },
+    );
+
+    await t.test(
+      "incomplete owned gallery holds its listing and continues publishing peers",
+      async () => {
+        const capture = authorityCapture([
+          { id: "9100037", ref: "A910037" },
+          { id: "9100038", ref: "A910038" },
+        ]);
+        const receipt = await accept(capture);
+        const report = await reconcileSourceAuthority(
+          client,
+          capture.payload,
+          options(capture, receipt, {
+            prepare: (input) =>
+              input.observation.externalId === "9100037"
+                ? { publishable: false }
+                : prepareAuthorityMedia(input),
+          }),
+        );
+        assert.deepEqual(
+          report.held.map((r) => [r.sourceId, r.reason]),
+          [["9100037", "source_owned_media_incomplete"]],
+        );
+        assert.deepEqual(
+          report.published.map((r) => r.sourceId),
+          ["9100038"],
+        );
+        assert.equal((await byRef("A910037"))[0].status, "draft");
       },
     );
 
@@ -578,11 +651,11 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
         const receipt = await accept(capture);
         await q("INSERT INTO admin_property_overrides(property_no,sale) VALUES($1,$2)", [
           "A910013",
-          JSON.stringify({ price: 123 }),
+          JSON.stringify({ bedrooms: 1 }),
         ]);
         await q(
           `INSERT INTO property_sync_fields(property_id,field_name,last_published_value,override_value,active_override,selection_reason,policy_version)
-        VALUES($1,'price','123','123',true,'manual_override','owned-manual') ON CONFLICT(property_id,field_name) DO UPDATE SET active_override=true,override_value='123',selection_reason='manual_override'`,
+        VALUES($1,'bedrooms','1','1',true,'manual_override','owned-manual') ON CONFLICT(property_id,field_name) DO UPDATE SET active_override=true,override_value='1',selection_reason='manual_override'`,
           [target.id],
         );
         const before = await snapshot();
