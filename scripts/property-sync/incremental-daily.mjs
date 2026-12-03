@@ -430,6 +430,33 @@ export async function withdrawnPublicationAliases(client, published) {
   return new Set(rows.map((row) => row.alias));
 }
 
+export async function prepareRecoveredCapture(
+  root,
+  bundleAsset,
+  authority,
+  { rebind = rebindAuthorityCache, journal = writeRecoveryJournal, context = nativeContext() } = {},
+) {
+  // The collector writes bundle/cache-next.json and the run summary reads top-level receipts.
+  // Keep all historical evidence outside both paths, including when no ads require another fetch.
+  const historical = join(root, "historical");
+  await mkdir(historical, { recursive: true });
+  const bound = await rebind(historical, bundleAsset);
+  if (
+    bound.authority.incremental_receipt_id !== authority.incremental_receipt_id ||
+    bound.authority.receipt_id !== authority.receipt_id
+  )
+    throw Error("INCREMENTAL_CACHE_AUTHORITY_CHANGED");
+  await journal(root, context, bound, bundleAsset);
+  let cache = join(historical, "bundle/cache-next.json");
+  const pairs = publicationRetryPairs(bound.publication);
+  if (pairs.length) {
+    const next = cacheWithPublicationRetries(await json(cache), pairs);
+    cache = join(root, "cache-with-retries.json");
+    await save(cache, next);
+  }
+  await save(join(root, "prepared.json"), { replay: false, cache });
+}
+
 export async function prepare(root, replayAsset) {
   nativeContext();
   const assets = await checkPrivateEvidence();
@@ -462,18 +489,7 @@ export async function prepare(root, replayAsset) {
         assets,
         authority.incremental_receipt_id,
       );
-      const bound = await rebindAuthorityCache(root, bundleAsset);
-      await writeRecoveryJournal(root, nativeContext(), bound, bundleAsset);
-      const pairs = publicationRetryPairs(bound.publication);
-      let recoveredCache = join(root, "bundle/cache-next.json");
-      if (pairs.length) {
-        recoveredCache = join(root, "cache-with-retries.json");
-        await save(
-          recoveredCache,
-          cacheWithPublicationRetries(await json(join(root, "bundle/cache-next.json")), pairs),
-        );
-      }
-      await save(join(root, "prepared.json"), { replay: false, cache: recoveredCache });
+      await prepareRecoveredCapture(root, bundleAsset, authority);
       return;
     }
     if (!accepted) throw Error("INCREMENTAL_CACHE_RECOVERY_REQUIRED");
