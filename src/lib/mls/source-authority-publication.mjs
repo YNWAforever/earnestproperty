@@ -1,3 +1,4 @@
+import { readStaffListingDecisions, staffDecisionConflicts } from "./staff-listing-decisions.mjs";
 import { randomUUID } from "node:crypto";
 import {
   decodeSnapshot,
@@ -196,6 +197,10 @@ async function inspectItem(client, q, record, aliases, rule, batch, receiptId, c
   const resolution = resolveSavedEstate(record.fields, {}, catalog.estates, catalog.districts);
   if (resolution.status === "ambiguous") fail("SOURCE_AUTHORITY_ESTATE_AMBIGUOUS");
   const values = authorityValues(record, target, resolution);
+  const decisions = target ? await readStaffListingDecisions(q, target.id) : [];
+  const staffConflicts = staffDecisionConflicts(decisions, values);
+  // A matching source observation may update other fields without releasing the staff decision.
+  for (const { field } of decisions) delete values[field];
   const newer = await q(
     `SELECT 1 FROM mls_source_state s JOIN listing_source_observations o ON o.id=s.observation_id
     WHERE s.source=$1 AND s.scope_id=$2 AND s.deal_type=$3
@@ -260,6 +265,7 @@ async function inspectItem(client, q, record, aliases, rule, batch, receiptId, c
     key,
     unchanged,
     resolution,
+    staffConflicts,
   };
 }
 const fingerprint = (item) =>
@@ -271,6 +277,7 @@ const fingerprint = (item) =>
     values: item.values,
     rule: item.rule,
     key: item.key,
+    staffConflicts: item.staffConflicts,
     unchanged: item.unchanged,
   });
 async function stageMedia(
@@ -511,6 +518,14 @@ export async function reconcileSourceAuthority(
       } finally {
         await q("ROLLBACK");
       }
+      if (item.staffConflicts.length) {
+        report.held.push({
+          ...itemInfo,
+          reason: "staff_listing_decision_conflict",
+          fields: item.staffConflicts,
+        });
+        continue;
+      }
       if (item.unchanged) {
         report.alreadyPublic++;
         continue;
@@ -532,15 +547,22 @@ export async function reconcileSourceAuthority(
         observationId = randomUUID(),
         runId = randomUUID();
       report.attempted++;
-      const staged = await stageMedia(
-        client,
-        record,
-        propertyId,
-        observationId,
-        blobStore,
-        expectedHost,
-        prepare,
-      );
+      let staged;
+      try {
+        staged = await stageMedia(
+          client,
+          record,
+          propertyId,
+          observationId,
+          blobStore,
+          expectedHost,
+          prepare,
+        );
+      } catch (error) {
+        if (error.message !== "SOURCE_AUTHORITY_OWNED_MEDIA_INCOMPLETE") throw error;
+        report.held.push({ ...itemInfo, reason: "source_owned_media_incomplete" });
+        continue;
+      }
       let commitSent = false;
       await q("BEGIN");
       try {

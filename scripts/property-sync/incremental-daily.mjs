@@ -69,6 +69,7 @@ export function normalizeIncrementalPayload(original) {
 const RETRYABLE_PUBLICATION_HOLDS = new Set([
   "daily_publication_limit",
   "source_authority_write_failed",
+  "source_owned_media_incomplete",
   // A run that died before writing any report published nothing, so every
   // candidate of its accepted request still needs a publication attempt.
   "publication_not_attempted",

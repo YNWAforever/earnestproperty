@@ -51,7 +51,7 @@ test(
         "CREATE TABLE properties(LIKE public.properties INCLUDING DEFAULTS INCLUDING CONSTRAINTS); ALTER TABLE properties ADD PRIMARY KEY(id); CREATE UNIQUE INDEX properties_listing_no_key ON properties(listing_no)",
       );
       await q(
-        "CREATE TABLE media_assets(id uuid PRIMARY KEY); CREATE TABLE staff_users(id uuid PRIMARY KEY,active boolean); CREATE TABLE staff_roles(staff_user_id uuid,role text); CREATE TABLE audit_logs(actor_id uuid,action text,subject_type text,subject_id uuid,metadata jsonb)",
+        "CREATE TABLE media_assets(id uuid PRIMARY KEY); CREATE TABLE staff_users(id uuid PRIMARY KEY,active boolean); CREATE TABLE staff_roles(staff_user_id uuid,role text); CREATE TABLE audit_logs(id uuid DEFAULT gen_random_uuid(),created_at timestamptz DEFAULT now(),actor_id uuid,action text,subject_type text,subject_id uuid,metadata jsonb)",
       );
       for (const name of [
         "20260817120000_dual_source_listing_sync.sql",
@@ -90,6 +90,14 @@ test(
       await q(
         "UPDATE properties SET price=777,status='inactive',title_zh='Staff title' WHERE id=$1",
         [property.id],
+      );
+      await q(
+        "INSERT INTO audit_logs(action,subject_type,subject_id,metadata) VALUES('property.status','property',$1,$2),('property.price','property',$1,$3)",
+        [
+          property.id,
+          { before: { status: "active" }, after: { status: "inactive" } },
+          { before: { price: 8000000 }, after: { price: 777 } },
+        ],
       );
       await q("COMMIT");
       const aliases = await q("SELECT * FROM property_public_members ORDER BY property_id");
@@ -137,6 +145,13 @@ test(
         "manual values, inactive status, public aliases and company number remain protected",
         async () => {
           const actual = (await q("SELECT * FROM properties WHERE id=$1", [property.id]))[0];
+          assert.ok(
+            (
+              await q(
+                "SELECT 1 FROM mls_ingestion_reviews WHERE reason='staff_listing_decision_conflict'",
+              )
+            ).length,
+          );
           assert.equal(Number(actual.price), 777);
           assert.equal(actual.status, "inactive");
           assert.equal(actual.title_zh, "Staff title");
