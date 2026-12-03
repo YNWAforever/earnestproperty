@@ -312,7 +312,7 @@ def main():
     (root / "complete.json").write_text(
         json.dumps(
             {
-                "at": datetime.now(timezone.utc).isoformat(),
+                "at": datetime.now(ZoneInfo("Asia/Hong_Kong")).isoformat(),
                 "estates": len(lists),
                 "full": options.full,
                 "details": len(requested),
