@@ -436,6 +436,28 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
     );
 
     await t.test(
+      "conflicting asking prices on indistinguishable same-deal targets stay under review",
+      async () => {
+        const a = await seedProperty("A910041", { price: 8000000 });
+        const b = await seedProperty("A910041", { price: 7800000 });
+        const capture = authorityCapture([{ id: "9100041", ref: "A910041" }]);
+        const receipt = await accept(capture);
+        const report = await reconcileSourceAuthority(
+          client,
+          capture.payload,
+          options(capture, receipt),
+        );
+        assert.deepEqual(
+          report.held.map((r) => r.reason),
+          ["ambiguous_offering_price"],
+        );
+        assert.equal(report.published.length, 0);
+        assert.equal(Number((await jsonProperty(a.id)).price), 8000000);
+        assert.equal(Number((await jsonProperty(b.id)).price), 7800000);
+      },
+    );
+
+    await t.test(
       "review-required duplicate peers survive and explicit authority beats later legacy dates",
       async () => {
         const capture = authorityCapture([
@@ -444,10 +466,12 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
         const receipt = await accept(capture);
         const peer = await seedProperty("A910006", {
           source_updated_at: "2026-11-15T00:00:00Z",
+          price: 7300000,
           bedrooms: 3,
         });
         const target = await seedProperty("A910006", {
           source_updated_at: "2026-11-16T00:00:00Z",
+          price: 7300000,
           bedrooms: 4,
         });
         await q(

@@ -40,6 +40,27 @@ export async function readStaffListingDecisions(q, propertyId) {
   );
 }
 
+// Public representative ranking selects the page to render. It cannot establish which
+// of multiple same-deal inventory rows a different source asking price belongs to.
+export async function ambiguousOfferingPrice(q, propertyId, proposed) {
+  const [row] = await q(
+    `SELECT p.deal_type::text AS deal, (count(peer.id) FILTER (WHERE peer.status<>'draft'))::int AS candidates,
+    array_agg(DISTINCT CASE p.deal_type WHEN 'sale' THEN peer.price ELSE peer.rent END)
+      FILTER (WHERE peer.status='active') AS active_asks
+    FROM properties p JOIN property_public_members m ON p.id=m.property_id
+    JOIN property_public_members pm USING(public_listing_no)
+    JOIN properties peer ON peer.id=pm.property_id AND peer.deal_type=p.deal_type
+    WHERE p.id=$1 GROUP BY p.id,p.deal_type`,
+    [propertyId],
+  );
+  if (!row || row.candidates < 2) return false;
+  const field = row.deal === "rent" ? "rent" : "price";
+  if (!Object.hasOwn(proposed, field)) return false;
+  return (row.active_asks ?? []).some(
+    (ask) => ask != null && normalizeDecimal(ask) !== normalizeDecimal(proposed[field]),
+  );
+}
+
 export function staffDecisionConflicts(decisions, proposed) {
   return [
     ...new Set(
