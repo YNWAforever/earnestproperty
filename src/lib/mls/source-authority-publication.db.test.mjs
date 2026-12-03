@@ -170,6 +170,55 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
     );
 
     await t.test(
+      "a conflicting public group and a rolled-back deadlock do not block the healthy peer",
+      async () => {
+        const capture = authorityCapture([
+          { id: "9100046", ref: "A910046" },
+          { id: "9100047", ref: "A910047" },
+          { id: "9100048", ref: "A910048" },
+        ]);
+        const receipt = await accept(capture);
+        await q(
+          "INSERT INTO property_public_groups(public_listing_no, canonical_property_no) VALUES('A910046-SECOND','A910046')",
+        );
+        // Inject PostgreSQL's deadlock SQLSTATE inside the first eligible write transaction.
+        let injected = false;
+        const connection = {
+          query: async (sql, params) => {
+            if (
+              !injected &&
+              typeof sql === "string" &&
+              sql.startsWith("SELECT pg_advisory_xact_lock")
+            ) {
+              injected = true;
+              await client.query(
+                "DO $$ BEGIN RAISE EXCEPTION 'test deadlock' USING ERRCODE='40P01'; END $$",
+              );
+            }
+            return client.query(sql, params);
+          },
+        };
+        const report = await reconcileSourceAuthority(
+          connection,
+          capture.payload,
+          options(capture, receipt),
+        );
+        assert.deepEqual(
+          report.held.map((r) => [r.propertyNo, r.reason]),
+          [
+            ["A910046", "source_authority_group_collision"],
+            ["A910047", "source_authority_write_failed"],
+          ],
+        );
+        assert.deepEqual(
+          report.published.map((r) => r.propertyNo),
+          ["A910048"],
+        );
+        assert.deepEqual(report.unknown, []);
+      },
+    );
+
+    await t.test(
       "reused ad moves both native bindings to its verified company target without rewriting old A57",
       async () => {
         const old = authorityCapture([{ id: "9100003", ref: "A910057" }]);

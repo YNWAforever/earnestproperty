@@ -522,6 +522,10 @@ export async function reconcileSourceAuthority(
           receiptId,
           await readSavedEstateCatalog(client.query.bind(client)),
         );
+      } catch (error) {
+        if (error.message !== "SOURCE_AUTHORITY_GROUP_COLLISION") throw error;
+        report.held.push({ ...itemInfo, reason: "source_authority_group_collision" });
+        continue;
       } finally {
         await q("ROLLBACK");
       }
@@ -832,6 +836,20 @@ export async function reconcileSourceAuthority(
           retainedLegacyImages: metadata.retained_legacy_images,
         });
       } catch (error) {
+        if (
+          !commitSent &&
+          (error.code === "40P01" || error.message === "SOURCE_AUTHORITY_GROUP_COLLISION")
+        ) {
+          await q("ROLLBACK");
+          report.held.push({
+            ...itemInfo,
+            reason:
+              error.code === "40P01"
+                ? "source_authority_write_failed"
+                : "source_authority_group_collision",
+          });
+          continue;
+        }
         await q("ROLLBACK").catch(() => {});
         if (commitSent) report.unknown.push({ ...itemInfo, reason: "commit_outcome_unknown" });
         else
