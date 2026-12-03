@@ -1,5 +1,5 @@
 import "@tanstack/react-start/server-only";
-import raw from "./fixtures/market-transactions-62-estates-20261123.json?raw";
+import raw from "./fixtures/market-transactions-62-estates-20261204.json?raw";
 import {
   buildMarketSnapshot,
   getEstateChartTranscription as readEstateChartTranscription,

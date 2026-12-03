@@ -20,12 +20,12 @@ const save = (name, value) => writeFile(join(dir, name), JSON.stringify(value));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 async function put(url, body, overwrite) {
-  const token = process.env.BLOB_READ_WRITE_TOKEN;
-  const store = token?.split("_")[3];
-  assert(
-    store && new URL(marketBlobBase).hostname.split(".")[0] === store.toLowerCase(),
-    "Market publishing store does not match the website",
+  const host = new URL(marketBlobBase).hostname.split(".")[0];
+  const token = [process.env.BLOB_READ_WRITE_TOKEN, process.env.IMPORT_BLOB_READ_WRITE_TOKEN].find(
+    (candidate) => candidate?.split("_")[3]?.toLowerCase() === host,
   );
+  assert(token, "Market publishing store does not match the website");
+  const store = token.split("_")[3];
   const path = new URL(url).pathname.slice(1);
   assert(
     overwrite
@@ -93,7 +93,12 @@ if (command === "prepare") {
   const before = await read("before.json");
   const changes = Object.values(await read("report.json"));
   assert.equal(changes.length, 62);
-  assert(changes.every((r) => r.missing.length === 0));
+  const baseline = await read("baseline.json");
+  assert.equal(
+    snapshot.counts.sourceRows,
+    baseline.counts.sourceRows + changes.reduce((total, r) => total + r.added, 0),
+    "Incremental publication must preserve every historical registration",
+  );
   assert.deepEqual(await readMarketPointer(), before, "Baseline changed since collection");
   const changed = !before || changes.some((r) => r.added || r.changed);
   const previous = before?.current ?? (await storeVersion(await read("baseline.json")));

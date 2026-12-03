@@ -2,9 +2,8 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime
 import gzip
-from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -43,7 +42,7 @@ def estate_match(estate, address):
     return any(compact(alias) in compact(address) for alias in estate["aliases"])
 
 
-def list_url(estate, year, page):
+def list_url(estate, year, page, month):
     return (
         ORIGIN
         + "/tran_prop.php?"
@@ -58,7 +57,7 @@ def list_url(estate, year, page):
                 searchType="B",
                 sizeType="",
                 year=year,
-                month="",
+                month=month,
             )
         )
     )
@@ -69,7 +68,7 @@ def detail_url(ref, year):
     return ORIGIN + "/tran_prop_detail.php?" + urlencode(dict(ref=ref, year=year))
 
 
-def parse_page(raw, estate, year, page):
+def parse_page(raw, estate, year, page, month=None):
     soup = BeautifulSoup(raw.decode("utf-8"), "lxml")
 
     def selected(name):
@@ -81,7 +80,8 @@ def parse_page(raw, estate, year, page):
         name
         and compact(name.get("value", "")) == compact(estate["bname"])
         and selected("dcode") == estate["dcode"]
-        and selected("year") == str(year),
+        and selected("year") == str(year)
+        and (month is None or selected("month") == str(month)),
         f"ignored search: {estate['slug']}/{year}/{page}",
     )
     years = sorted(
@@ -191,132 +191,124 @@ class Capture:
                     )
 
 
+# The published November archive is the immutable historical baseline. When a new
+# date is published, revisit that date to pick up additional same-day registrations.
+FIRST_NEW_DATE = date(2026, 11, 20)
+
+
+def months_between(start, end):
+    result = []
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month):
+        result.append(f"{year:04}-{month:02}")
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return result
+
+
+def date_window(baseline):
+    return max(FIRST_NEW_DATE, date.fromisoformat(baseline["registrationThrough"]))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--full", action="store_true")
-    parser.add_argument("--cache", type=Path)
+    parser.add_argument("--baseline", type=Path, required=True)
     options = parser.parse_args()
     root = options.root
     root.mkdir(exist_ok=True, parents=True)
+    baseline = json.loads(options.baseline.read_text("utf-8"))
+    start = date_window(baseline)
+    today = datetime.now(ZoneInfo("Asia/Hong_Kong")).date()
+    require(start <= today, "baseline date ahead of Hong Kong today")
+    months = months_between(start, today)
+    known = {
+        (r["yearFilter"], r["ref"])
+        for rows in baseline["rowsByEstate"].values()
+        for r in rows
+    }
     capture = Capture(root)
-    latest = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Hong_Kong")).year
-    probes = {x["slug"]: x for x in ROSTER}
-    require(len(probes) == 62, "incomplete roster")
-
-    def page_for(estate, year, page):
-        raw = capture.fetch(
-            f"lists/{estate['slug']}/{year}/{page}", list_url(estate, year, page)
-        )
-        return parse_page(raw, estate, year, page)
-
-    discovery = capture.fetch("years", list_url(probes["bellagio"], "", 1))
-    options_year = BeautifulSoup(discovery.decode("utf-8"), "lxml").select(
-        "select[name=year] option[value]"
+    print(
+        f"Checking {len(ROSTER)} estates from {start} to {today}; {len(known)} existing records",
+        flush=True,
     )
-    offered = sorted(
-        {
-            int(o["value"])
-            for o in options_year
-            if re.fullmatch(r"\d{4}", o["value"]) and 2021 <= int(o["value"]) <= latest
-        }
-    )
-    require(
-        offered and offered[-1] >= latest - 1, "missing current source year options"
-    )
-    latest = offered[-1]
-    years, _, sample = page_for(probes["bellagio"], latest, 1)
-    require(years == offered, "inconsistent year options")
-    probe_year = latest
-    if not sample and len(years) > 1:
-        probe_year = years[-2]
-        _, _, sample = page_for(probes["bellagio"], probe_year, 1)
-    require(sample, "Bellagio detail probe empty across recent years")
-    page_for(probes["hoi-wan-toi"], latest, 1)
-    ref = sample[0]["ref"]
-    raw = capture.fetch(f"details/{probe_year}/{ref}", detail_url(ref, probe_year))
-    require(
-        "文件日期" in raw.decode("utf-8") and "登記編號" in raw.decode("utf-8"),
-        "failed detail probe",
-    )
-    print("Source preflight passed. Available years:", years, flush=True)
-    selected = years if options.full else [y for y in years if y >= latest - 1]
-    require(latest in selected, "current year missing")
 
     def scan(estate):
-        by_year = {}
-        for year in selected:
-            seen = set()
+        slug = estate["slug"]
+        result = {}
+        scanned = 0
+        for period in months:
+            year, month = map(int, period.split("-"))
             page = 1
             last = 1
-            combined = []
+            seen = set()
+            new = []
             while page <= last:
-                available, final, rows = page_for(estate, year, page)
+                raw = capture.fetch(
+                    f"lists/{slug}/{period}/{page}", list_url(estate, year, page, month)
+                )
+                _, final, rows = parse_page(raw, estate, year, page, month)
                 require(
-                    available == years
-                    and (page == 1 or final == last)
-                    and final <= 500,
-                    "pagination drift",
+                    (page == 1 or last == final)
+                    and final <= 500
+                    and (page == final or len(rows) == 20),
+                    f"{slug}: incomplete pagination",
                 )
                 last = final
-                require(page == last or len(rows) == 20, "incomplete nonterminal page")
+                scanned += 1
                 for row in rows:
+                    day = date.fromisoformat(row["values"][0])
+                    ref = row["ref"]
                     require(
-                        row["ref"] not in seen, "duplicate source row between pages"
+                        day.strftime("%Y-%m") == period
+                        and day <= today
+                        and ref not in seen,
+                        f"{slug}: invalid month or duplicate row",
                     )
-                    seen.add(row["ref"])
-                combined.extend(rows)
+                    seen.add(ref)
+                    if day >= start and (year, ref) not in known:
+                        new.append(row)
                 page += 1
-            by_year[year] = combined
-        print(estate["slug"], sum(map(len, by_year.values())), flush=True)
-        return estate["slug"], by_year
+            result[period] = new
+        print(
+            slug,
+            "pages",
+            scanned,
+            "candidate registrations",
+            sum(map(len, result.values())),
+            flush=True,
+        )
+        return slug, result
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         lists = dict(pool.map(scan, ROSTER))
-    cache = (
-        json.loads(options.cache.read_text("utf-8"))
-        if options.cache and options.cache.exists()
-        else {}
-    )
-    refs = {}
-    for slug, by_year in lists.items():
-        for year, rows in by_year.items():
-            for row in rows:
-                key = str(year) + "/" + row["ref"]
-                fingerprint = sha256(
-                    json.dumps(row, ensure_ascii=False, sort_keys=True).encode()
-                ).hexdigest()
-                require(
-                    key not in refs or refs[key] == fingerprint,
-                    "conflicting source list rows for " + key,
-                )
-                refs[key] = fingerprint
+    refs = {
+        (row["year"], row["ref"])
+        for periods in lists.values()
+        for rows in periods.values()
+        for row in rows
+    }
     (root / "index.json").write_text(
         json.dumps(
-            {"years": years, "checked": selected, "lists": lists, "fingerprints": refs},
+            dict(start=str(start), end=str(today), months=months, lists=lists),
             ensure_ascii=False,
         ),
         encoding="utf-8",
     )
 
     def detail(key):
-        year, ref = key.split("/")
-        return len(capture.fetch("details/" + key, detail_url(ref, year)))
+        year, ref = key
+        capture.fetch(f"details/{year}/{ref}", detail_url(ref, year))
 
-    requested = [k for k, v in refs.items() if options.full or cache.get(k) != v]
-    print("Reading", len(requested), "detail pages", flush=True)
+    print("Reading", len(refs), "new detail pages", flush=True)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        for index, _ in enumerate(pool.map(detail, requested), 1):
-            if index % 500 == 0:
-                print("Verified detail responses", index, flush=True)
+        list(pool.map(detail, sorted(refs)))
     (root / "complete.json").write_text(
         json.dumps(
-            {
-                "at": datetime.now(ZoneInfo("Asia/Hong_Kong")).isoformat(),
-                "estates": len(lists),
-                "full": options.full,
-                "details": len(requested),
-            }
+            dict(
+                at=datetime.now(ZoneInfo("Asia/Hong_Kong")).isoformat(),
+                estates=len(lists),
+                details=len(refs),
+            )
         ),
         encoding="utf-8",
     )

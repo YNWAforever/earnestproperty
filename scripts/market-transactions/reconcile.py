@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from bs4 import BeautifulSoup
-from collect import ROSTER, compact, estate_match, require
+from collect import ROSTER, compact, date_window, estate_match, months_between, require
 
 
 def nullable(value):
@@ -163,7 +163,7 @@ def key(row):
     return str(row["yearFilter"]) + "/" + row["ref"]
 
 
-def reconcile(root, previous, previous_state):
+def reconcile(root, previous):
     stamp = read(root / "complete.json")
     index = read(root / "index.json")
     catalog = {e["slug"]: e for e in ROSTER}
@@ -173,11 +173,17 @@ def reconcile(root, previous, previous_state):
         and stamp["estates"] == 62,
         "incomplete estate coverage",
     )
+    start = date_window(previous)
+    end = date.fromisoformat(index["end"])
+    months = months_between(start, end)
+    require(
+        str(start) == index["start"] and months and months == index["months"],
+        "capture date window differs from baseline",
+    )
+    seen_old = {key(r) for rows in previous["rowsByEstate"].values() for r in rows}
     owners = {}
     public = previous
-    state = {slug: dict(entries) for slug, entries in previous_state.items()}
     report = {}
-    all_missing = []
     for estate in public["estates"]:
         slug = estate["slug"]
         old = {key(r): r for r in public["rowsByEstate"].get(slug, [])}
@@ -187,48 +193,32 @@ def reconcile(root, previous, previous_state):
         new = {}
         rejected = 0
         require(
-            set(map(int, index["lists"][slug])) == set(index["checked"])
-            and index["checked"],
-            "incomplete year coverage for " + slug,
+            set(index["lists"][slug]) == set(months),
+            "incomplete month coverage for " + slug,
         )
-        for year, items in index["lists"][slug].items():
+        for month, items in index["lists"][slug].items():
             for item in items:
-                ref = year + "/" + item["ref"]
+                ref = str(item["year"]) + "/" + item["ref"]
+                day = item["values"][0]
+                require(
+                    day.startswith(month + "-")
+                    and str(start) <= day <= str(end)
+                    and ref not in seen_old,
+                    "unexpected historical candidate " + ref,
+                )
                 path = root / ("details/" + ref + ".html.gz")
-                cached = previous_state.get(slug, {}).get(ref)
-                if path.exists():
-                    try:
-                        row = parse_detail(
-                            gzip.decompress(path.read_bytes()), item, catalog[slug]
-                        )
-                    except Exception as exc:
-                        raise ValueError(f"{slug}/{ref}: {exc}") from exc
-                else:
-                    require(
-                        cached == index["fingerprints"][ref],
-                        "missing detail verification " + slug + "/" + ref,
+                try:
+                    row = parse_detail(
+                        gzip.decompress(path.read_bytes()), item, catalog[slug]
                     )
-                    row = old.get(ref)
-                if (
-                    row
-                    and ref in old
-                    and nullable(old[ref]["address"]) == row["address"]
-                ):
-                    row["address"] = old[ref]["address"]
-                state.setdefault(slug, {})[ref] = index["fingerprints"][ref]
+                except Exception as exc:
+                    raise ValueError(f"{slug}/{ref}: {exc}") from exc
                 if row is None:
                     rejected += 1
                     continue
-                require(
-                    ref not in owners or owners[ref] == slug,
-                    "cross-estate registration " + ref,
-                )
+                require(ref not in owners, "duplicate registration " + ref)
                 owners[ref] = slug
                 new[ref] = row
-        missing = [
-            r for r in old if r not in new and old[r]["yearFilter"] in index["checked"]
-        ]
-        all_missing.extend((slug, ref) for ref in missing)
         added = len(new.keys() - old.keys())
         changed = sum(new[r] != old[r] for r in new.keys() & old.keys())
         merged = {**old, **new}
@@ -237,8 +227,8 @@ def reconcile(root, previous, previous_state):
             key=lambda r: (r["registrationDate"], r["instrumentDate"]),
             reverse=True,
         )
-        public["rowsByEstate"][slug] = rows
         if added or changed:
+            public["rowsByEstate"][slug] = rows
             estate.update(
                 asOf=stamp["at"],
                 registrationThrough=rows[0]["registrationDate"],
@@ -249,17 +239,11 @@ def reconcile(root, previous, previous_state):
         report[slug] = dict(
             added=added,
             changed=changed,
-            missing=missing,
             rejected=rejected,
             total=len(rows),
             latest=estate["registrationThrough"],
         )
     write(root / "report.json", report)
-    require(
-        not all_missing,
-        f"{len(all_missing)} previously published registrations missing from scanned years, first: {all_missing[:5]}",
-    )
-    # Include unscanned history in duplicate checks too.
     seen = set()
     for rows in public["rowsByEstate"].values():
         for r in rows:
@@ -276,7 +260,6 @@ def reconcile(root, previous, previous_state):
         e["registrationThrough"] or "" for e in public["estates"]
     )
     write(root / "snapshot.json", public)
-    write(root / "state.json", state)
     print(
         "Source rows",
         len(seen),
@@ -293,10 +276,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("root", type=Path)
     cli.add_argument("baseline", type=Path)
-    cli.add_argument("--state", type=Path)
     args = cli.parse_args()
     reconcile(
         args.root,
         read(args.baseline),
-        read(args.state) if args.state and args.state.exists() else {},
     )

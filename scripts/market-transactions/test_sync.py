@@ -2,9 +2,10 @@ import json
 import tempfile
 import unittest
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 
-from collect import ROSTER, estate_match, parse_page
+from collect import ROSTER, date_window, months_between, estate_match, parse_page
 from reconcile import reconcile
 
 
@@ -28,41 +29,49 @@ class RegistrationSyncTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_page(bad.encode(), estate, 2027, 1)
 
-    def test_replay_and_missing_rows(self):
+    def test_incremental_boundaries(self):
+        self.assertEqual(
+            str(date_window({"registrationThrough": "2026-11-19"})), "2026-11-20"
+        )
+        self.assertEqual(
+            str(date_window({"registrationThrough": "2026-11-26"})), "2026-11-26"
+        )
+        self.assertEqual(
+            months_between(date(2026, 12, 30), date(2027, 1, 3)), ["2026-12", "2027-01"]
+        )
+
+    def test_replay_and_missing_month(self):
         repo = Path(__file__).resolve().parents[2]
         doc = json.loads(
-            next(
-                (repo / "src/content/fixtures").glob("market-transactions-62-*.json")
+            (
+                repo
+                / "src/content/fixtures/market-transactions-62-estates-20261123.json"
             ).read_text("utf-8")
         )
+        months = ["2026-11", "2026-12"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            # An offered new year can legitimately contain no rows yet.
             index = {
-                "checked": [2027],
-                "years": [2026, 2027],
-                "lists": {e["slug"]: {"2027": []} for e in ROSTER},
-                "fingerprints": {},
+                "start": "2026-11-20",
+                "end": "2026-12-04",
+                "months": months,
+                "lists": {e["slug"]: {m: [] for m in months} for e in ROSTER},
             }
             (root / "index.json").write_text(json.dumps(index))
             with self.assertRaises(FileNotFoundError):
-                reconcile(root, deepcopy(doc), {})
+                reconcile(root, deepcopy(doc))
             (root / "complete.json").write_text(
                 json.dumps(
-                    {"at": "2027-01-01T08:00:00+08:00", "estates": 62, "full": False}
+                    {"at": "2026-12-04T02:20:00+08:00", "estates": 62, "details": 0}
                 )
             )
-            reconcile(root, deepcopy(doc), {})
-            first = (root / "snapshot.json").read_bytes()
-            reconcile(root, json.loads(first), {})
-            self.assertEqual(first, (root / "snapshot.json").read_bytes())
-            index["checked"] = [2026]
-            index["lists"] = {e["slug"]: {"2026": []} for e in ROSTER}
+            reconcile(root, deepcopy(doc))
+            fresh = json.loads((root / "snapshot.json").read_bytes())
+            self.assertEqual(fresh, doc)
+            index["lists"]["bellagio"].pop("2026-12")
             (root / "index.json").write_text(json.dumps(index))
-            with self.assertRaisesRegex(
-                ValueError, "previously published registrations missing"
-            ):
-                reconcile(root, deepcopy(doc), {})
+            with self.assertRaisesRegex(ValueError, "incomplete month coverage"):
+                reconcile(root, deepcopy(doc))
 
 
 if __name__ == "__main__":

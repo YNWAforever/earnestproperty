@@ -16,7 +16,7 @@ def restore(archive, root):
         for item in bundle:
             name = item.name.removeprefix("./")
             if not re.fullmatch(
-                r"(?:lists/[a-z0-9-]+/\d{4}/\d+|details/\d{4}/[A-Za-z0-9]+)\.html\.gz",
+                r"(?:lists/[a-z0-9-]+/\d{4}-\d{2}/\d+|details/\d{4}/[A-Za-z0-9]+)\.html\.gz",
                 name,
             ):
                 continue
