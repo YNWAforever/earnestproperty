@@ -431,6 +431,25 @@ export async function withdrawnPublicationAliases(client, published) {
   return new Set(rows.map((row) => row.alias));
 }
 
+// Only a terminal detail from the same frozen request can expect a withdrawn URL.
+// Fresh active, mixed-deal and unrecognized report entries keep strict live-page checks.
+export function explicitTerminalPublications(published, listings) {
+  const terminal = published.filter((item) =>
+    listings.some(
+      (raw) =>
+        raw.property_id === item.sourceId &&
+        raw.agency_property_no === item.propertyNo &&
+        raw.deal_type === item.dealType &&
+        raw.source_status === "delisted" &&
+        ["sold", "rented"].includes(raw.source_status_reason),
+    ),
+  );
+  const needsLivePage = new Set(
+    published.filter((item) => !terminal.includes(item)).map((item) => item.publicListingNo),
+  );
+  return terminal.filter((item) => !needsLivePage.has(item.publicListingNo));
+}
+
 export async function prepareRecoveredCapture(
   root,
   bundleAsset,
@@ -1189,9 +1208,25 @@ export async function main(args = process.argv.slice(2)) {
     if (phase === "publish") await publish(root);
     if (phase === "verify") {
       const { verifyPublicReport } = await import("../mls/verify-sync-publication.mjs");
+      const publication = await json(join(root, "publication.json"));
+      const payload = await json(join(root, "bundle/request.json"));
+      const terminal = explicitTerminalPublications(publication.published, payload.listings);
+      const withdrawnAliases = terminal.length
+        ? await withReadOnlyClient(async (client) => {
+            const { rows } = await client.query(
+              `SELECT count(*)::int AS matched FROM jsonb_to_recordset($1::jsonb) AS r("propertyId" text,"publicListingNo" text,"dealType" text)
+          JOIN property_public_members m ON m.property_id::text=r."propertyId" AND m.public_listing_no=r."publicListingNo"
+          JOIN properties p ON p.id=m.property_id AND p.deal_type::text=r."dealType" AND p.status='inactive' AND p.source_authority='28hse'`,
+              [JSON.stringify(terminal)],
+            );
+            if (rows[0].matched !== terminal.length)
+              throw Error("INCREMENTAL_TERMINAL_STATE_UNVERIFIED");
+            return withdrawnPublicationAliases(client, terminal);
+          })
+        : new Set();
       await save(
         join(root, "verification.json"),
-        await verifyPublicReport(await json(join(root, "publication.json"))),
+        await verifyPublicReport(publication, { withdrawnAliases }),
       );
     }
     if (phase === "accept") await accept(root);

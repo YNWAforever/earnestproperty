@@ -17,6 +17,7 @@ import {
   recoveryPublicationAsset,
   verifyRecoveryBinding,
   withdrawnPublicationAliases,
+  explicitTerminalPublications,
   candidateRetryPairs,
   publicationFromCandidates,
   failureClass,
@@ -62,6 +63,35 @@ test("withdrawal recovery binds every receipt identity to the current detail pag
   } finally {
     await db.close();
   }
+});
+
+test("fresh withdrawn expectations require matching explicit terminal detail for every reported offering on a URL", () => {
+  const report = {
+    sourceId: "123",
+    propertyNo: "A000001",
+    publicListingNo: "alias-1",
+    dealType: "sale",
+  };
+  const raw = {
+    property_id: "123",
+    agency_property_no: "A000001",
+    deal_type: "sale",
+    source_status: "delisted",
+    source_status_reason: "sold",
+  };
+  assert.deepEqual(explicitTerminalPublications([report], [raw]), [report]);
+  for (const change of [
+    { source_status: "active" },
+    { source_status_reason: null },
+    { property_id: "124" },
+    { deal_type: "rent" },
+    { agency_property_no: "A000002" },
+  ])
+    assert.deepEqual(explicitTerminalPublications([report], [{ ...raw, ...change }]), []);
+  assert.deepEqual(
+    explicitTerminalPublications([report, { ...report, dealType: "rent" }], [raw]),
+    [],
+  );
 });
 
 function collectorPayload({ empty = false } = {}) {
