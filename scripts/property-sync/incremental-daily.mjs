@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { Client } from "@neondatabase/serverless";
 import { hashPayload, decodeSnapshot } from "../../src/lib/mls/ingestion-contract.mjs";
 import { readSyncAuthority, verifyAuthorityPayload } from "../mls/read-sync-authority.mjs";
+import { CURRENT_PUBLIC_OFFERING_ORDER } from "../../src/lib/neon/public-listing-query.js";
 import { HSE_PUBLICATION_SOURCE } from "../../src/lib/mls/publication-source-policy.mjs";
 import { verifyDailyTarget } from "../mls/verify-daily-target.mjs";
 
@@ -360,7 +361,7 @@ function nativeContext() {
     throw Error("UNAPPROVED_INCREMENTAL_CONTEXT");
   return { id, attempt, gitSha: process.env.GITHUB_SHA };
 }
-async function readReceipt(id, payload) {
+async function withReadOnlyClient(read) {
   verifyDailyTarget(
     process.env.DATABASE_URL_UNPOOLED,
     process.env.PROPERTY_SYNC_EXPECTED_DATABASE_HOST,
@@ -374,6 +375,16 @@ async function readReceipt(id, payload) {
   try {
     await client.connect();
     await client.query("BEGIN READ ONLY");
+    const result = await read(client);
+    await client.query("COMMIT");
+    return result;
+  } finally {
+    await client.end();
+  }
+}
+
+async function readReceipt(id, payload) {
+  return withReadOnlyClient(async (client) => {
     const clause = payload ? "scraped_at=$1::timestamptz AND payload_hash=$2" : "id=$1";
     const params = payload
       ? [payload.scraped_at, hashPayload(payload), HSE_PUBLICATION_SOURCE.source]
@@ -386,12 +397,37 @@ async function readReceipt(id, payload) {
         params,
       )
     ).rows[0];
-    await client.query("COMMIT");
     if (!row) throw Error("INCREMENTAL_RECEIPT_NOT_FOUND");
     return row;
-  } finally {
-    await client.end();
-  }
+  });
+}
+
+// The public detail page selects one current offering per deal, then prefers an active offering.
+// Only excuse a historical page when both the published identities and their public group have withdrawn.
+export async function withdrawnPublicationAliases(client, published) {
+  if (!published.length) return new Set();
+  const { rows } = await client.query(
+    `WITH report AS (
+       SELECT * FROM jsonb_to_recordset($1::jsonb) AS r("propertyId" text, "publicListingNo" text, "dealType" text)
+     ), current_offerings AS (
+       SELECT DISTINCT ON (m.public_listing_no,p.deal_type) m.public_listing_no, p.status, p.id,
+         p.source_authority,p.source_updated_at,p.last_seen_at,p.updated_at,p.created_at
+       FROM property_public_members m JOIN properties p ON p.id=m.property_id
+       WHERE m.public_listing_no IN (SELECT "publicListingNo" FROM report)
+       ORDER BY m.public_listing_no,p.deal_type,${CURRENT_PUBLIC_OFFERING_ORDER}
+     ), pages AS (
+       SELECT DISTINCT ON (p.public_listing_no) p.public_listing_no,p.status FROM current_offerings p
+       ORDER BY p.public_listing_no,(p.status='active') DESC,${CURRENT_PUBLIC_OFFERING_ORDER}
+     )
+     SELECT r."publicListingNo" AS alias FROM report r
+     JOIN pages ON pages.public_listing_no=r."publicListingNo" AND pages.status IN ('offline','inactive','draft')
+     LEFT JOIN property_public_members m ON m.public_listing_no=r."publicListingNo" AND m.property_id::text=r."propertyId"
+     LEFT JOIN properties p ON p.id=m.property_id AND p.deal_type::text=r."dealType"
+     GROUP BY r."publicListingNo"
+     HAVING bool_and(p.id IS NOT NULL AND p.status IN ('offline','inactive','draft'))`,
+    [JSON.stringify(published)],
+  );
+  return new Set(rows.map((row) => row.alias));
 }
 
 export async function prepare(root, replayAsset) {
@@ -859,7 +895,13 @@ export async function rebindAuthorityCache(root, bundleAsset) {
     publication = publicationFromCandidates(receipt.id, payload);
   }
   await save(join(root, "publication.json"), publication);
-  await save(join(root, "verification.json"), await verifyPublicReport(publication));
+  const withdrawnAliases = await withReadOnlyClient((client) =>
+    withdrawnPublicationAliases(client, publication.published),
+  );
+  await save(
+    join(root, "verification.json"),
+    await verifyPublicReport(publication, { withdrawnAliases }),
+  );
   return {
     authority,
     receipt,

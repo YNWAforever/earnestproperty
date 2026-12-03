@@ -32,6 +32,25 @@ test("verification requires a public alias and successful genuine pages", async 
     /PUBLIC_PAGE_UNVERIFIED/,
   );
 });
+test("historical withdrawals require a genuine 404 or 410, while fresh publications still require 200", async () => {
+  const { verifyPublicReport } = await module();
+  const report = { published: [{ publicListingNo: "A1" }, { publicListingNo: "B1" }] };
+  for (const status of [404, 410, 403, 500, 200]) {
+    const fetch = async (url) => {
+      if (url === "https://earnestproperty.com/property/B1")
+        return Response.redirect("https://www.earnestproperty.com/property/B1", 308);
+      if (url.endsWith("/B1")) return new Response("晉誠 B1", { status });
+      return new Response("晉誠 A1", { headers: { "content-type": "text/html" } });
+    };
+    const historical = verifyPublicReport(report, { fetch, withdrawnAliases: new Set(["B1"]) });
+    if ([404, 410].includes(status)) {
+      const result = await historical;
+      assert.equal(result.detailsVerified, 1);
+      assert.deepEqual(result.withdrawnVerified, ["B1"]);
+      await assert.rejects(verifyPublicReport(report, { fetch }), /PUBLIC_PAGE_UNVERIFIED/);
+    } else await assert.rejects(historical, /WITHDRAWAL_UNVERIFIED/);
+  }
+});
 test("only verified first-party canonical redirect is followed", async () => {
   const m = await module();
   const urls = [];
