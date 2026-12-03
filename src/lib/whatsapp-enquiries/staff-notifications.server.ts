@@ -16,6 +16,7 @@ import {
 } from "../woztell/staff-alert-template.ts";
 import { staffDestinationNotACustomer } from "./staff-recipient-guard.ts";
 import { companyChannelId } from "./wa-config.server.ts";
+import { dispatchSource, listingDetails } from "./dispatch-details.ts";
 import { forwardingCoversSubject } from "./enquiry-forwarding-coverage.server.ts";
 type Ports = { query: typeof queryRows; transaction: typeof transactionRows };
 const defaults: Ports = { query: queryRows, transaction: transactionRows };
@@ -124,7 +125,10 @@ export async function dispatchStaffNotification(
   }
   await options.checkpoint();
   const [n] = await query(
-    `SELECT n.*,w.channel_id,w.woztell_member_id,m.inbox_user_id,m.folder_id,c.phone AS contact_phone,(SELECT msg.text FROM whatsapp_messages msg WHERE msg.id=i.intake_message_id AND msg.direction='inbound' AND msg.conversation_id=i.conversation_id AND msg.conversation_id=w.id AND msg.channel_id=w.channel_id AND msg.woztell_member_id=w.woztell_member_id) AS intake_text ${joins} WHERE n.id=$1::uuid AND ${eligibility}`,
+    `SELECT n.*,w.channel_id,w.woztell_member_id,m.inbox_user_id,m.folder_id,c.phone AS contact_phone,(SELECT msg.text FROM whatsapp_messages msg WHERE msg.id=i.intake_message_id AND msg.direction='inbound' AND msg.conversation_id=i.conversation_id AND msg.conversation_id=w.id AND msg.channel_id=w.channel_id AND msg.woztell_member_id=w.woztell_member_id) AS intake_text,
+      coalesce(i.public_listing_no,pm.public_listing_no,p.listing_no) AS listing_no,p.title_zh,e.name_zh AS estate_name,p.saleable_area,p.gross_area,p.deal_type,p.price,p.rent
+      ${joins} LEFT JOIN properties p ON p.id=i.property_id LEFT JOIN property_public_members pm ON pm.property_id=p.id LEFT JOIN estates e ON e.id=p.estate_id
+      WHERE n.id=$1::uuid AND ${eligibility}`,
     [notificationId, runtime.generationId, runtime.channelId],
   );
   if (!n) {
@@ -330,7 +334,13 @@ export async function dispatchStaffNotification(
                 ? null
                 : buildStaffTemplateResponse(runtime.template, {
                     name: "WhatsApp 客戶",
-                    source: "WhatsApp 查詢",
+                    source: dispatchSource(
+                      runtime.template,
+                      "WhatsApp 查詢",
+                      [n.listing_no, listingDetails(n)].filter(Boolean).join(" · "),
+                      "",
+                      String(n.intake_text ?? ""),
+                    ),
                     context: String(n.intake_text ?? ""),
                     phone: formatCustomerPhone(n.contact_phone as string | null | undefined),
                     link: workLink!,

@@ -1106,7 +1106,7 @@ test("lead alert on owned Postgres", { timeout: 600000 }, async (t) => {
         const jobId = await leasedJob(query, leadId);
         const provider = fakeProvider();
         const flaky = async (statement, params) => {
-          if (statement.includes("dispatch_state='queued' ORDER BY created_at"))
+          if (statement.includes("dispatch_state='queued' ORDER BY is_copy"))
             throw Object.assign(new Error("synthetic read failure"), { code: "57P01" });
           return query(statement, params);
         };
@@ -1464,6 +1464,19 @@ test("lead alert on owned Postgres", { timeout: 600000 }, async (t) => {
                 assert.equal(call.memberId, undefined);
                 assert.equal(call.response[0].elementName, "staff_enquiry_followup_context");
                 assert.equal(call.response[0].components[0].parameters[3].text, "想睇樓");
+                const attemptId = new URL(
+                  call.response[0].components[0].parameters[4].text,
+                ).searchParams.get("dispatch");
+                const actor = call.recipientId.endsWith("01")
+                  ? copyId
+                  : call.recipientId.endsWith("02")
+                    ? sales
+                    : manager;
+                const { readDispatchDetail } = await import("./dispatch-detail.server.ts");
+                const detail = await readDispatchDetail(attemptId, actor, query);
+                assert.equal(detail.message, "想睇樓");
+                if (actor === copyId)
+                  assert.match(detail.status, phones.length === 2 ? /毋須重派/ : /未另發同事/);
                 assert.equal(call.response[0].languageCode, "zh_HK");
               }
             }

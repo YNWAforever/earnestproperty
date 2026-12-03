@@ -124,7 +124,7 @@ const FALLBACK: Record<StaffAlertTemplateParam, string> = {
 // A link is an opaque URL; a short cap would cut it into a dead link.
 export const STAFF_PARAM_LIMITS: Record<StaffAlertTemplateParam, number> = {
   name: 60,
-  source: 60,
+  source: 750,
   phone: 40,
   context: 500,
   link: 1000,

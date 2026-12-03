@@ -55,6 +55,47 @@ test("the work identity distinguishes website leads from WhatsApp enquiries", ()
   assert.throws(() => forwardingSubjectKey("website", "untrusted"), /SUBJECT_INVALID/);
 });
 
+test("dispatch distinguishes rent from sale and delivery from an unknown outcome", async () => {
+  const { dispatchStatus, listingDetails, dispatchSource } = await import("./dispatch-details.ts");
+  assert.equal(
+    listingDetails({
+      estate_name: "測試苑",
+      saleable_area: "524",
+      gross_area: "703",
+      deal_type: "rent",
+      rent: "18000",
+      price: 6500000,
+    }),
+    "測試苑 · 實用 524 呎 · 建築 703 呎 · 月租 $18,000",
+  );
+  assert.equal(listingDetails({}), "");
+  for (const [state, expected] of [
+    ["unknown", "待核實"],
+    ["dispatching", "待核實"],
+    ["queued", "已安排"],
+    ["suppressed", "未成功"],
+    ["failed", "未成功"],
+    ["accepted", "已交 WhatsApp"],
+    ["delivered", "已送達"],
+  ]) {
+    const status = dispatchStatus([
+      { kind: "sales", staff_name: "測試同事", dispatch_state: state },
+    ]);
+    assert.ok(status.includes(expected) && status.includes("測試同事"));
+  }
+  const source = dispatchSource(
+    { params: ["name", "source", "phone", "link"] },
+    "網站查詢",
+    "",
+    dispatchStatus([]),
+    "想租一房\n月租預算 16k\n聖誕入住",
+  );
+  assert.equal(
+    source,
+    "網站查詢 · 只通知總機，未另發同事 · 客人留言：想租一房 月租預算 16k 聖誕入住",
+  );
+});
+
 test("the approved source field carries the listing and a one-line enquiry summary", () => {
   assert.equal(
     forwardingSourceLabel({ source: "website", propertyNo: "C014574", summary: "想約睇\n星期六" }),
