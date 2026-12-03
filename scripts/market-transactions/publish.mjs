@@ -56,7 +56,7 @@ async function put(url, body, overwrite) {
 }
 
 async function validated(digest) {
-  const doc = await readMarketVersion(digest);
+  const doc = await readMarketVersion(digest, true);
   buildMarketSnapshot(doc);
   return doc;
 }
@@ -65,15 +65,26 @@ async function storeVersion(doc) {
   const bytes = Buffer.from(JSON.stringify(doc));
   const digest = hash(bytes);
   const url = versionUrl(digest);
-  const check = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(8000) });
+  const check = await fetch(`${url}?exists=${crypto.randomUUID()}`, {
+    method: "HEAD",
+    signal: AbortSignal.timeout(8000),
+  });
   if (check.status === 404) await put(url, bytes, false);
   else assert(check.ok, `Market version HEAD returned ${check.status}`);
-  await validated(digest);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await validated(digest);
+      break;
+    } catch (error) {
+      if (attempt >= 5 || !String(error).includes("HTTP 404")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 2000 * 2 ** attempt));
+    }
+  }
   return digest;
 }
 
 if (command === "prepare") {
-  const pointer = await readMarketPointer();
+  const pointer = await readMarketPointer(true);
   const baseline = pointer
     ? await validated(pointer.current)
     : JSON.parse(await readFile(fallback, "utf8"));
@@ -99,7 +110,7 @@ if (command === "prepare") {
     baseline.counts.sourceRows + changes.reduce((total, r) => total + r.added, 0),
     "Incremental publication must preserve every historical registration",
   );
-  assert.deepEqual(await readMarketPointer(), before, "Baseline changed since collection");
+  assert.deepEqual(await readMarketPointer(true), before, "Baseline changed since collection");
   const changed = !before || changes.some((r) => r.added || r.changed);
   const previous = before?.current ?? (await storeVersion(await read("baseline.json")));
   const active = changed ? await storeVersion(doc) : previous;
@@ -122,7 +133,7 @@ if (command === "prepare") {
 } else if (command === "rollback") {
   const { active, previous, changed } = await read("published.json");
   if (changed && active !== previous && previous) {
-    const pointer = await readMarketPointer();
+    const pointer = await readMarketPointer(true);
     assert.equal(pointer?.current, active, "Publication changed; stop rollback");
     await validated(previous);
     await put(
