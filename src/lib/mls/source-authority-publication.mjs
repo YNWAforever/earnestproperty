@@ -1,4 +1,8 @@
-import { readStaffListingDecisions, staffDecisionConflicts } from "./staff-listing-decisions.mjs";
+import {
+  ambiguousOfferingPrice,
+  readStaffListingDecisions,
+  staffDecisionConflicts,
+} from "./staff-listing-decisions.mjs";
 import { randomUUID } from "node:crypto";
 import {
   decodeSnapshot,
@@ -199,6 +203,7 @@ async function inspectItem(client, q, record, aliases, rule, batch, receiptId, c
   const values = authorityValues(record, target, resolution);
   const decisions = target ? await readStaffListingDecisions(q, target.id) : [];
   const staffConflicts = staffDecisionConflicts(decisions, values);
+  const priceAmbiguous = target ? await ambiguousOfferingPrice(q, target.id, values) : false;
   // A matching source observation may update other fields without releasing the staff decision.
   for (const { field } of decisions) delete values[field];
   const newer = await q(
@@ -266,6 +271,7 @@ async function inspectItem(client, q, record, aliases, rule, batch, receiptId, c
     unchanged,
     resolution,
     staffConflicts,
+    priceAmbiguous,
   };
 }
 const fingerprint = (item) =>
@@ -278,6 +284,7 @@ const fingerprint = (item) =>
     rule: item.rule,
     key: item.key,
     staffConflicts: item.staffConflicts,
+    priceAmbiguous: item.priceAmbiguous,
     unchanged: item.unchanged,
   });
 async function stageMedia(
@@ -524,6 +531,10 @@ export async function reconcileSourceAuthority(
           reason: "staff_listing_decision_conflict",
           fields: item.staffConflicts,
         });
+        continue;
+      }
+      if (item.priceAmbiguous) {
+        report.held.push({ ...itemInfo, reason: "ambiguous_offering_price" });
         continue;
       }
       if (item.unchanged) {
