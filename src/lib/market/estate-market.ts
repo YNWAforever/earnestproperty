@@ -36,7 +36,7 @@ export const fetchEstateMarketBlock = createServerFn({ method: "GET" })
     const { getEstateChartTranscription, getEstateMarketTransactions } =
       await import("@/content/market-transactions-snapshot");
     return {
-      market: getEstateMarketTransactions(data.slug, {
+      market: await getEstateMarketTransactions(data.slug, {
         year: data.year ?? null,
         nature: data.nature ?? null,
         phase: data.phase ?? null,

@@ -63,9 +63,7 @@ export function EstateMarketRegistrations({
         市場註冊成交
       </h2>
       {filteredEmpty && (
-        <p className="mt-1 text-sm text-muted-foreground">
-          此公開來源的 2021–2026 列表未有此屋苑紀錄。
-        </p>
+        <p className="mt-1 text-sm text-muted-foreground">此公開來源的成交列表未有此屋苑紀錄。</p>
       )}
 
       {!filteredEmpty && (
@@ -196,10 +194,7 @@ export function EstateMarketRegistrations({
       ) : (
         <div className="mt-4 rounded-md bg-muted/50 p-4 text-sm text-muted-foreground">
           {filteredEmpty ? (
-            <p>
-              此公開來源於 2021–2026
-              年的列表過濾後沒有返回此屋苑的註冊紀錄。這不代表此屋苑沒有成交，也不代表其他來源沒有紀錄。
-            </p>
+            <p>這不代表此屋苑沒有成交，也不代表其他來源沒有紀錄。</p>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               <p>所選條件沒有符合的紀錄。</p>

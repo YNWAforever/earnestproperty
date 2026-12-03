@@ -1,0 +1,588 @@
+[
+  {
+    "slug": "bayview-terrace",
+    "dcode": "NTM",
+    "bname": "碧翠花園",
+    "aliases": [
+      "碧翠花園",
+      "BAYVIEW TERR",
+      "Bayview Terrace"
+    ]
+  },
+  {
+    "slug": "bellagio",
+    "dcode": "NTW",
+    "bname": "碧堤半島",
+    "aliases": [
+      "碧堤半島"
+    ]
+  },
+  {
+    "slug": "both-wealth-garden",
+    "dcode": "NTM",
+    "bname": "均富花園",
+    "aliases": [
+      "均富花園",
+      "Both Wealth Garden"
+    ]
+  },
+  {
+    "slug": "castle-peak-villas",
+    "dcode": "NTM",
+    "bname": "青山別墅",
+    "aliases": [
+      "青山別墅",
+      "Castle Peak Villas"
+    ]
+  },
+  {
+    "slug": "ching-lai-waan-villas",
+    "dcode": "NTM",
+    "bname": "青麗灣別墅",
+    "aliases": [
+      "青麗灣別墅",
+      "The Castle Bay"
+    ]
+  },
+  {
+    "slug": "ching-yung-toi",
+    "dcode": "NTM",
+    "bname": "青榕台",
+    "aliases": [
+      "青榕台",
+      "青榕臺",
+      "Tsing Yung Terrace"
+    ]
+  },
+  {
+    "slug": "chui-king-garden",
+    "dcode": "NTM",
+    "bname": "翠景花園",
+    "aliases": [
+      "翠景花園",
+      "Jade View Villa"
+    ]
+  },
+  {
+    "slug": "chun-wo-sea-view-garden",
+    "dcode": "NTM",
+    "bname": "春和海景花園",
+    "aliases": [
+      "春和海景花園",
+      "Spring Seaview Terrace"
+    ]
+  },
+  {
+    "slug": "chun-wong-kui",
+    "dcode": "NTW",
+    "bname": "縉皇居",
+    "aliases": [
+      "縉皇居"
+    ]
+  },
+  {
+    "slug": "chung-yuet-waan",
+    "dcode": "NTM",
+    "bname": "棕月灣",
+    "aliases": [
+      "棕月灣",
+      "Palm Beach"
+    ]
+  },
+  {
+    "slug": "deauville",
+    "dcode": "NTW",
+    "bname": "星岸",
+    "aliases": [
+      "星岸"
+    ]
+  },
+  {
+    "slug": "dragon-inn-court",
+    "dcode": "NTM",
+    "bname": "容龍居",
+    "aliases": [
+      "容龍居",
+      "Dragon Inn Court"
+    ]
+  },
+  {
+    "slug": "elegant-villa",
+    "dcode": "NTM",
+    "bname": "雅翠苑",
+    "aliases": [
+      "雅翠苑",
+      "Elegant Villa"
+    ]
+  },
+  {
+    "slug": "fei-yeung",
+    "dcode": "NTM",
+    "bname": "飛揚",
+    "aliases": [
+      "飛揚",
+      "Grand Jeté",
+      "飛揚 1期",
+      "飛揚 2期",
+      "飛揚1期",
+      "飛揚2期"
+    ]
+  },
+  {
+    "slug": "fiona-garden",
+    "dcode": "NTM",
+    "bname": "富安新村",
+    "aliases": [
+      "富安新村",
+      "富安新邨",
+      "Fiona Garden"
+    ]
+  },
+  {
+    "slug": "hoi-ching-hin",
+    "dcode": "NTM",
+    "bname": "海澄軒",
+    "aliases": [
+      "海澄軒",
+      "Villa Sapphire"
+    ]
+  },
+  {
+    "slug": "hoi-king-garden",
+    "dcode": "NTM",
+    "bname": "海景花園",
+    "aliases": [
+      "海景花園",
+      "Seaview Garden"
+    ]
+  },
+  {
+    "slug": "hoi-wai-garden",
+    "dcode": "NTM",
+    "bname": "海慧花園",
+    "aliases": [
+      "海慧花園",
+      "Aquamarine Garden",
+      "海慧花園 洋房",
+      "海慧花園洋房"
+    ]
+  },
+  {
+    "slug": "hoi-wan-hin",
+    "dcode": "NTW",
+    "bname": "海雲軒",
+    "aliases": [
+      "海雲軒"
+    ]
+  },
+  {
+    "slug": "hoi-wan-toi",
+    "dcode": "NTW",
+    "bname": "海韻臺",
+    "aliases": [
+      "海韻臺"
+    ]
+  },
+  {
+    "slug": "hoi-yu",
+    "dcode": "NTM",
+    "bname": "海譽",
+    "aliases": [
+      "海譽",
+      "Crown By The Sea"
+    ]
+  },
+  {
+    "slug": "hong-kong-garden",
+    "dcode": "NTW",
+    "bname": "豪景花園",
+    "aliases": [
+      "豪景花園",
+      "豪景花園 第三期",
+      "豪景花園第三期",
+      "豪景花園 第一期",
+      "豪景花園第一期"
+    ]
+  },
+  {
+    "slug": "kwan-lun",
+    "dcode": "NTM",
+    "bname": "琨崙",
+    "aliases": [
+      "琨崙",
+      "Jade Grove",
+      "琨崙 分層單位",
+      "琨崙分層單位"
+    ]
+  },
+  {
+    "slug": "kwun-hoi-villas",
+    "dcode": "NTW",
+    "bname": "觀海別墅",
+    "aliases": [
+      "觀海別墅"
+    ]
+  },
+  {
+    "slug": "l-aquatique",
+    "dcode": "NTW",
+    "bname": "逸璟龍灣",
+    "aliases": [
+      "逸璟龍灣",
+      "逸璟．龍灣",
+      "L'Aquatique",
+      "逸璟‧龍灣"
+    ]
+  },
+  {
+    "slug": "lido-garden",
+    "dcode": "NTW",
+    "bname": "麗都花園",
+    "aliases": [
+      "麗都花園"
+    ]
+  },
+  {
+    "slug": "lin-shan",
+    "dcode": "NTM",
+    "bname": "漣山",
+    "aliases": [
+      "漣山"
+    ]
+  },
+  {
+    "slug": "long-beach-gardens",
+    "dcode": "NTW",
+    "bname": "海濤花園",
+    "aliases": [
+      "海濤花園"
+    ]
+  },
+  {
+    "slug": "long-tou-waan",
+    "dcode": "NTM",
+    "bname": "浪濤灣",
+    "aliases": [
+      "浪濤灣"
+    ]
+  },
+  {
+    "slug": "lung-chu-island-garden",
+    "dcode": "NTM",
+    "bname": "龍珠島花園",
+    "aliases": [
+      "龍珠島花園",
+      "Pearl Island Garden"
+    ]
+  },
+  {
+    "slug": "lung-tang-kok",
+    "dcode": "NTW",
+    "bname": "龍騰閣",
+    "aliases": [
+      "龍騰閣"
+    ]
+  },
+  {
+    "slug": "monte-carlo-villas",
+    "dcode": "NTM",
+    "bname": "蒙地卡羅別墅",
+    "aliases": [
+      "蒙地卡羅別墅",
+      "Monte Carlo Villas"
+    ]
+  },
+  {
+    "slug": "mun-ming-shan",
+    "dcode": "NTM",
+    "bname": "滿名山",
+    "aliases": [
+      "滿名山"
+    ]
+  },
+  {
+    "slug": "nam-ngon",
+    "dcode": "NTM",
+    "bname": "南岸",
+    "aliases": [
+      "南岸",
+      "South Crest"
+    ]
+  },
+  {
+    "slug": "napa",
+    "dcode": "NTM",
+    "bname": "NAPA",
+    "aliases": [
+      "NAPA",
+      "NAPA 大廈",
+      "NAPA大廈",
+      "掃管笏路88號"
+    ]
+  },
+  {
+    "slug": "nga-tak-yuen",
+    "dcode": "NTM",
+    "bname": "雅德苑",
+    "aliases": [
+      "雅德苑",
+      "Faraday House"
+    ]
+  },
+  {
+    "slug": "ocean-camino",
+    "dcode": "NTM",
+    "bname": "緹岸",
+    "aliases": [
+      "緹岸",
+      "Ocean Camino",
+      "緹岸 第1期(大廈)",
+      "緹岸 第1期(洋房)",
+      "緹岸 第2期",
+      "緹岸第1期(大廈)",
+      "緹岸第1期(洋房)",
+      "緹岸第2期"
+    ]
+  },
+  {
+    "slug": "oi-kam-hoi-ngon",
+    "dcode": "NTM",
+    "bname": "愛琴海岸",
+    "aliases": [
+      "愛琴海岸"
+    ]
+  },
+  {
+    "slug": "oi-kam-waan",
+    "dcode": "NTM",
+    "bname": "愛琴灣",
+    "aliases": [
+      "愛琴灣",
+      "The Aegean",
+      "愛琴灣 愛琴灣",
+      "愛琴灣 愛琴灣(獨立屋)",
+      "愛琴灣愛琴灣",
+      "愛琴灣愛琴灣(獨立屋)"
+    ]
+  },
+  {
+    "slug": "oma-by-the-sea",
+    "dcode": "NTM",
+    "bname": "OMA by the Sea",
+    "aliases": [
+      "OMA by the Sea",
+      "OMA BY THE SEA",
+      "青山公路166號大欖段"
+    ]
+  },
+  {
+    "slug": "oma-oma",
+    "dcode": "NTM",
+    "bname": "OMA OMA",
+    "aliases": [
+      "OMA OMA",
+      "Oma Oma",
+      "掃管笏路108號"
+    ]
+  },
+  {
+    "slug": "palm-cove",
+    "dcode": "NTM",
+    "bname": "翠濤居",
+    "aliases": [
+      "翠濤居",
+      "PALM COVE",
+      "Palm Cove"
+    ]
+  },
+  {
+    "slug": "peak-castle",
+    "dcode": "NTM",
+    "bname": "珀居",
+    "aliases": [
+      "珀居",
+      "Peak Castle"
+    ]
+  },
+  {
+    "slug": "pearl-garden",
+    "dcode": "NTM",
+    "bname": "龍珠花園",
+    "aliases": [
+      "龍珠花園",
+      "Pearl Garden"
+    ]
+  },
+  {
+    "slug": "pearl-island-bungalow",
+    "dcode": "NTM",
+    "bname": "龍珠島平房",
+    "aliases": [
+      "龍珠島平房",
+      "Pearl Island Bungalow",
+      "龍珠島別墅"
+    ]
+  },
+  {
+    "slug": "pun-lung-bun-do",
+    "dcode": "NTM",
+    "bname": "蟠龍半島",
+    "aliases": [
+      "蟠龍半島",
+      "Beaulieu Peninsula",
+      "蟠龍半島 三層洋房",
+      "蟠龍半島 獨立屋",
+      "蟠龍半島三層洋房",
+      "蟠龍半島獨立屋"
+    ]
+  },
+  {
+    "slug": "rhine-garden",
+    "dcode": "NTW",
+    "bname": "海韻花園",
+    "aliases": [
+      "海韻花園"
+    ]
+  },
+  {
+    "slug": "riviera",
+    "dcode": "NTW",
+    "bname": "麗海別墅",
+    "aliases": [
+      "麗海別墅"
+    ]
+  },
+  {
+    "slug": "royal-cove-tower",
+    "dcode": "NTM",
+    "bname": "帝灣居",
+    "aliases": [
+      "帝灣居",
+      "ROYAL COVE TOWER",
+      "Royal Cove"
+    ]
+  },
+  {
+    "slug": "royal-dragon-villa",
+    "dcode": "NTW",
+    "bname": "嘉御龍庭",
+    "aliases": [
+      "嘉御龍庭"
+    ]
+  },
+  {
+    "slug": "sea-crest-villa",
+    "dcode": "NTW",
+    "bname": "浪翠園",
+    "aliases": [
+      "浪翠園"
+    ]
+  },
+  {
+    "slug": "seaside-castle",
+    "dcode": "NTM",
+    "bname": "畔海",
+    "aliases": [
+      "畔海",
+      "SEASIDE CASTLE",
+      "Seaside Castle"
+    ]
+  },
+  {
+    "slug": "seong-yuen",
+    "dcode": "NTM",
+    "bname": "上源",
+    "aliases": [
+      "上源"
+    ]
+  },
+  {
+    "slug": "sing-tai",
+    "dcode": "NTM",
+    "bname": "星堤",
+    "aliases": [
+      "星堤",
+      "星堤 大廈",
+      "星堤大廈"
+    ]
+  },
+  {
+    "slug": "tai-tou-waan",
+    "dcode": "NTM",
+    "bname": "帝濤灣",
+    "aliases": [
+      "帝濤灣"
+    ]
+  },
+  {
+    "slug": "tai-wah-hin",
+    "dcode": "NTW",
+    "bname": "帝華軒",
+    "aliases": [
+      "帝華軒"
+    ]
+  },
+  {
+    "slug": "tai-yu",
+    "dcode": "NTM",
+    "bname": "帝御",
+    "aliases": [
+      "帝御",
+      "帝御 帝御‧嵐天",
+      "帝御帝御‧嵐天",
+      "帝御 帝御‧星濤",
+      "帝御帝御‧星濤"
+    ]
+  },
+  {
+    "slug": "the-carmel",
+    "dcode": "NTM",
+    "bname": "THE CARMEL",
+    "aliases": [
+      "THE CARMEL",
+      "The Carmel",
+      "THE CARMEL 大廈",
+      "THE CARMEL大廈",
+      "青山公路168號大欖段"
+    ]
+  },
+  {
+    "slug": "tuen-mun-court",
+    "dcode": "NTM",
+    "bname": "屯門閣",
+    "aliases": [
+      "屯門閣",
+      "Tuen Mun Court"
+    ]
+  },
+  {
+    "slug": "wong-gam-hoi-ngon",
+    "dcode": "NTM",
+    "bname": "香港黃金海岸",
+    "aliases": [
+      "香港黃金海岸",
+      "黃金海岸"
+    ]
+  },
+  {
+    "slug": "wong-gam-hoi-waan",
+    "dcode": "NTM",
+    "bname": "黃金海灣",
+    "aliases": [
+      "黃金海灣",
+      "黃金海灣 黃金海灣意嵐",
+      "黃金海灣黃金海灣意嵐",
+      "黃金海灣 黃金海灣珀岸",
+      "黃金海灣黃金海灣珀岸"
+    ]
+  },
+  {
+    "slug": "yu-chui-yuen",
+    "dcode": "NTM",
+    "bname": "瑜翠園",
+    "aliases": [
+      "瑜翠園",
+      "Peridot Court"
+    ]
+  }
+]

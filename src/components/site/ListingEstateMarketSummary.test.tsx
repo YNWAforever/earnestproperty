@@ -151,7 +151,7 @@ describe("ListingEstateMarketSummary", () => {
       }),
     });
     const text = $("section").text();
-    expect(text).toContain("此公開來源的 2021–2026 列表未有此屋苑紀錄");
+    expect(text).toContain("此公開來源的成交列表未有此屋苑紀錄");
     expect(text).toContain("不代表此屋苑沒有成交");
     expect($("tbody tr")).toHaveLength(0);
     expect($("section a").attr("href")).toEndWith("#market-registrations-heading");

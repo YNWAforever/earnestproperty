@@ -13,7 +13,7 @@ export const MARKET_PAGE_SIZE = 20;
 
 const MARKET_DETAIL_URL = "https://www.earnestproperty.com.hk/tran_prop_detail.php";
 const YEAR_FILTER_MIN = 2021;
-const YEAR_FILTER_MAX = 2026;
+const YEAR_FILTER_MAX = 2100;
 const NATURE_PROVISIONAL = "臨時合約";
 const NATURE_FORMAL = "買賣合約";
 const UNIT_SEPARATOR = "\u0000";
