@@ -453,7 +453,12 @@ function AdminTeam() {
       }
       toast.success(
         pending.action === "invite" || pending.action === "resend"
-          ? "邀請記錄已更新；請人工分享註冊連結，系統沒有寄出邀請電郵。"
+          ? result &&
+            typeof result === "object" &&
+            "emailSubmitted" in result &&
+            result.emailSubmitted === true
+            ? "寄件服務已接受邀請電郵。"
+            : "邀請操作已記錄，可在成員詳情查看狀態。"
           : "團隊資料已更新。",
       );
       closeConfirmation(false);
@@ -505,9 +510,7 @@ function AdminTeam() {
             <DialogContent>
               <DialogHeader>
                 <DialogTitle>邀請成員</DialogTitle>
-                <DialogDescription>
-                  系統不會自動發送邀請電郵；確認後請將註冊連結分享給此成員。
-                </DialogDescription>
+                <DialogDescription>成員會透過電郵收到設定密碼及登入的指引。</DialogDescription>
               </DialogHeader>
               <div className="grid gap-3">
                 <div className="grid gap-1.5">
@@ -563,7 +566,7 @@ function AdminTeam() {
       <div className="space-y-4">
         {canManage ? (
           <div className="rounded-lg border bg-card p-3 text-sm">
-            <p>職員註冊連結由管理員人工分享；邀請記錄不代表電郵已寄出。</p>
+            <p>如成員需要註冊網址，可複製以下連結。</p>
             <Button
               className="mt-2"
               variant="outline"
@@ -591,7 +594,7 @@ function AdminTeam() {
           {(
             [
               ["已啟用", directory.counts.active],
-              ["待人工分享", directory.counts.invited],
+              ["已記錄邀請", directory.counts.invited],
               ["已停用", directory.counts.suspended],
               ["需要跟進", directory.counts.attention],
             ] as const

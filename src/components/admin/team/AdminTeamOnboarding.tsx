@@ -2,7 +2,7 @@ import type { TeamOnboarding } from "@/lib/neon/team-onboarding-policy";
 
 const labels: Record<keyof TeamOnboarding["steps"], string> = {
   staffActive: "職員記錄已啟用",
-  invitation: "人工分享註冊連結",
+  invitation: "職員邀請",
   emailVerified: "登入電郵已驗證",
   identityBound: "登入身份已連結",
   roleBranch: "角色與分行",
@@ -25,7 +25,7 @@ const reasons: Record<string, string> = {
   IDENTITY_UNBOUND: "登入身份未連結職員記錄",
   INVITATION_EXPIRED: "邀請已過期",
   INVITATION_FAILED: "邀請未完成",
-  INVITATION_MANUAL_SHARE: "請人工分享註冊連結",
+  INVITATION_AWAITING_ACTIVATION: "待成員完成首次登入",
   ROLE_MISSING: "沒有角色",
   AGENT_BRANCH_MISSING: "經紀未設定分行",
   INBOX_MAPPING_BLOCKED: "Inbox 分派映射未就緒",

@@ -109,7 +109,7 @@ export function AdminTeamDetailPanel({
               dateStyle: "medium",
               timeStyle: "short",
             }).format(new Date(member.invitationExpiresAt))}
-            ；註冊連結需由管理員人工分享。
+            。
           </p>
         ) : null}
         {active && !detail.identity.authUserLinked && member.invitationState !== "none" ? (
