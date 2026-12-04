@@ -13,7 +13,7 @@ import {
   staffReassignStatements,
 } from "./staff-ownership.ts";
 
-test("ownership covers exactly the eight current-assignment columns", () => {
+test("ownership covers exactly the nine current-assignment columns", () => {
   assert.deepEqual(
     STAFF_OWNERSHIP_COLUMNS.map((entry) => `${entry.table}.${entry.column}`).sort(),
     [
@@ -24,6 +24,7 @@ test("ownership covers exactly the eight current-assignment columns", () => {
       "properties.agent_id",
       "property_agents.staff_id",
       "transactions.agent_id",
+      "whatsapp_channels.manager_staff_id",
       "whatsapp_conversations.assigned_agent_id",
     ],
   );

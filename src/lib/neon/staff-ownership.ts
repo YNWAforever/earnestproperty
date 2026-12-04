@@ -43,6 +43,9 @@ export const STAFF_OWNERSHIP_COLUMNS = [
   // The correspondent agents captured from the 28hse / property.hk listing. A departure must
   // hand these over too, otherwise the listing keeps notifying someone who has left.
   { table: "property_agents", column: "staff_id" },
+  // The manager currently responsible for a phone-card channel. Display/ownership metadata only
+  // (notification recipients are separate rows), so a departure hands the card to the successor.
+  { table: "whatsapp_channels", column: "manager_staff_id" },
 ] as const satisfies readonly StaffOwnershipColumn[];
 
 /**
