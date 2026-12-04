@@ -228,6 +228,32 @@ test(
       );
       process.env.EP_WA_COMPANY_CHANNEL_ID = "synthetic-company";
       process.env.EP_WA_MULTI_CHANNEL_ENABLED = "true";
+      // A registered card channel reuses the primary channel's verified copy recipient for
+      // forwarding eligibility; a disabled or unknown channel never does.
+      const copyStaffId = "64d5a2d6-e602-4760-9709-63b0414f6a83";
+      await query(
+        "INSERT INTO staff_users(id,active,name_zh,name_en,phone,whatsapp) VALUES($1,true,'Copy',null,'85291110000','85291110000') ON CONFLICT(id) DO NOTHING",
+        [copyStaffId],
+      );
+      await query("DELETE FROM enquiry_notification_recipients WHERE recipient_key='copy'");
+      await query(
+        `INSERT INTO enquiry_notification_recipients
+           (recipient_key,kind,staff_id,phone,channel_id,destination_reference,enabled,verified_at,verification_ref,permission_granted,permission_ref,enabled_since)
+         VALUES('copy','copy',$1,'85291110000','synthetic-company','85291110000',true,now(),'provider-proof','true','permission',now())`,
+        [copyStaffId],
+      );
+      const [eligibility] = await query(
+        `SELECT enquiry_forwarding_is_enabled('synthetic-company') AS primary_ok,
+                enquiry_forwarding_is_enabled('synthetic-sam') AS card_ok,
+                enquiry_forwarding_is_enabled('synthetic-off') AS off_ok,
+                enquiry_forwarding_is_enabled('synthetic-missing') AS unknown_ok`,
+      );
+      assert.deepEqual(eligibility, {
+        primary_ok: true,
+        card_ok: true,
+        off_ok: false,
+        unknown_ok: false,
+      });
       const makeRow = () => ({
         rowKey: randomUUID(),
         placementId: "LP-7788",
