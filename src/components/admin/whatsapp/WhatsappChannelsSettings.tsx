@@ -132,7 +132,9 @@ export function WhatsappChannelsSettings() {
                 size="sm"
                 variant="outline"
                 disabled={busy === channel.channelId || !channel.enabled}
-                onClick={() => void save(channel, { serviceAutomation: !channel.serviceAutomation })}
+                onClick={() =>
+                  void save(channel, { serviceAutomation: !channel.serviceAutomation })
+                }
               >
                 {channel.serviceAutomation ? "關閉自動回覆" : "開啟自動回覆"}
               </Button>

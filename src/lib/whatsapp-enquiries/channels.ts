@@ -82,9 +82,7 @@ export function enabledChannel(
  * channel, else the first enabled channel. Null means "no channel configured" and the caller keeps
  * the legacy single-channel behaviour.
  */
-export function defaultLinkChannel(
-  channels: readonly WhatsappChannel[],
-): WhatsappChannel | null {
+export function defaultLinkChannel(channels: readonly WhatsappChannel[]): WhatsappChannel | null {
   const enabled = channels.filter((channel) => channel.enabled);
   return (
     enabled.find((channel) => channel.isLinkDefault) ??
