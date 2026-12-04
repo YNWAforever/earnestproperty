@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
   acceptedMarkers,
   validateAcceptance,
   safeSummary,
+  prepareRecoveredCapture,
   runProcess,
   reconcileUnknownReceipt,
   publicationRetryPairs,
@@ -15,6 +16,8 @@ import {
   requestAssetForBundle,
   recoveryPublicationAsset,
   verifyRecoveryBinding,
+  withdrawnPublicationAliases,
+  explicitTerminalPublications,
   candidateRetryPairs,
   publicationFromCandidates,
   failureClass,
@@ -24,6 +27,72 @@ import { hashPayload } from "../../src/lib/mls/ingestion-contract.mjs";
 import { incrementalBatch } from "../../src/lib/mls/incremental-test-fixtures.mjs";
 import { ingestSnapshot } from "../../src/lib/mls/ingestion-service.mjs";
 import { publishDaily } from "../../src/lib/mls/daily-publication.mjs";
+
+test("withdrawal recovery binds every receipt identity to the current detail page across sale and rent", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  try {
+    await db.exec(`CREATE TYPE deal_type AS ENUM ('sale','rent');
+      CREATE TABLE properties(id text,deal_type deal_type,status text,source_authority text,
+        source_updated_at timestamp,last_seen_at timestamp,updated_at timestamp,created_at timestamp);
+      CREATE TABLE property_public_members(property_id text,public_listing_no text);
+      INSERT INTO properties(id,deal_type,status,source_authority) VALUES
+        ('retired','sale','offline','28hse'),('legacy','sale','active',null),
+        ('closed','sale','inactive','28hse'),('other','rent','active',null),
+        ('sold','sale','sold','28hse');
+      INSERT INTO property_public_members VALUES ('retired','A'),('legacy','A'),('closed','B'),('other','B'),('sold','C');`);
+    const item = (publicListingNo, propertyId, dealType = "sale") => ({
+      publicListingNo,
+      propertyId,
+      dealType,
+    });
+    assert.deepEqual(
+      await withdrawnPublicationAliases(db, [
+        item("A", "retired"),
+        item("B", "closed"),
+        item("C", "sold"),
+      ]),
+      new Set(["A"]),
+    );
+    for (const other of [item("A", "missing"), item("A", "closed"), item("A", "retired", "rent")]) {
+      assert.deepEqual(
+        await withdrawnPublicationAliases(db, [item("A", "retired"), other]),
+        new Set(),
+      );
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test("fresh withdrawn expectations require matching explicit terminal detail for every reported offering on a URL", () => {
+  const report = {
+    sourceId: "123",
+    propertyNo: "A000001",
+    publicListingNo: "alias-1",
+    dealType: "sale",
+  };
+  const raw = {
+    property_id: "123",
+    agency_property_no: "A000001",
+    deal_type: "sale",
+    source_status: "delisted",
+    source_status_reason: "sold",
+  };
+  assert.deepEqual(explicitTerminalPublications([report], [raw]), [report]);
+  for (const change of [
+    { source_status: "active" },
+    { source_status_reason: null },
+    { property_id: "124" },
+    { deal_type: "rent" },
+    { agency_property_no: "A000002" },
+  ])
+    assert.deepEqual(explicitTerminalPublications([report], [{ ...raw, ...change }]), []);
+  assert.deepEqual(
+    explicitTerminalPublications([report, { ...report, dealType: "rent" }], [raw]),
+    [],
+  );
+});
 
 function collectorPayload({ empty = false } = {}) {
   const payload = incrementalBatch(empty ? { candidates: [], listings: [] } : {});
@@ -263,6 +332,36 @@ test("operator failure classification never leaks the error message", () => {
   assert.deepEqual(failureFrames(foreign), []);
 });
 
+test("a recovered cache with no pending retries cannot collide with collector output or leak historical counts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "recovered-capture-"));
+  const authority = { receipt_id: "base", incremental_receipt_id: "previous" };
+  try {
+    const deps = {
+      context: {},
+      journal: async () => {},
+      rebind: async (path) => {
+        await mkdir(join(path, "bundle"));
+        await writeFile(join(path, "bundle/cache-next.json"), '{"entries":{}}');
+        await writeFile(join(path, "receipt.json"), '{"receipt_id":"previous"}');
+        await writeFile(join(path, "publication.json"), '{"published":[{}]}');
+        return { authority, publication: { held: [] } };
+      },
+    };
+    await prepareRecoveredCapture(root, "frozen", authority, deps);
+    const prepared = JSON.parse(await readFile(join(root, "prepared.json")));
+    assert.equal(prepared.replay, false);
+    assert.notEqual(prepared.cache, join(root, "bundle/cache-next.json"));
+    assert.deepEqual(JSON.parse(await readFile(prepared.cache)), { entries: {} });
+    await safeSummary(root);
+    const summary = JSON.parse(await readFile(join(root, "summary.json")));
+    assert.equal(summary.published, 0);
+    assert.equal(summary.receiptId, null);
+    assert.equal(summary.privateBundle, null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("recovery derives publication evidence from the frozen bundle name only", () => {
   assert.equal(
     recoveryPublicationAsset("incremental-bundle-43825983129-1.tar.gz"),
@@ -480,6 +579,7 @@ test("incremental scheduling isolates paid collection from DB credentials and le
       job.steps.find((step) => step.id === id).if,
       "inputs.mode != 'incremental-recover'",
     );
+  assert.equal(job.steps.find((step) => step.id === "incremental-verify").if, publication.if);
   const accept = job.steps.find((step) => step.id === "incremental-accept");
   assert.equal(accept.if, "env.INCREMENTAL_APPLY == 'true'");
   assert.ok(job.env.PROPERTY_SYNC_28HSE_INCREMENTAL_AUTO_RECOVERY_ENABLED);

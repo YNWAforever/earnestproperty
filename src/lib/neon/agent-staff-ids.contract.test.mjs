@@ -14,6 +14,8 @@ const AGENT_ROLES = /\[\s*"admin",\s*"manager",\s*"agent"\s*\]/;
 const REVIEWED = {
   "src/lib/neon/whatsapp-assignment.ts":
     "assignment context through toAssignmentContextView (diagnostics admin-only; assignment-role-enum.db + enquiry-access.owned.db)",
+  "src/lib/neon/dispatch-detail.ts":
+    "one authenticated recipient's enquiry text, listing and reception status only (enquiry-forwarding.owned.db and lead-alert.owned.db)",
   "src/lib/neon/staff-notifications.ts":
     "notification list through toStaffNotificationView (allowlist, no staff ids; staff-notification-view.test)",
   "src/lib/neon/enquiry-resolution.ts":

@@ -33,6 +33,8 @@ import {
   forwardingSubjectKey,
   uniqueForwardingRecipients,
 } from "./enquiry-forwarding-policy.mjs";
+import { dispatchDetailLink, dispatchSource } from "./dispatch-details.ts";
+import { receptionStatus } from "./dispatch-detail.server.ts";
 import { resolveEnquiryForwarding } from "./enquiry-routing.server.ts";
 import { forwardingSchemaAvailable } from "./enquiry-forwarding-coverage.server.ts";
 import {
@@ -75,6 +77,7 @@ export type ForwardRoute = {
   customerPhone: string | null;
   summary: string | null;
   customerMessage: string;
+  listingDetails?: string;
   propertyId?: string | null;
   propertyNo?: string | null;
   dealType?: string | null;
@@ -135,15 +138,6 @@ function contentHash(route: ForwardRoute) {
     route.dealType ?? null,
   ]);
 }
-function workLink(route: ForwardRoute, origin: string) {
-  const url = new URL(route.source === "website" ? "/admin/leads" : "/admin/whatsapp", origin);
-  if (route.source === "website") url.searchParams.set("lead", route.subjectId);
-  else {
-    url.searchParams.set("enquiry", route.subjectId);
-    if (route.conversationId) url.searchParams.set("conversation", route.conversationId);
-  }
-  return url.toString();
-}
 function runtimeBlock(runtime: StaffNotificationRuntime, origin: string | null | undefined) {
   if (!runtime.enabled) return "notifications_disabled";
   if (!runtime.template) return "template_not_configured";
@@ -173,6 +167,8 @@ function snapshot(
     recipientPhone: recipient.phone,
     staffId: recipient.staffId,
     contentHash: contentHash(route),
+    propertyNo: route.propertyNo ?? null,
+    listingDetails: route.listingDetails ?? "",
     template: runtime.template,
     info,
     sourceWitness,
@@ -435,7 +431,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
       });
   }
   const attempts = await query(
-    `SELECT t.* FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose} ORDER BY t.created_at,t.id`,
+    `SELECT t.* FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose} ORDER BY (t.routing_snapshot->>'recipientKind'='copy'),t.created_at,t.id`,
     [payload.subjectId],
   );
   const blocked = runtimeBlock(runtime, origin);
@@ -467,6 +463,8 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
     let ownedClaim = claim;
     const frozen = attempt.routing_snapshot as Record<string, unknown>;
     if ((frozen.triggerEventId ?? undefined) !== payload.triggerEventId) continue;
+    const copyStatus =
+      frozen.recipientKind === "copy" ? await receptionStatus(String(attempt.id), query) : "";
     const info = parseEnquiryInfoDispatchEvidence(frozen.info);
     const sourceWitness = parseEnquiryInfoSourceWitness(frozen.sourceWitness);
     const snapshotValid =
@@ -532,16 +530,18 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
     let result: EnquiryInfoSendResult | { state: "suppressed" } = { state: "unknown" };
     try {
       const staffTemplate = runtime.template!;
-      const source =
-        propertyEvent && staffTemplate.params.includes("context")
-          ? forwardingSourceLabel({ ...route, summary: null })
-          : forwardingSourceLabel(route);
       const template = buildStaffTemplateResponse(staffTemplate, {
         name: String(route.customerName ?? ""),
-        source,
+        source: dispatchSource(
+          staffTemplate,
+          forwardingSourceLabel({ source: route.source, propertyNo: route.propertyNo }),
+          String(frozen.listingDetails ?? route.listingDetails ?? ""),
+          copyStatus,
+          route.customerMessage,
+        ),
         context: route.customerMessage,
         phone: formatCustomerPhone(route.customerPhone),
-        link: workLink(route, origin!),
+        link: dispatchDetailLink(origin!, String(attempt.id)),
       });
       const binding: EnquiryInfoSendBinding = {
         purpose: "enq_forward_info",

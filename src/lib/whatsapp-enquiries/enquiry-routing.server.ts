@@ -1,4 +1,5 @@
 import "@tanstack/react-start/server-only";
+import { listingDetails } from "./dispatch-details.ts";
 import { estateRegistry } from "../../content/estate-registry.ts";
 import { CURRENT_PUBLIC_OFFERING_ORDER } from "../neon/public-listing-query.js";
 import { SOURCE_28HSE } from "../mls/source-contract.mjs";
@@ -72,9 +73,10 @@ export function enquiryTextOfferingSql(message: "$1" | "w.text") {
 async function property(query: EnquiryRoutingQuery, propertyId: string) {
   const [p] = await query(
     `SELECT p.id,p.status,p.deal_type,p.agent_id,p.listing_no,p.canonical_property_no,m.public_listing_no,
+    e.name_zh AS estate_name,p.title_zh,p.saleable_area,p.gross_area,p.price,p.rent,
     (p.id=(SELECT p.id FROM properties p JOIN property_public_members member ON member.property_id=p.id
       WHERE member.public_listing_no=m.public_listing_no AND p.deal_type=outer_p.deal_type ORDER BY ${CURRENT_PUBLIC_OFFERING_ORDER} LIMIT 1)) AS current
-    FROM properties outer_p JOIN properties p ON p.id=outer_p.id LEFT JOIN property_public_members m ON m.property_id=p.id WHERE p.id=$1::uuid`,
+    FROM properties outer_p JOIN properties p ON p.id=outer_p.id LEFT JOIN property_public_members m ON m.property_id=p.id LEFT JOIN estates e ON e.id=p.estate_id WHERE p.id=$1::uuid`,
     [propertyId],
   );
   if (!p) return null;
@@ -302,6 +304,7 @@ export async function resolveEnquiryForwarding(
     review = true;
   if (target && requestedDeal && requestedDeal !== target.value.dealType) review = true;
   const [copy] = await query("SELECT phone FROM enquiry_forwarding_copy_contact()");
+  const routes = await enquiryEstateRoutes(query);
   const plan = planEnquiryRouting({
     copyPhone: string(copy?.phone),
     specific,
@@ -313,7 +316,7 @@ export async function resolveEnquiryForwarding(
     estateLabel: estateLabel ?? (estateId ? null : formEstateLabel),
     estateId,
     text: formEstateLabel ? `${formEstateLabel}\n${message}` : message,
-    routes: await enquiryEstateRoutes(query),
+    routes,
   });
   if (input.triggerEventId && plan.routingKind !== "property") return null;
   return {
@@ -327,6 +330,10 @@ export async function resolveEnquiryForwarding(
     customerName: string(subject.customer_name),
     customerPhone: string(subject.customer_phone),
     summary: message,
+    listingDetails:
+      plan.routingKind === "property" && target
+        ? listingDetails(target.raw)
+        : routes.find((r) => r.scopeKey === plan.routeKey)?.label,
     customerMessage: text(
       input.source === "website" ? subject.inquiry_message : subject.intake_text,
     ),

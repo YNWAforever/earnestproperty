@@ -106,6 +106,12 @@ export function WhatsappEnquiryContext({
   const context = result?.kind === "ok" ? result.context : null;
   if (!context) return resolutionDialog;
   const episodes: Episode[] = context.enquiries ?? [];
+  const selected = selectedId
+    ? episodes.find((episode) => episode.id === selectedId)
+    : episodes.length === 1
+      ? episodes[0]
+      : null;
+  const followup = selected?.followup;
   const diagnostics = context.diagnostics;
   return (
     <>
@@ -114,18 +120,29 @@ export function WhatsappEnquiryContext({
         aria-label="查詢及分派證據"
       >
         {hideHeading ? null : <h3 className="font-semibold">查詢跟進</h3>}
-        <p className="text-xs text-muted-foreground">
-          配對建議：
-          {context.proposedStaffName ?? (context.proposed ? "同事名稱待核實" : "需要總台人工處理")}
-        </p>
-        <p className="text-sm">
-          已確認負責人：
-          {context.confirmedStaffName ?? (context.confirmed ? "負責同事名稱待核實" : "尚未確認")}
-          {" · 分派："}
-          {context.assignmentState
-            ? (ASSIGNMENT_STATE_LABELS[context.assignmentState] ?? "狀態待核實")
-            : "未要求"}
-        </p>
+        {followup ? (
+          <p className="text-sm">
+            跟進負責人：{followup.name} · 分派：按預設規則（跟進通知
+            {followup.state === "delivered" ? "已送達" : "已交 WhatsApp 發送"}）
+          </p>
+        ) : (
+          <>
+            <p className="text-xs text-muted-foreground">
+              配對建議：
+              {context.proposedStaffName ??
+                (context.proposed ? "同事名稱待核實" : "需要總台人工處理")}
+            </p>
+            <p className="text-sm">
+              已確認負責人：
+              {context.confirmedStaffName ??
+                (context.confirmed ? "負責同事名稱待核實" : "尚未確認")}
+              {" · 分派："}
+              {context.assignmentState
+                ? (ASSIGNMENT_STATE_LABELS[context.assignmentState] ?? "狀態待核實")
+                : "未要求"}
+            </p>
+          </>
+        )}
         {context.desired ? (
           <p className="text-sm">
             要求分派至：{context.desiredStaffName ?? "未命名同事"}（待確認）

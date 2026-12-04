@@ -110,7 +110,23 @@ export async function readAssignmentContext(
  (SELECT COALESCE(NULLIF(s.name_zh,''),NULLIF(s.name_en,'')) FROM staff_users s WHERE s.id=w.confirmed_staff_id) AS confirmed_staff_name,
  r.id AS request_id,r.desired_staff_id,r.state AS assignment_state,r.evidence,
  (SELECT COALESCE(NULLIF(s.name_zh,''),NULLIF(s.name_en,'')) FROM staff_users s WHERE s.id=r.desired_staff_id) AS desired_staff_name,
- (SELECT jsonb_agg(jsonb_build_object('id',i.id,'property',i.public_listing_no,'source',i.placement_source,'requestedStaffId',i.requested_staff_id,'requestedStaffName',(SELECT COALESCE(NULLIF(s.name_zh,''),NULLIF(s.name_en,'')) FROM staff_users s WHERE s.id=i.requested_staff_id),'dealType',(SELECT p.deal_type FROM properties p WHERE p.id=i.property_id),'firstResponseAt',i.first_human_response_at,'dueAt',i.response_due_at,'review',i.association_review)) FROM inquiries i WHERE i.conversation_id=w.id AND i.source='whatsapp' AND wa_can_read_enquiry($2::uuid,i.id) AND i.status NOT IN ('closed','resolved','spam')) AS enquiries
+ (SELECT jsonb_agg(jsonb_build_object('id',i.id,'property',i.public_listing_no,'source',i.placement_source,'requestedStaffId',i.requested_staff_id,'requestedStaffName',(SELECT COALESCE(NULLIF(s.name_zh,''),NULLIF(s.name_en,'')) FROM staff_users s WHERE s.id=i.requested_staff_id),'dealType',(SELECT p.deal_type FROM properties p WHERE p.id=i.property_id),'firstResponseAt',i.first_human_response_at,'dueAt',i.response_due_at,'review',i.association_review,
+   'followup',(
+     SELECT jsonb_build_object('name',coalesce(nullif(s.name_zh,''),nullif(s.name_en,'')),
+       'state',a.dispatch_state)
+     FROM staff_notification_attempts a
+     JOIN enquiry_notification_recipients dest ON dest.id=a.forwarding_recipient_id
+     JOIN staff_users s ON s.id=dest.staff_id AND s.id::text=a.routing_snapshot->>'staffId'
+     WHERE a.forwarding_inquiry_id=i.id AND a.transport='staff_whatsapp'
+       AND a.routing_snapshot->>'purpose'='enquiry_forward' AND a.routing_snapshot->>'source'='whatsapp'
+       AND a.dispatch_state IN ('accepted','delivered')
+       AND ((dest.kind='sales' AND a.routing_snapshot->>'recipientKind'='sales' AND a.routing_snapshot->>'routingKind'='property')
+         OR (dest.kind='manager' AND a.routing_snapshot->>'recipientKind'='manager' AND a.routing_snapshot->>'routingKind'='estate'))
+       AND (i.enquiry_owner_staff_id IS NULL OR i.enquiry_owner_staff_id=s.id)
+       AND (i.assigned_agent_id IS NULL OR i.assigned_agent_id=s.id)
+       AND NOT w.assignment_lock AND w.assigned_agent_id IS NULL AND w.confirmed_staff_id IS NULL AND r.id IS NULL
+     ORDER BY coalesce(a.provider_accepted_at,a.created_at) DESC,a.id DESC LIMIT 1
+   ))) FROM inquiries i WHERE i.conversation_id=w.id AND i.source='whatsapp' AND wa_can_read_enquiry($2::uuid,i.id) AND i.status NOT IN ('closed','resolved','spam')) AS enquiries
  FROM whatsapp_conversations w LEFT JOIN whatsapp_assignment_requests r ON r.id=w.pending_assignment_id WHERE w.id=$1::uuid AND wa_can_read_conversation($2::uuid,w.id)`,
     [conversationId, actor.staffId],
   );

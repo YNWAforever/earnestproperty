@@ -127,10 +127,10 @@ function AdminTeam() {
   const navigate = Route.useNavigate();
   const filters = useMemo<TeamFilters>(
     () => ({ q: search.q ?? "", role: search.role, state: search.state }),
-    [search],
+    [search.q, search.role, search.state],
   );
-  const [queryDraft, setQueryDraft] = useState(filters.q);
-  const [team, setTeam] = useState<AdminTeamList | null>(null);
+  const [snapshot, setTeam] = useState<{ filters: TeamFilters; data: AdminTeamList } | null>(null);
+  const team = snapshot?.filters === filters ? snapshot.data : null;
   const [detail, setDetail] = useState<AdminTeamMemberDetail | null>(null);
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -158,7 +158,6 @@ function AdminTeam() {
   const [inviteRoles, setInviteRoles] = useState<StaffRole[]>(["agent"]);
   const [manualShareUrl, setManualShareUrl] = useState("");
   const requestRef = useRef(0);
-  const teamRef = useRef<AdminTeamList | null>(null);
   const detailRef = useRef<AdminTeamMemberDetail | null>(null);
   const detailRequestRef = useRef(createLatestRequestGuard());
   const pendingDetailUrlRef = useRef(false);
@@ -180,13 +179,16 @@ function AdminTeam() {
       setLoading(true);
       try {
         const nextTeam = await listAdminTeam({
-          data: { q: search.q, role: search.role, state: search.state, cursor },
+          data: { q: filters.q || undefined, role: filters.role, state: filters.state, cursor },
         });
         if (request !== requestRef.current) return;
-        const resolvedTeam =
-          cursor && teamRef.current ? mergeAdminTeamPages(teamRef.current, nextTeam) : nextTeam;
-        setTeam(resolvedTeam);
-        teamRef.current = resolvedTeam;
+        setTeam((previous) => ({
+          filters,
+          data:
+            cursor && previous?.filters === filters
+              ? mergeAdminTeamPages(previous.data, nextTeam)
+              : nextTeam,
+        }));
         setError(null);
         setStale(false);
         setForbidden(false);
@@ -195,35 +197,34 @@ function AdminTeam() {
         if (serverErrorStatus(reason) === 403) {
           setForbidden(true);
           setTeam(null);
-          teamRef.current = null;
           detailRequestRef.current.invalidate();
           detailRef.current = null;
           setDetail(null);
           setSelectedMemberId(null);
         } else {
           setError(safeError(reason));
-          setStale(Boolean(teamRef.current));
+          setStale(true);
         }
       } finally {
         if (request === requestRef.current) setLoading(false);
       }
     },
-    [search.cursor, search.q, search.role, search.state, user],
+    [search.cursor, filters, user],
   );
 
   useEffect(() => {
     void loadTeam();
   }, [loadTeam]);
-  useEffect(() => {
-    setQueryDraft(filters.q);
-  }, [filters.q]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      if (queryDraft.trim() !== filters.q)
-        replaceSearch({ ...search, q: queryDraft.trim() || undefined, cursor: undefined });
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [filters.q, queryDraft, replaceSearch, search]);
+  const submitQuery = useCallback(
+    (q: string) => {
+      void navigate({
+        search: (current) => parseTeamSearch({ ...current, q, cursor: undefined }),
+        replace: true,
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
 
   const closeConfirmation = useCallback((open: boolean) => {
     if (!open) {
@@ -315,7 +316,6 @@ function AdminTeam() {
   );
 
   const refreshAll = useCallback(async () => {
-    teamRef.current = null;
     setTeam(null);
     void replaceSearch(resetAdminTeamPage(search));
     await loadTeam(true);
@@ -453,7 +453,12 @@ function AdminTeam() {
       }
       toast.success(
         pending.action === "invite" || pending.action === "resend"
-          ? "邀請記錄已更新；請人工分享註冊連結，系統沒有寄出邀請電郵。"
+          ? result &&
+            typeof result === "object" &&
+            "emailSubmitted" in result &&
+            result.emailSubmitted === true
+            ? "寄件服務已接受邀請電郵。"
+            : "邀請操作已記錄，可在成員詳情查看狀態。"
           : "團隊資料已更新。",
       );
       closeConfirmation(false);
@@ -505,9 +510,7 @@ function AdminTeam() {
             <DialogContent>
               <DialogHeader>
                 <DialogTitle>邀請成員</DialogTitle>
-                <DialogDescription>
-                  系統不會自動發送邀請電郵；確認後請將註冊連結分享給此成員。
-                </DialogDescription>
+                <DialogDescription>成員會透過電郵收到設定密碼及登入的指引。</DialogDescription>
               </DialogHeader>
               <div className="grid gap-3">
                 <div className="grid gap-1.5">
@@ -563,7 +566,7 @@ function AdminTeam() {
       <div className="space-y-4">
         {canManage ? (
           <div className="rounded-lg border bg-card p-3 text-sm">
-            <p>職員註冊連結由管理員人工分享；邀請記錄不代表電郵已寄出。</p>
+            <p>如成員需要註冊網址，可複製以下連結。</p>
             <Button
               className="mt-2"
               variant="outline"
@@ -584,14 +587,13 @@ function AdminTeam() {
           filters={filters}
           onChange={(change) => replaceSearch({ ...search, ...change, cursor: undefined })}
           onClear={() => replaceSearch({})}
-          onQueryDraftChange={setQueryDraft}
-          queryDraft={queryDraft}
+          onQueryChange={submitQuery}
         />
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {(
             [
               ["已啟用", directory.counts.active],
-              ["待人工分享", directory.counts.invited],
+              ["已記錄邀請", directory.counts.invited],
               ["已停用", directory.counts.suspended],
               ["需要跟進", directory.counts.attention],
             ] as const
@@ -608,7 +610,7 @@ function AdminTeam() {
             role="alert"
           >
             <span>
-              {stale ? "顯示上次成功資料：" : ""}
+              {stale && team ? "顯示上次成功資料：" : ""}
               {error}
             </span>
             <Button onClick={() => void loadTeam()} size="sm" type="button" variant="outline">

@@ -11,6 +11,7 @@ import {
 import { MIGRATION_VERSIONS } from "../control-plane/migration-versions.js";
 import { ENQUIRY_MANAGERS } from "./enquiry-routing.mjs";
 import { persistWebsiteInquiry } from "../neon/website-inquiry.js";
+import { LEAD_COPY_STAFF_ID } from "../neon/lead-default-assignee.js";
 import { deriveEnquiryInfoReadiness } from "./enquiry-info-readiness.js";
 
 const migration = "20261116000000_enquiry_forwarding.sql";
@@ -754,6 +755,10 @@ test(
                   [`sales:${s.staff[0].id}`],
                 );
                 assert.equal(provider.sends.length, 1);
+                assert.match(
+                  provider.sends[0].template.components[0].parameters[1].text,
+                  /已交 WhatsApp 發送予同事/,
+                );
                 assert.deepEqual(
                   await query(
                     "SELECT status,attempt_count FROM ops_jobs WHERE idempotency_key=$1",
@@ -961,8 +966,18 @@ test(
                     ).summary.accepted,
                     1,
                   );
-                  assert.ok(JSON.stringify(p.sends[0]).includes(row.public_listing_no));
-                  assert.ok(JSON.stringify(p.sends[0]).includes(row.inquiry_id));
+                  const fields = p.sends[0].template.components[0].parameters;
+                  assert.ok(fields[1].text.includes(row.public_listing_no));
+                  const [copy] = await s.attempts({
+                    source: "whatsapp",
+                    subjectId: row.inquiry_id,
+                  });
+                  const link = new URL(fields.at(-1).text);
+                  assert.equal(link.searchParams.get("dispatch"), copy.id);
+                  const { readDispatchDetail } = await import("./dispatch-detail.server.ts");
+                  const detail = await readDispatchDetail(copy.id, LEAD_COPY_STAFF_ID, query);
+                  assert.ok(detail.listing.includes(row.public_listing_no));
+                  assert.equal(detail.message, text);
                 }
                 const conflicting = [];
                 for (const staff of s.staff) {
@@ -1163,11 +1178,17 @@ test(
                     .accepted,
                   2,
                 );
-                for (const send of provider.sends)
-                  assert.equal(
-                    send.template.components[0].parameters[1].text,
-                    `WhatsApp 查詢 · ${s.listingNo} · ${question}`,
+                for (const send of provider.sends) {
+                  const source = send.template.components[0].parameters[1].text;
+                  assert.ok(
+                    source.startsWith(`WhatsApp 查詢 · ${s.listingNo} · Owned forwarding unit`),
                   );
+                  assert.ok(source.endsWith(`客人留言：${question}`));
+                  assert.equal(
+                    source.includes("已交 WhatsApp 發送予同事"),
+                    send.phone !== s.staff[0].phone,
+                  );
+                }
               } finally {
                 delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
               }
@@ -1225,7 +1246,16 @@ test(
               for (const send of provider.sends) {
                 const params = send.template.components[0].parameters;
                 assert.equal(params[3].text, question);
-                assert.equal(params[1].text, `WhatsApp 查詢 · ${s.listingNo}`);
+                assert.ok(
+                  params[1].text.startsWith(
+                    `WhatsApp 查詢 · ${s.listingNo} · Owned forwarding unit`,
+                  ),
+                );
+                assert.equal(params[1].text.includes(question), false);
+                assert.equal(
+                  params[1].text.includes("已交 WhatsApp 發送予同事"),
+                  send.phone !== s.staff[0].phone,
+                );
               }
             } finally {
               delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
@@ -1795,6 +1825,10 @@ test(
                   assert.equal((await preview()).state, "queued");
                   const next = await s.lease(payload);
                   assert.equal((await s.dispatch(payload, provider, next)).summary.accepted, 2);
+                  const copySource =
+                    provider.sends.at(-1).template.components[0].parameters[1].text;
+                  assert.match(copySource, /已交 WhatsApp 發送予同事/);
+                  assert.doesNotMatch(copySource, /通知未成功/);
                   await completeJob(next);
                   await retryJob(worker.jobId);
                   const resumed = await s.lease(original);
@@ -1975,7 +2009,18 @@ test(
                     after.sends.map((send) => send.phone),
                     [copy.phone],
                   );
-                  assert.match(after.sends[0].template.components[0].parameters[1].text, /想再問/);
+                  const fields = after.sends[0].template.components[0].parameters;
+                  assert.match(fields[1].text, /想再問/);
+                  const link = new URL(fields.at(-1).text);
+                  assert.equal(link.pathname, "/admin/enquiry");
+                  const { readDispatchDetail } = await import("./dispatch-detail.server.ts");
+                  const attemptId = link.searchParams.get("dispatch");
+                  const detail = await readDispatchDetail(attemptId, LEAD_COPY_STAFF_ID, query);
+                  assert.equal(detail.message, `想再問 ${s.listingNo}`);
+                  await assert.rejects(
+                    readDispatchDetail(attemptId, actor, query),
+                    (e) => e.status === 404,
+                  );
                   await completeJob(next);
                   await s.intakeWhatsapp({ previous: first, text: s.listingNo });
                   assert.deepEqual(
@@ -2737,8 +2782,14 @@ test(
             "actual selected and primary property correspondents receive Sales plus copy with no manager or auth role grants",
             async () => {
               const s = await scenario();
+              await query(
+                "UPDATE properties SET saleable_area=524,gross_area=703,price=6000000 WHERE id=$1",
+                [s.propertyId],
+              );
+              const customerText = "我想睇樓。".repeat(25) + "只可星期六下晝";
               for (const selected of [true, false]) {
                 const subject = await s.intake({
+                  message: customerText,
                   propertyId: s.propertyId,
                   listingNo: s.listingNo,
                   ...(selected ? { agentId: s.staff[1].id } : {}),
@@ -2755,6 +2806,17 @@ test(
                   [s.staff[selected ? 1 : 0].phone, "85297987775"].sort(),
                 );
                 const rows = await s.attempts(subject);
+                for (const send of p.sends) {
+                  const fields = send.template.components[0].parameters;
+                  assert.ok(fields[1].text.includes(customerText));
+                  assert.match(fields[1].text, /實用 524 呎 · 建築 703 呎 · 售價 \$6,000,000/);
+                  const attempt = rows.find(
+                    (r) => r.routing_snapshot.recipientPhone === send.phone,
+                  );
+                  assert.equal(new URL(fields[3].text).searchParams.get("dispatch"), attempt.id);
+                  if (attempt.routing_snapshot.recipientKind === "copy")
+                    assert.match(fields[1].text, /已交 WhatsApp 發送予同事/);
+                }
                 assert.deepEqual(
                   recipientKeys(rows),
                   ["copy", `sales:${s.staff[selected ? 1 : 0].id}`].sort(),
@@ -3060,11 +3122,30 @@ test(
                   (row) => row.forwarding_inquiry_id === subject.subjectId && row.lead_id === null,
                 ),
               );
-              assert.ok(
-                p.sends.every((scope) =>
-                  JSON.stringify(scope.template).includes(subject.conversationId),
-                ),
-              );
+              const { readDispatchDetail } = await import("./dispatch-detail.server.ts");
+              for (const send of p.sends) {
+                const attempt = rows.find(
+                  (row) => row.routing_snapshot.recipientPhone === send.phone,
+                );
+                const parameters = send.template.components[0].parameters;
+                const url = new URL(parameters.at(-1).text);
+                assert.equal(url.pathname, "/admin/enquiry");
+                assert.equal(url.searchParams.get("dispatch"), attempt.id);
+                const detail = await readDispatchDetail(
+                  attempt.id,
+                  attempt.routing_snapshot.staffId,
+                  query,
+                );
+                assert.equal(detail.message, "想問豪景花園兩房租盤");
+                if (attempt.routing_snapshot.recipientKind === "copy") {
+                  assert.match(detail.status, /已交 WhatsApp 發送予經理/);
+                  assert.ok(parameters[1].text.includes(detail.status));
+                }
+                await assert.rejects(
+                  readDispatchDetail(attempt.id, randomUUID(), query),
+                  (e) => e.status === 404,
+                );
+              }
               assert.deepEqual(
                 (
                   await query(
@@ -3101,6 +3182,20 @@ test(
               );
               await s.dispatch(subject, p, await s.lease(subject, "owned-wa-retry"));
               assert.equal(p.sends.length, 2);
+              const managerAttempt = rows.find(
+                (row) => row.routing_snapshot.recipientKind === "manager",
+              );
+              await query("UPDATE enquiry_notification_recipients SET enabled=false WHERE id=$1", [
+                managerAttempt.forwarding_recipient_id,
+              ]);
+              await assert.rejects(
+                readDispatchDetail(
+                  managerAttempt.id,
+                  managerAttempt.routing_snapshot.staffId,
+                  query,
+                ),
+                (response) => response.status === 404,
+              );
             },
           );
           await t.test(

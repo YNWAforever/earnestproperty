@@ -210,7 +210,7 @@ test("buildMarketSnapshot throws on schema drift instead of coercing", () => {
   );
   assert.throws(
     () =>
-      market.buildMarketSnapshot(make((doc) => (doc.rowsByEstate[COVERED][0].yearFilter = 2027))),
+      market.buildMarketSnapshot(make((doc) => (doc.rowsByEstate[COVERED][0].yearFilter = 2101))),
     /yearFilter/,
   );
   assert.throws(

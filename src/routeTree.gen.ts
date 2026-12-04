@@ -33,6 +33,7 @@ import { Route as AdminAgentsRouteImport } from './routes/admin.agents'
 import { Route as AdminAnalyticsRouteImport } from './routes/admin.analytics'
 import { Route as AdminBlastsRouteImport } from './routes/admin.blasts'
 import { Route as AdminCmsRouteImport } from './routes/admin.cms'
+import { Route as AdminEnquiryRouteImport } from './routes/admin.enquiry'
 import { Route as AdminEstatesRouteImport } from './routes/admin.estates'
 import { Route as AdminLeadsRouteImport } from './routes/admin.leads'
 import { Route as AdminListingsRouteImport } from './routes/admin.listings'
@@ -213,6 +214,11 @@ const AdminBlastsRoute = AdminBlastsRouteImport.update({
 const AdminCmsRoute = AdminCmsRouteImport.update({
   id: '/cms',
   path: '/cms',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminEnquiryRoute = AdminEnquiryRouteImport.update({
+  id: '/enquiry',
+  path: '/enquiry',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminEstatesRoute = AdminEstatesRouteImport.update({
@@ -560,6 +566,7 @@ export interface FileRoutesByFullPath {
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/blasts': typeof AdminBlastsRoute
   '/admin/cms': typeof AdminCmsRoute
+  '/admin/enquiry': typeof AdminEnquiryRoute
   '/admin/estates': typeof AdminEstatesRoute
   '/admin/leads': typeof AdminLeadsRoute
   '/admin/listings': typeof AdminListingsRoute
@@ -645,6 +652,7 @@ export interface FileRoutesByTo {
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/blasts': typeof AdminBlastsRoute
   '/admin/cms': typeof AdminCmsRoute
+  '/admin/enquiry': typeof AdminEnquiryRoute
   '/admin/estates': typeof AdminEstatesRoute
   '/admin/leads': typeof AdminLeadsRoute
   '/admin/listings': typeof AdminListingsRoute
@@ -733,6 +741,7 @@ export interface FileRoutesById {
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/blasts': typeof AdminBlastsRoute
   '/admin/cms': typeof AdminCmsRoute
+  '/admin/enquiry': typeof AdminEnquiryRoute
   '/admin/estates': typeof AdminEstatesRoute
   '/admin/leads': typeof AdminLeadsRoute
   '/admin/listings': typeof AdminListingsRoute
@@ -822,6 +831,7 @@ export interface FileRouteTypes {
     | '/admin/analytics'
     | '/admin/blasts'
     | '/admin/cms'
+    | '/admin/enquiry'
     | '/admin/estates'
     | '/admin/leads'
     | '/admin/listings'
@@ -907,6 +917,7 @@ export interface FileRouteTypes {
     | '/admin/analytics'
     | '/admin/blasts'
     | '/admin/cms'
+    | '/admin/enquiry'
     | '/admin/estates'
     | '/admin/leads'
     | '/admin/listings'
@@ -994,6 +1005,7 @@ export interface FileRouteTypes {
     | '/admin/analytics'
     | '/admin/blasts'
     | '/admin/cms'
+    | '/admin/enquiry'
     | '/admin/estates'
     | '/admin/leads'
     | '/admin/listings'
@@ -1281,6 +1293,13 @@ declare module '@tanstack/react-router' {
       path: '/cms'
       fullPath: '/admin/cms'
       preLoaderRoute: typeof AdminCmsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/enquiry': {
+      id: '/admin/enquiry'
+      path: '/enquiry'
+      fullPath: '/admin/enquiry'
+      preLoaderRoute: typeof AdminEnquiryRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/estates': {
@@ -1718,6 +1737,7 @@ interface AdminRouteChildren {
   AdminAnalyticsRoute: typeof AdminAnalyticsRoute
   AdminBlastsRoute: typeof AdminBlastsRoute
   AdminCmsRoute: typeof AdminCmsRoute
+  AdminEnquiryRoute: typeof AdminEnquiryRoute
   AdminEstatesRoute: typeof AdminEstatesRoute
   AdminLeadsRoute: typeof AdminLeadsRoute
   AdminListingsRoute: typeof AdminListingsRoute
@@ -1746,6 +1766,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminAnalyticsRoute: AdminAnalyticsRoute,
   AdminBlastsRoute: AdminBlastsRoute,
   AdminCmsRoute: AdminCmsRoute,
+  AdminEnquiryRoute: AdminEnquiryRoute,
   AdminEstatesRoute: AdminEstatesRoute,
   AdminLeadsRoute: AdminLeadsRoute,
   AdminListingsRoute: AdminListingsRoute,

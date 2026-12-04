@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { Client } from "@neondatabase/serverless";
 import { hashPayload, decodeSnapshot } from "../../src/lib/mls/ingestion-contract.mjs";
 import { readSyncAuthority, verifyAuthorityPayload } from "../mls/read-sync-authority.mjs";
+import { CURRENT_PUBLIC_OFFERING_ORDER } from "../../src/lib/neon/public-listing-query.js";
 import { HSE_PUBLICATION_SOURCE } from "../../src/lib/mls/publication-source-policy.mjs";
 import { verifyDailyTarget } from "../mls/verify-daily-target.mjs";
 
@@ -68,6 +69,7 @@ export function normalizeIncrementalPayload(original) {
 const RETRYABLE_PUBLICATION_HOLDS = new Set([
   "daily_publication_limit",
   "source_authority_write_failed",
+  "source_owned_media_incomplete",
   // A run that died before writing any report published nothing, so every
   // candidate of its accepted request still needs a publication attempt.
   "publication_not_attempted",
@@ -360,7 +362,7 @@ function nativeContext() {
     throw Error("UNAPPROVED_INCREMENTAL_CONTEXT");
   return { id, attempt, gitSha: process.env.GITHUB_SHA };
 }
-async function readReceipt(id, payload) {
+async function withReadOnlyClient(read) {
   verifyDailyTarget(
     process.env.DATABASE_URL_UNPOOLED,
     process.env.PROPERTY_SYNC_EXPECTED_DATABASE_HOST,
@@ -374,6 +376,16 @@ async function readReceipt(id, payload) {
   try {
     await client.connect();
     await client.query("BEGIN READ ONLY");
+    const result = await read(client);
+    await client.query("COMMIT");
+    return result;
+  } finally {
+    await client.end();
+  }
+}
+
+async function readReceipt(id, payload) {
+  return withReadOnlyClient(async (client) => {
     const clause = payload ? "scraped_at=$1::timestamptz AND payload_hash=$2" : "id=$1";
     const params = payload
       ? [payload.scraped_at, hashPayload(payload), HSE_PUBLICATION_SOURCE.source]
@@ -386,12 +398,83 @@ async function readReceipt(id, payload) {
         params,
       )
     ).rows[0];
-    await client.query("COMMIT");
     if (!row) throw Error("INCREMENTAL_RECEIPT_NOT_FOUND");
     return row;
-  } finally {
-    await client.end();
+  });
+}
+
+// The public detail page selects one current offering per deal, then prefers an active offering.
+// Only excuse a historical page when both the published identities and their public group have withdrawn.
+export async function withdrawnPublicationAliases(client, published) {
+  if (!published.length) return new Set();
+  const { rows } = await client.query(
+    `WITH report AS (
+       SELECT * FROM jsonb_to_recordset($1::jsonb) AS r("propertyId" text, "publicListingNo" text, "dealType" text)
+     ), current_offerings AS (
+       SELECT DISTINCT ON (m.public_listing_no,p.deal_type) m.public_listing_no, p.status, p.id,
+         p.source_authority,p.source_updated_at,p.last_seen_at,p.updated_at,p.created_at
+       FROM property_public_members m JOIN properties p ON p.id=m.property_id
+       WHERE m.public_listing_no IN (SELECT "publicListingNo" FROM report)
+       ORDER BY m.public_listing_no,p.deal_type,${CURRENT_PUBLIC_OFFERING_ORDER}
+     ), pages AS (
+       SELECT DISTINCT ON (p.public_listing_no) p.public_listing_no,p.status FROM current_offerings p
+       ORDER BY p.public_listing_no,(p.status='active') DESC,${CURRENT_PUBLIC_OFFERING_ORDER}
+     )
+     SELECT r."publicListingNo" AS alias FROM report r
+     JOIN pages ON pages.public_listing_no=r."publicListingNo" AND pages.status IN ('offline','inactive','draft')
+     LEFT JOIN property_public_members m ON m.public_listing_no=r."publicListingNo" AND m.property_id::text=r."propertyId"
+     LEFT JOIN properties p ON p.id=m.property_id AND p.deal_type::text=r."dealType"
+     GROUP BY r."publicListingNo"
+     HAVING bool_and(p.id IS NOT NULL AND p.status IN ('offline','inactive','draft'))`,
+    [JSON.stringify(published)],
+  );
+  return new Set(rows.map((row) => row.alias));
+}
+
+// Only a terminal detail from the same frozen request can expect a withdrawn URL.
+// Fresh active, mixed-deal and unrecognized report entries keep strict live-page checks.
+export function explicitTerminalPublications(published, listings) {
+  const terminal = published.filter((item) =>
+    listings.some(
+      (raw) =>
+        raw.property_id === item.sourceId &&
+        raw.agency_property_no === item.propertyNo &&
+        raw.deal_type === item.dealType &&
+        raw.source_status === "delisted" &&
+        ["sold", "rented"].includes(raw.source_status_reason),
+    ),
+  );
+  const needsLivePage = new Set(
+    published.filter((item) => !terminal.includes(item)).map((item) => item.publicListingNo),
+  );
+  return terminal.filter((item) => !needsLivePage.has(item.publicListingNo));
+}
+
+export async function prepareRecoveredCapture(
+  root,
+  bundleAsset,
+  authority,
+  { rebind = rebindAuthorityCache, journal = writeRecoveryJournal, context = nativeContext() } = {},
+) {
+  // The collector writes bundle/cache-next.json and the run summary reads top-level receipts.
+  // Keep all historical evidence outside both paths, including when no ads require another fetch.
+  const historical = join(root, "historical");
+  await mkdir(historical, { recursive: true });
+  const bound = await rebind(historical, bundleAsset);
+  if (
+    bound.authority.incremental_receipt_id !== authority.incremental_receipt_id ||
+    bound.authority.receipt_id !== authority.receipt_id
+  )
+    throw Error("INCREMENTAL_CACHE_AUTHORITY_CHANGED");
+  await journal(root, context, bound, bundleAsset);
+  let cache = join(historical, "bundle/cache-next.json");
+  const pairs = publicationRetryPairs(bound.publication);
+  if (pairs.length) {
+    const next = cacheWithPublicationRetries(await json(cache), pairs);
+    cache = join(root, "cache-with-retries.json");
+    await save(cache, next);
   }
+  await save(join(root, "prepared.json"), { replay: false, cache });
 }
 
 export async function prepare(root, replayAsset) {
@@ -426,18 +509,7 @@ export async function prepare(root, replayAsset) {
         assets,
         authority.incremental_receipt_id,
       );
-      const bound = await rebindAuthorityCache(root, bundleAsset);
-      await writeRecoveryJournal(root, nativeContext(), bound, bundleAsset);
-      const pairs = publicationRetryPairs(bound.publication);
-      let recoveredCache = join(root, "bundle/cache-next.json");
-      if (pairs.length) {
-        recoveredCache = join(root, "cache-with-retries.json");
-        await save(
-          recoveredCache,
-          cacheWithPublicationRetries(await json(join(root, "bundle/cache-next.json")), pairs),
-        );
-      }
-      await save(join(root, "prepared.json"), { replay: false, cache: recoveredCache });
+      await prepareRecoveredCapture(root, bundleAsset, authority);
       return;
     }
     if (!accepted) throw Error("INCREMENTAL_CACHE_RECOVERY_REQUIRED");
@@ -859,7 +931,13 @@ export async function rebindAuthorityCache(root, bundleAsset) {
     publication = publicationFromCandidates(receipt.id, payload);
   }
   await save(join(root, "publication.json"), publication);
-  await save(join(root, "verification.json"), await verifyPublicReport(publication));
+  const withdrawnAliases = await withReadOnlyClient((client) =>
+    withdrawnPublicationAliases(client, publication.published),
+  );
+  await save(
+    join(root, "verification.json"),
+    await verifyPublicReport(publication, { withdrawnAliases }),
+  );
   return {
     authority,
     receipt,
@@ -1130,9 +1208,25 @@ export async function main(args = process.argv.slice(2)) {
     if (phase === "publish") await publish(root);
     if (phase === "verify") {
       const { verifyPublicReport } = await import("../mls/verify-sync-publication.mjs");
+      const publication = await json(join(root, "publication.json"));
+      const payload = await json(join(root, "bundle/request.json"));
+      const terminal = explicitTerminalPublications(publication.published, payload.listings);
+      const withdrawnAliases = terminal.length
+        ? await withReadOnlyClient(async (client) => {
+            const { rows } = await client.query(
+              `SELECT count(*)::int AS matched FROM jsonb_to_recordset($1::jsonb) AS r("propertyId" text,"publicListingNo" text,"dealType" text)
+          JOIN property_public_members m ON m.property_id::text=r."propertyId" AND m.public_listing_no=r."publicListingNo"
+          JOIN properties p ON p.id=m.property_id AND p.deal_type::text=r."dealType" AND p.status='inactive' AND p.source_authority='28hse'`,
+              [JSON.stringify(terminal)],
+            );
+            if (rows[0].matched !== terminal.length)
+              throw Error("INCREMENTAL_TERMINAL_STATE_UNVERIFIED");
+            return withdrawnPublicationAliases(client, terminal);
+          })
+        : new Set();
       await save(
         join(root, "verification.json"),
-        await verifyPublicReport(await json(join(root, "publication.json"))),
+        await verifyPublicReport(publication, { withdrawnAliases }),
       );
     }
     if (phase === "accept") await accept(root);

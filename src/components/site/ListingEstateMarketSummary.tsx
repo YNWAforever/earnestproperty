@@ -100,7 +100,7 @@ export function ListingEstateMarketSummary({
       ) : (
         <p className="mt-3 rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
           {estate.status === "filtered-empty"
-            ? "此公開來源的 2021–2026 列表未有此屋苑紀錄，不代表此屋苑沒有成交。"
+            ? "此公開來源的成交列表未有此屋苑紀錄，不代表此屋苑沒有成交。"
             : `此屋苑暫無可顯示的市場註冊成交，可到屋苑頁查看其他來源。`}
         </p>
       )}

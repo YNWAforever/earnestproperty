@@ -1,0 +1,97 @@
+name: Daily estate market registrations
+on:
+  schedule:
+    - cron: '35 22 * * *'
+  workflow_dispatch:
+    inputs:
+      capture:
+        description: Optional private source archive from the same Hong Kong day (run ID-attempt)
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: estate-market-production
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          npm ci --ignore-scripts --no-audit --no-fund --quiet
+          python -m pip install beautifulsoup4==4.14.3 lxml==6.0.2 requests==2.32.5
+          python scripts/market-transactions/test_sync.py
+      - name: Read last published version
+        id: baseline
+        run: |
+          mkdir -p "$RUNNER_TEMP/market"
+          node scripts/market-transactions/publish.mjs prepare "$RUNNER_TEMP/market"
+      - name: Restore a same-day source checkpoint
+        if: inputs.capture != ''
+        env:
+          GH_TOKEN: ${{ secrets.PROPERTY_SYNC_EVIDENCE_TOKEN }}
+          GH_REPO: ${{ vars.PROPERTY_SYNC_EVIDENCE_REPO }}
+          CAPTURE: ${{ inputs.capture }}
+        run: |
+          set -euo pipefail
+          [[ "$CAPTURE" =~ ^[0-9]+-[0-9]+$ ]]
+          test "$(gh repo view "$GH_REPO" --json isPrivate --jq .isPrivate)" = true
+          gh release download property-sync-evidence --pattern "estate-source-$CAPTURE.tar.gz" --dir "$RUNNER_TEMP"
+          python scripts/market-transactions/restore.py "$RUNNER_TEMP/estate-source-$CAPTURE.tar.gz" "$RUNNER_TEMP/market"
+      - name: Verify source and reconcile all estates
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/market"
+          python -u scripts/market-transactions/collect.py --root "$dir" --baseline "$dir/baseline.json"
+          python scripts/market-transactions/reconcile.py "$dir" "$dir/baseline.json"
+      - name: Save private evidence for replay
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.PROPERTY_SYNC_EVIDENCE_TOKEN }}
+          GH_REPO: ${{ vars.PROPERTY_SYNC_EVIDENCE_REPO }}
+        run: |
+          set -euo pipefail
+          test "$(gh repo view "$GH_REPO" --json isPrivate --jq .isPrivate)" = true
+          dir="$RUNNER_TEMP/market"
+          if [[ -d "$dir/lists" ]]; then
+            asset="$RUNNER_TEMP/estate-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tar.gz"
+            tar czf "$asset" -C "$dir" --exclude=baseline.json --exclude='*state*.json*' --exclude=fingerprints.json --exclude=snapshot.json .
+            gh release upload property-sync-evidence "$asset"
+          fi
+      - name: Publish verified public snapshot
+        id: publish
+        env:
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          IMPORT_BLOB_READ_WRITE_TOKEN: ${{ secrets.IMPORT_BLOB_READ_WRITE_TOKEN }}
+        run: node scripts/market-transactions/publish.mjs publish "$RUNNER_TEMP/market"
+      - name: Check all live estate pages and listing summary
+        id: verify
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          node scripts/market-transactions/verify-site.mjs "$RUNNER_TEMP/market/snapshot.json" "$RUNNER_TEMP/market/site.json"
+      - name: Restore prior publication on public verification failure
+        if: failure() && steps.verify.outcome == 'failure' && steps.publish.outcome == 'success'
+        env:
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          IMPORT_BLOB_READ_WRITE_TOKEN: ${{ secrets.IMPORT_BLOB_READ_WRITE_TOKEN }}
+        run: node scripts/market-transactions/publish.mjs rollback "$RUNNER_TEMP/market"
+      - name: Save verified monitoring summary
+        env:
+          GH_TOKEN: ${{ secrets.PROPERTY_SYNC_EVIDENCE_TOKEN }}
+          GH_REPO: ${{ vars.PROPERTY_SYNC_EVIDENCE_REPO }}
+        run: |
+          set -euo pipefail
+          test "$(gh repo view "$GH_REPO" --json isPrivate --jq .isPrivate)" = true
+          cd "$RUNNER_TEMP/market"
+          jq -s '{changes:.[0],publication:.[1],pages:.[2]}' report.json published.json site.json > "estate-market-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          gh release upload property-sync-evidence "estate-market-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          jq -r 'to_entries[] | [.key,.value.added,.value.changed,.value.total,(.value.latest // "—")] | @tsv' report.json >> "$GITHUB_STEP_SUMMARY"

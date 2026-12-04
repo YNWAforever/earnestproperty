@@ -105,6 +105,84 @@ test(
           "INSERT INTO inquiries(id,source,name,status,conversation_id,attribution_method,association_review,provider_thread_review) VALUES($1,'whatsapp','合成明示客戶','new',$2,'explicit_customer_statement',false,false),($3,'whatsapp','合成參考客戶','new',$4,'reference',false,false)",
           [ids.enquiryExplicit, ids.convExplicit, ids.enquiryReference, ids.convReference],
         );
+        await t.test(
+          "default follow-up maps a sent primary recipient on its own enquiry",
+          async () => {
+            const { readAssignmentContext } = await import("./assignment.server.ts");
+            const conversation = id(70);
+            const inquiry = id(71);
+            const second = id(72);
+            const get = () =>
+              readAssignmentContext(
+                conversation,
+                { staffId: ids.admin, roles: ["admin"] },
+                { query, transaction },
+              );
+            await query("INSERT INTO whatsapp_conversations(id) VALUES($1)", [conversation]);
+            await query(
+              "INSERT INTO inquiries(id,source,name,status,conversation_id) VALUES($1,'whatsapp','甲','new',$3),($2,'whatsapp','乙','new',$3)",
+              [inquiry, second, conversation],
+            );
+            const recipient = id(73);
+            await query(
+              "INSERT INTO enquiry_notification_recipients(id,recipient_key,kind,staff_id,phone) VALUES($1,'sales:'||$2::text,'sales',$2::uuid,'85250001234')",
+              [recipient, ids.agentA],
+            );
+            const attempt = async (episode, key, recipientKey, state, route = "property") =>
+              query(
+                `INSERT INTO staff_notification_attempts(forwarding_inquiry_id,forwarding_recipient_id,transport,attempt_key,routing_snapshot,dispatch_state)
+            SELECT $1,id,'staff_whatsapp',$2,jsonb_build_object('purpose','enquiry_forward','source','whatsapp','recipientKind',kind,'routingKind',$5::text,'staffId',staff_id),$4 FROM enquiry_notification_recipients WHERE recipient_key=$3 RETURNING id`,
+                [episode, key, recipientKey, state, route],
+              );
+            await attempt(second, "copy-only", "copy", "delivered");
+            const [sales] = await attempt(
+              inquiry,
+              "sales-forward",
+              `sales:${ids.agentA}`,
+              "failed",
+            );
+            assert.ok((await get()).enquiries.every((e) => e.followup === null));
+            for (const state of ["accepted", "delivered"]) {
+              await query("UPDATE staff_notification_attempts SET dispatch_state=$2 WHERE id=$1", [
+                sales.id,
+                state,
+              ]);
+              const context = await get();
+              assert.deepEqual(context.enquiries.find((e) => e.id === inquiry).followup, {
+                name: "合成 agent",
+                state,
+              });
+              assert.equal(context.enquiries.find((e) => e.id === second).followup, null);
+              assert.equal(context.confirmed, false);
+            }
+            const { ENQUIRY_MANAGERS } = await import("./enquiry-routing.mjs");
+            const managerId = ENQUIRY_MANAGERS["manager:1"].staffId;
+            await query(
+              "INSERT INTO staff_users(id,name_zh) VALUES($1,'屋苑經理') ON CONFLICT(id) DO UPDATE SET name_zh=excluded.name_zh",
+              [managerId],
+            );
+            await query(
+              "UPDATE enquiry_notification_recipients SET staff_id=$1 WHERE recipient_key='manager:1'",
+              [managerId],
+            );
+            const [estate] = await attempt(
+              second,
+              "estate-forward",
+              "manager:1",
+              "delivered",
+              "estate",
+            );
+            assert.ok(estate);
+            assert.deepEqual((await get()).enquiries.find((e) => e.id === second).followup, {
+              name: "屋苑經理",
+              state: "delivered",
+            });
+            await query("UPDATE whatsapp_conversations SET assignment_lock=true WHERE id=$1", [
+              conversation,
+            ]);
+            assert.ok((await get()).enquiries.every((e) => e.followup === null));
+          },
+        );
         const canRead = async (actor, conversation) =>
           (
             await query("SELECT wa_can_read_conversation($1::uuid,$2::uuid) AS allowed", [
