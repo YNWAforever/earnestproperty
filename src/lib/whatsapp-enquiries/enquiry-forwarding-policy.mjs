@@ -32,9 +32,17 @@ export function uniqueForwardingRecipients(recipients) {
 }
 
 export function forwardingSourceLabel(route) {
-  const source = route.source === "website" ? "網站查詢" : "WhatsApp 查詢";
+  const source =
+    route.followup === true
+      ? "WhatsApp 跟進"
+      : route.source === "website"
+        ? "網站查詢"
+        : "WhatsApp 查詢";
   const target = route.propertyNo ? ` · ${route.propertyNo}` : "";
+  // A follow-up carries the new message in its own field, so the header stays short and readable.
   const summary =
-    typeof route.summary === "string" ? route.summary.replace(/\s+/g, " ").trim() : "";
+    route.followup === true || typeof route.summary !== "string"
+      ? ""
+      : route.summary.replace(/\s+/g, " ").trim();
   return `${source}${target}${summary ? ` · ${summary}` : ""}`;
 }

@@ -48,6 +48,25 @@ export async function observeEpisode(eventId: string, query = queryRows) {
       prose,
     );
   const unscoped = propertyFollowup && !hash && !invalid && !generalSearch;
+  // A later message about the one open enquiry belongs to that conversation. When the enquiry has
+  // already reached its recipients, attach the message and notify them instead of filing it for
+  // review; anything ambiguous keeps the existing review path untouched.
+  if (
+    process.env.EP_WA_ENQUIRY_FOLLOWUP_ENABLED === "true" &&
+    !hash &&
+    !invalid &&
+    !generalSearch
+  ) {
+    const [capability] = await query(
+      "SELECT to_regprocedure('wa_associate_enquiry_followup(uuid)') IS NOT NULL AS available",
+    );
+    if (capability?.available) {
+      const [followup] = await query("SELECT wa_associate_enquiry_followup($1::uuid) inquiry_id", [
+        eventId,
+      ]);
+      if (followup?.inquiry_id) return String(followup.inquiry_id);
+    }
+  }
   const [result] = await query(
     unscoped
       ? `SELECT wa_observe_episode($1::uuid,$2,$3 OR (EXISTS(

@@ -20,7 +20,9 @@ export async function receptionStatus(attemptId: string, query = queryRows) {
     LEFT JOIN staff_notification_attempts a ON a.id<>copy.id AND (
       (copy.routing_snapshot->>'purpose'='enquiry_forward' AND a.routing_snapshot->>'purpose'='enquiry_forward'
         AND (a.lead_id=copy.lead_id OR a.forwarding_inquiry_id=copy.forwarding_inquiry_id)
-        AND a.routing_snapshot->>'recipientKind' IN ('manager','sales')) OR
+        AND a.routing_snapshot->>'recipientKind' IN ('manager','sales')
+        AND (coalesce(copy.routing_snapshot->>'kind','')<>'followup'
+          OR a.routing_snapshot->>'followupBatchKey'=copy.routing_snapshot->>'followupBatchKey')) OR
       (copy.attempt_key LIKE 'website-phone:%' AND a.lead_id=copy.lead_id AND a.attempt_key LIKE 'website-phone:%'
         AND split_part(a.attempt_key,':',3)<>$2))
     LEFT JOIN staff_users s ON s.id::text=COALESCE(a.routing_snapshot->>'staffId',split_part(a.attempt_key,':',3))
@@ -44,7 +46,8 @@ export async function readDispatchDetail(attemptId: string, staffId: string, que
       t.routing_snapshot->>'listingDetails' AS listing_details,
       coalesce(t.routing_snapshot->>'propertyNo',i.public_listing_no,pm.public_listing_no,p.listing_no) AS listing_no,
       p.title_zh,coalesce(e.name_zh,form_estate.name_zh) AS estate_name,p.saleable_area,p.gross_area,p.deal_type,p.price,p.rent,
-      CASE WHEN i.source='whatsapp' THEN m.text ELSE i.message END AS customer_message
+      CASE WHEN t.routing_snapshot->>'kind'='followup' THEN t.routing_snapshot->>'followupText'
+        WHEN i.source='whatsapp' THEN m.text ELSE i.message END AS customer_message
     FROM staff_notification_attempts t
     LEFT JOIN enquiry_notification_recipients r ON r.id=t.forwarding_recipient_id AND r.enabled AND r.retired_at IS NULL AND r.permission_granted
     LEFT JOIN staff_notification_endpoints ep ON ep.id=t.endpoint_id AND ep.enabled AND ep.retired_at IS NULL AND ep.permission_granted

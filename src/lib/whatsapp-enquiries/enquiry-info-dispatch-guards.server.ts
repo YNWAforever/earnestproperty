@@ -221,9 +221,31 @@ export function enquiryInfoDispatchEvidenceSql(snapshot: "t.routing_snapshot" | 
 export function enquiryInfoCausalReceiptSql(
   snapshot: "t.routing_snapshot" | "d.snapshot",
   propertyEvent = false,
+  followup = false,
 ) {
   if (snapshot !== "t.routing_snapshot" && snapshot !== "d.snapshot")
     throw Error("INVALID_SNAPSHOT_SQL");
+  if (followup)
+    // Every message in the frozen batch must still carry its own receipt in the current arm.
+    return `(EXISTS(SELECT 1 FROM whatsapp_enquiry_followup_events follow_event
+      WHERE follow_event.inquiry_id::text=${snapshot}->>'subjectId'
+        AND (${snapshot}->'followupEventIds') ? follow_event.event_id::text)
+    AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(${snapshot}->'followupEventIds') wanted(id)
+      WHERE NOT EXISTS(SELECT 1 FROM whatsapp_enquiry_followup_events follow_event
+        JOIN whatsapp_enquiry_events follow_source ON follow_source.id=follow_event.event_id
+        JOIN whatsapp_inbound_receipts follow_receipt ON follow_receipt.app_id=follow_source.app_id
+          AND follow_receipt.channel_id=follow_source.channel_id AND follow_receipt.member_id=follow_source.member_id
+          AND ((follow_receipt.event_kind='customer_message' AND follow_receipt.identity_key=follow_source.external_message_id)
+            OR (follow_receipt.event_kind='unsupported' AND follow_receipt.normalized_event->>'externalMessageId'=follow_source.external_message_id))
+        WHERE follow_event.inquiry_id::text=${snapshot}->>'subjectId'
+          AND follow_event.event_id=wanted.id::uuid
+          AND follow_source.app_id=${snapshot}#>>'{info,appId}'
+          AND follow_source.channel_id=${snapshot}#>>'{info,channelId}'
+          AND follow_receipt.provider='woztell' AND follow_receipt.origin='live_webhook'
+          AND follow_receipt.enquiry_forwarding_arm_id::text=${snapshot}#>>'{info,armId}'
+          AND follow_receipt.projection_state IN ('pending','projected')
+          AND follow_receipt.block_reason IS NULL
+          AND follow_receipt.body_digest~'^[a-f0-9]{64}$')))`;
   if (propertyEvent)
     return `EXISTS(SELECT 1 FROM whatsapp_property_forward_sources pf JOIN whatsapp_enquiry_events pe ON pe.id=pf.event_id
     WHERE pf.inquiry_id::text=${snapshot}->>'subjectId' AND pf.event_id::text=${snapshot}->>'triggerEventId' AND pf.arm_id::text=${snapshot}#>>'{info,armId}'

@@ -32,6 +32,7 @@ const envKeys = [
   "EP_WA_COMPANY_CHANNEL_ID",
   "EP_WA_ENQUIRY_MODE",
   "EP_WA_PROPERTY_FOLLOWUP_ENABLED",
+  "EP_WA_ENQUIRY_FOLLOWUP_ENABLED",
   "EP_WA_STAFF_NOTIFICATIONS_ENABLED",
   "EP_WA_STAFF_ALERT_TEMPLATE",
   "EP_WA_STAFF_CORRELATION_VERIFICATION_REF",
@@ -3789,6 +3790,144 @@ test(
                   ).safe_error,
                   "recipient_identity_review_required",
                 );
+              }
+            },
+          );
+          await t.test(
+            "a later customer message is forwarded to the recipients of the opening enquiry",
+            async () => {
+              const s = await scenario();
+              const savedFlags = {
+                property: process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED,
+                followup: process.env.EP_WA_ENQUIRY_FOLLOWUP_ENABLED,
+              };
+              Object.assign(process.env, {
+                EP_WA_PROPERTY_FOLLOWUP_ENABLED: "true",
+                EP_WA_ENQUIRY_FOLLOWUP_ENABLED: "true",
+              });
+              try {
+                const opening = await s.intakeWhatsapp({ text: "想問豪景花園兩房租盤" });
+                const openingProvider = s.provider();
+                await s.dispatch(opening, openingProvider);
+                // The opening delivery has settled before the conversation continues.
+                await query(
+                  "UPDATE ops_jobs SET status='succeeded' WHERE idempotency_key=$1 AND status IN ('queued','running')",
+                  [`enquiry-forward:whatsapp:${opening.subjectId}`],
+                );
+                assert.ok(openingProvider.sends.length >= 1, "the opening enquiry reached someone");
+                const openingPhones = openingProvider.sends.map((send) => send.phone).sort();
+                const openingAttempts = await s.attempts(opening);
+
+                const followup = await s.intakeWhatsapp({
+                  previous: opening,
+                  text: "聽日下晝可以睇樓嗎？",
+                });
+                assert.equal(
+                  followup.subjectId,
+                  opening.subjectId,
+                  "an unambiguous later message joins the open enquiry",
+                );
+                const followupKey = `followup-forward:${opening.subjectId}:${followup.eventId}`;
+                const [job] = await query(
+                  "SELECT id,payload,run_after FROM ops_jobs WHERE idempotency_key=$1 AND job_type='woztell.enquiry.forward' AND payload_version=3",
+                  [followupKey],
+                );
+                assert.ok(job, "one v3 follow-up job is queued for the enquiry");
+                assert.equal(job.payload.followup, true);
+                assert.ok(
+                  new Date(job.run_after).getTime() >= Date.now(),
+                  "the batch waits for the coalescing window",
+                );
+
+                const workerId = `owned-followup-${s.n}`;
+                const leased = await transaction([
+                  {
+                    statement: "SELECT set_config('app.wa_worker_capabilities',$1,true)",
+                    params: [JSON.stringify(["woztell.enquiry.forward@3"])],
+                  },
+                  {
+                    statement:
+                      "UPDATE ops_jobs SET status='running',lease_owner=$2,lease_expires_at=now()+interval '10 minutes',attempt_count=attempt_count+1 WHERE id=$1 AND job_type='woztell.enquiry.forward' AND payload_version=3 RETURNING id",
+                    params: [job.id, workerId],
+                  },
+                ]);
+                const [claimed] = leased[1];
+                assert.ok(claimed, "only a worker advertising woztell.enquiry.forward@3 claims it");
+                const context = { jobId: claimed.id, workerId, checkpoint: async () => {} };
+                const payload = {
+                  source: "whatsapp",
+                  subjectId: opening.subjectId,
+                  triggerEventId: followup.eventId,
+                  followup: true,
+                };
+                const p = s.provider();
+                const result = await dispatchEnquiryForwarding(payload, context, {
+                  query,
+                  transaction,
+                  runtime: s.runtime,
+                  transport: p.factory,
+                });
+                assert.equal(result.summary.accepted, openingPhones.length);
+                assert.deepEqual(
+                  p.sends.map((send) => send.phone).sort(),
+                  openingPhones,
+                  "the follow-up reaches exactly the opening recipients",
+                );
+                const parameters = p.sends[0].template.components[0].parameters
+                  .map((parameter) => parameter.text)
+                  .join(" | ");
+                assert.match(parameters, /WhatsApp 跟進/);
+                assert.match(parameters, /聽日下晝可以睇樓嗎/);
+                const followupAttempts = await query(
+                  "SELECT * FROM staff_notification_attempts WHERE forwarding_inquiry_id=$1 AND routing_snapshot->>'kind'='followup'",
+                  [opening.subjectId],
+                );
+                assert.equal(followupAttempts.length, openingPhones.length);
+                for (const attempt of followupAttempts) {
+                  assert.ok(attempt.routing_snapshot.followupBatchKey);
+                  assert.deepEqual(attempt.routing_snapshot.followupEventIds, [followup.eventId]);
+                  assert.match(attempt.routing_snapshot.followupText, /聽日下晝可以睇樓嗎/);
+                }
+
+                const retry = await dispatchEnquiryForwarding(payload, context, {
+                  query,
+                  transaction,
+                  runtime: s.runtime,
+                  transport: p.factory,
+                });
+                assert.equal(retry.summary.accepted, 0, "a retry never sends the batch twice");
+                assert.equal(p.sends.length, openingPhones.length);
+
+                await query("UPDATE ops_jobs SET status='succeeded' WHERE id=$1", [job.id]);
+                const second = await s.intakeWhatsapp({
+                  previous: opening,
+                  text: "我預算大約五百萬",
+                });
+                const [next] = await query(
+                  "SELECT id FROM ops_jobs WHERE idempotency_key=$1 AND payload_version=3",
+                  [`followup-forward:${opening.subjectId}:${second.eventId}`],
+                );
+                assert.ok(
+                  next,
+                  "a later message opens a new batch instead of reusing the sent one",
+                );
+                assert.equal(
+                  (
+                    await query(
+                      "SELECT count(*)::int n FROM staff_notification_attempts WHERE forwarding_inquiry_id=$1",
+                      [opening.subjectId],
+                    )
+                  )[0].n,
+                  openingAttempts.length + openingPhones.length,
+                  "the opening enquiry keeps its own attempts",
+                );
+              } finally {
+                if (savedFlags.property === undefined)
+                  delete process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED;
+                else process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED = savedFlags.property;
+                if (savedFlags.followup === undefined)
+                  delete process.env.EP_WA_ENQUIRY_FOLLOWUP_ENABLED;
+                else process.env.EP_WA_ENQUIRY_FOLLOWUP_ENABLED = savedFlags.followup;
               }
             },
           );
