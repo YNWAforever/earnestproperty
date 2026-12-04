@@ -39,11 +39,16 @@
 
 ## Phase 2（未上）— 新頻道查詢通知
 
-- 每個頻道要喺 Woztell／Meta **核准同一個 staff alert 模板**（element name、語言、參數同 `EP_WA_STAFF_ALERT_TEMPLATE` 一致）。
-- 核准後逐頻道跑 readiness、arm policy，同為該頻道建立 copy／sales 收件人（同原本 staff 電話，新 channel_id）。
-- dispatch 會用 enquiry 所屬頻道發出；模板未核准嘅頻道保持唔 arm、唔發。
+**現況限制**：`enquiry_notification_recipients.recipient_key` 係 UNIQUE，每個收件人只可以綁一個 `channel_id`；而 `enquiry_forwarding_is_enabled(channel)`、收據 arm、provider proof 全部綁死同一個 (app, channel)。所以「通知由收訊頻道發出」要改收件人主鍵模型（大改、風險高）。
 
-## Phase 3（未上）— 自動回覆／客服 bot
+**建議做法**：通知一律由**公司主線**發出（模板已核准，Sales／經理收件人不變），新頻道只作為來源；只需在 forwarding 證據加「來源頻道」同「發送頻道」分離（small change），詳情待確認後先做。呢個做法唔需要三個新頻道各自核准模板。
 
-- `service_automation=true` 嘅頻道會納入現有 activation 同 greeting。
-- 需要為每個頻道 seed 一條 `whatsapp_customer_greetings`（sender_phone = 852 + 該號碼）。
+**如果堅持由收訊頻道發出**：需要將 `enquiry_notification_recipients` 改為 (channel_id, recipient_key) 唯一、重做 `enquiry_estate_routes.manager_recipient_key` 外鍵、再逐頻道 readiness／arm，並且三個頻道都要核准同一個 staff alert 模板。
+
+## Phase 3 — 自動回覆／客服 bot
+
+- `whatsapp_channels.service_automation=true` 嘅頻道會納入現有 activation（`workflow.server.ts` 嘅條件由「等於公司頻道」改為「已登記＋啟用＋service_automation」）。
+- 遷移已經為三個新頻道 seed 咗 `whatsapp_customer_greetings`（body 同公司線一樣，sender_phone 係該號碼）；要改文案就改嗰行。
+- 開啟步驟：`/admin/whatsapp-settings` →「頻道與電話卡」→ 開啟該頻道嘅「自動回覆」。冇開嘅頻道只會 observe，唔會自動回覆。
+- 前提：`EP_WA_SERVICE_AUTOMATION_ENABLED=true`、`EP_WA_ENQUIRY_MODE=active`、`EP_WA_ACTIVATION_ID` 指向現有 activation。
+- 驗證：用測試號碼向新頻道發訊息，確認收到 greeting、`whatsapp_service_actions` 有 `customer_greeting`（state accepted），後台 enquiry 出現。

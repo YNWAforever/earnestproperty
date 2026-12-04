@@ -2,7 +2,7 @@ import "@tanstack/react-start/server-only";
 import { queryRows, transactionRows } from "./db.server.ts";
 import type { StaffAccess } from "./auth.server.ts";
 import type { WhatsappChannel } from "../whatsapp-enquiries/channels.ts";
-import { usableWaPhone } from "../whatsapp-enquiries/channels.ts";
+import { multiChannelEnabled, usableWaPhone } from "../whatsapp-enquiries/channels.ts";
 
 const columns =
   "channel_id,app_id,label,wa_phone,manager_staff_id,enabled,is_primary,is_link_default,service_automation,sort_order";
@@ -53,6 +53,17 @@ export async function whatsappChannelById(
   return row ? channelFrom(row as Record<string, unknown>) : null;
 }
 
+/**
+ * Service-automation channel ids for the live-event activation gate. Null keeps the legacy
+ * single-channel condition, so behaviour does not move until the registry flag is on.
+ */
+export async function serviceAutomationChannelIds(query = queryRows): Promise<string[] | null> {
+  if (!multiChannelEnabled()) return null;
+  return (await listWhatsappChannels(query))
+    .filter((channel) => channel.enabled && channel.serviceAutomation)
+    .map((channel) => channel.channelId);
+}
+
 export type WhatsappChannelUpdate = {
   channelId: string;
   label?: string;
@@ -89,22 +100,25 @@ export async function updateWhatsappChannel(
   if (!currentRow) throw new Response("CHANNEL_NOT_FOUND", { status: 404 });
   const current = channelFrom(currentRow as Record<string, unknown>);
   const label = input.label?.trim() ?? current.label;
-  if (!label || label.length > 120)
-    throw new Response("CHANNEL_LABEL_INVALID", { status: 400 });
+  if (!label || label.length > 120) throw new Response("CHANNEL_LABEL_INVALID", { status: 400 });
   const waPhone =
     input.waPhone === undefined
       ? current.waPhone
       : input.waPhone === null || input.waPhone.trim() === ""
         ? null
         : usableWaPhone(input.waPhone);
-  if (input.waPhone !== undefined && input.waPhone !== null && input.waPhone.trim() !== "" && !waPhone)
+  if (
+    input.waPhone !== undefined &&
+    input.waPhone !== null &&
+    input.waPhone.trim() !== "" &&
+    !waPhone
+  )
     throw new Response("CHANNEL_PHONE_INVALID", { status: 400 });
   const enabled = input.enabled ?? current.enabled;
   if (current.isPrimary && !enabled)
     throw new Response("PRIMARY_CHANNEL_REQUIRED", { status: 409 });
   const serviceAutomation = input.serviceAutomation ?? current.serviceAutomation;
-  if (serviceAutomation && !enabled)
-    throw new Response("CHANNEL_DISABLED", { status: 409 });
+  if (serviceAutomation && !enabled) throw new Response("CHANNEL_DISABLED", { status: 409 });
   const statements = [
     {
       statement: `UPDATE whatsapp_channels SET label=$2,wa_phone=$3,manager_staff_id=$4,enabled=$5,service_automation=$6,sort_order=$7,updated_at=now() WHERE channel_id=$1`,

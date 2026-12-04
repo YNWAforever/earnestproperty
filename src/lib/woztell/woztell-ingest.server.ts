@@ -278,11 +278,25 @@ export async function ingestWoztellEvent(
   ];
   const infoGate = infoPlan ? buildEnquiryInfoIntakeGate(event, infoPlan, params) : null;
   const intakeAllowed = infoGate?.allowed ?? "true";
+  const workflowEligible =
+    observe && (classification.kind !== "unsupported" || classification.surveyCandidate);
+  // The activation gate matches the event channel against the registry only when the multi-channel
+  // flag is on; null keeps the legacy single company channel unchanged.
+  const automationChannels = workflowEligible
+    ? await (async () => {
+        const { serviceAutomationChannelIds } = await import("../neon/whatsapp-channels.server.ts");
+        const { queryRows } = await import("../neon/db.server.ts");
+        return serviceAutomationChannelIds(queryRows);
+      })()
+    : null;
   let workflowStatements =
-    !infoPlan?.release &&
-    observe &&
-    (classification.kind !== "unsupported" || classification.surveyCandidate)
-      ? buildLiveEventStatements(event, options.now, options.mode ?? enquiryMode())
+    !infoPlan?.release && workflowEligible
+      ? buildLiveEventStatements(
+          event,
+          options.now,
+          options.mode ?? enquiryMode(),
+          automationChannels,
+        )
       : [];
   if (infoPlan) workflowStatements = guardEnquiryInfoWorkflows(event, infoPlan, workflowStatements);
   const locks =

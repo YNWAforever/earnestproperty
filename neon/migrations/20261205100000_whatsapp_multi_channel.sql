@@ -49,6 +49,18 @@ UPDATE whatsapp_channels SET wa_phone='85269984947',manager_staff_id=(SELECT id 
  WHERE channel_id='6b10dd9c9949586e791a81f4'
    AND NOT EXISTS(SELECT 1 FROM whatsapp_channels WHERE wa_phone='85269984947' AND channel_id<>'6b10dd9c9949586e791a81f4');
 
+-- The greeting copy is per (app, channel). New cards acknowledge with the same body the company
+-- line uses, from their own sender number; the per-channel service_automation flag and the
+-- activation gate decide whether the automation actually runs.
+INSERT INTO whatsapp_customer_greetings(app_id,channel_id,sender_phone,body,enabled_since)
+SELECT c.app_id,c.channel_id,c.wa_phone,g.body,now()
+FROM whatsapp_channels c
+JOIN whatsapp_customer_greetings g ON g.app_id=c.app_id AND g.channel_id='6ad6c56645bc37e79936664a'
+WHERE c.channel_id IN (
+    '6b10d8512cb53eee3832a2e5','6b10dbd1c0089eb1824a5ae0','6b10dd9c9949586e791a81f4')
+  AND c.wa_phone IS NOT NULL
+ON CONFLICT(app_id,channel_id) DO NOTHING;
+
 -- Property.hk is a first-class placement source now that those listings carry tracked links.
 ALTER TABLE whatsapp_tracking_link_versions
   DROP CONSTRAINT whatsapp_tracking_link_versions_placement_source_check;

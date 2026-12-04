@@ -19,6 +19,8 @@ export function buildLiveEventStatements(
   event: NormalizedWoztellEvent,
   now = new Date(),
   mode = enquiryMode(),
+  /** Service-automation channels registered in the channel registry; null keeps the legacy single channel. */
+  automationChannels: string[] | null = null,
 ): TransactionStatement[] {
   const classified = classifyWoztellEvent(event.payload, { now });
   const eventId = randomUUID();
@@ -104,12 +106,13 @@ export function buildLiveEventStatements(
       )
       .replace(
         "FROM whatsapp_messages m",
-        `FROM whatsapp_messages m LEFT JOIN whatsapp_enquiry_activations a ON a.id=$16::uuid AND a.ended_at IS NULL AND a.cutover_at<=$9::timestamptz AND $8::timestamptz>=a.cutover_at AND $10='fresh' AND $11='provider_id' AND $4=$17 AND EXISTS(SELECT 1 FROM whatsapp_service_policies p WHERE p.id=a.policy_id AND p.status='approved' AND p.effective_at<=$8::timestamptz AND $9::timestamptz-$8::timestamptz<=((p.rules->>'freshnessSeconds')::integer*interval '1 second'))`,
+        `FROM whatsapp_messages m LEFT JOIN whatsapp_enquiry_activations a ON a.id=$16::uuid AND a.ended_at IS NULL AND a.cutover_at<=$9::timestamptz AND $8::timestamptz>=a.cutover_at AND $10='fresh' AND $11='provider_id' AND (($19::text[] IS NULL AND $4=$17) OR ($19::text[] IS NOT NULL AND $4=ANY($19::text[]))) AND EXISTS(SELECT 1 FROM whatsapp_service_policies p WHERE p.id=a.policy_id AND p.status='approved' AND p.effective_at<=$8::timestamptz AND $9::timestamptz-$8::timestamptz<=((p.rules->>'freshnessSeconds')::integer*interval '1 second'))`,
       );
     statements[0].params!.push(
       validGeneration,
       companyChannelId(),
       process.env.EP_WA_SERVICE_AUTOMATION_ENABLED === "true",
+      automationChannels,
     );
   }
   return statements;
