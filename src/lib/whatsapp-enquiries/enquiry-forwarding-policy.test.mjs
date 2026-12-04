@@ -102,4 +102,13 @@ test("the approved source field carries the listing and a one-line enquiry summa
     "網站查詢 · C014574 · 想約睇 星期六",
   );
   assert.equal(forwardingSourceLabel({ source: "whatsapp", summary: null }), "WhatsApp 查詢");
+  assert.equal(
+    forwardingSourceLabel({
+      source: "whatsapp",
+      propertyNo: "C014574",
+      summary: "聽日可以睇樓嗎？",
+      followup: true,
+    }),
+    "WhatsApp 跟進 · C014574",
+  );
 });
