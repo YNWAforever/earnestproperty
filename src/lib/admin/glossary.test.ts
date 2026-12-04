@@ -88,6 +88,7 @@ test("the approved status labels are the ones the table gives", () => {
   expect(glossary.PLACEMENT_SOURCE_LABELS).toEqual({
     website: "網站",
     "28hse": "28Hse",
+    propertyhk: "Property.hk",
     youtube: "YouTube",
     unknown: "來源未記錄",
     other: "其他",
