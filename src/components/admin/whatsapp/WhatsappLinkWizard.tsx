@@ -549,7 +549,7 @@ export function WhatsappLinkWizard({
         <label className="flex flex-wrap items-center gap-2 text-sm">
           頻道
           <select
-            className="rounded border px-2 py-1"
+            className={nativeFieldClassName}
             value={channelId}
             onChange={(event) => setChannelId(event.target.value)}
             // A preview/commit is bound to one channel; switching mid-batch would orphan the rows.
