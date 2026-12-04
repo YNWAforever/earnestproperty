@@ -145,6 +145,7 @@ export const MIGRATION_VERSIONS = Object.freeze([
   "20261127000000_whatsapp_customer_greeting.sql",
   "20261129190000_inquiry_share_attribution.sql",
   "20261202000000_whatsapp_property_followup.sql",
+  "20261205090000_whatsapp_enquiry_followup_forward.sql",
 ]);
 
 /**
