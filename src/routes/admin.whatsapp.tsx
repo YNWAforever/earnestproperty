@@ -1332,6 +1332,11 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
         <Card className="hidden min-h-0 min-w-0 overflow-hidden lg:block">
           <CardContent className="h-full min-h-0 p-0">
             <ConversationWorkspace
+              propertyReviewCurrent={
+                staffRoles?.some((role) => role === "admin" || role === "manager")
+                  ? isWorkspaceCurrent
+                  : undefined
+              }
               selectedEnquiryId={selectedId ? (enquirySelections[selectedId] ?? "") : ""}
               onEnquirySelect={(id) => {
                 if (selectedId)
@@ -1401,6 +1406,11 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
         onOpenChange={handlePanelOpenChange}
       >
         <ConversationWorkspace
+          propertyReviewCurrent={
+            staffRoles?.some((role) => role === "admin" || role === "manager")
+              ? isWorkspaceCurrent
+              : undefined
+          }
           selectedEnquiryId={selectedId ? (enquirySelections[selectedId] ?? "") : ""}
           onEnquirySelect={(id) => {
             if (selectedId) setEnquirySelections((current) => ({ ...current, [selectedId]: id }));
@@ -1639,6 +1649,7 @@ function ConversationList({
 }
 
 function ConversationWorkspace({
+  propertyReviewCurrent,
   selectedEnquiryId,
   onEnquirySelect,
   detail,
@@ -1673,6 +1684,7 @@ function ConversationWorkspace({
   onAgentChange,
   onConsentSaved,
 }: {
+  propertyReviewCurrent?: () => boolean;
   selectedEnquiryId: string;
   onEnquirySelect: (id: string) => void;
   detail: AdminConversationDetail | null;
@@ -1834,6 +1846,7 @@ function ConversationWorkspace({
       >
         <summary className="cursor-pointer px-4 py-2 text-sm font-medium">查詢跟進</summary>
         <WhatsappEnquiryContext
+          propertyReviewCurrent={propertyReviewCurrent}
           hideHeading
           key={`enquiry:${detail.id}`}
           conversationId={detail.id}

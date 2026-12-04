@@ -16,6 +16,10 @@ await build({
   resolve: {
     alias: [
       {
+        find: /^@\/lib\/neon\/property-followup$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/property-followup.ts"),
+      },
+      {
         find: /^@\/lib\/neon\/blog-admin$/,
         replacement: resolve(workspace, "scripts/browser-fixtures/leave-guards/synthetic-blog.ts"),
       },

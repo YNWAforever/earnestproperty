@@ -124,7 +124,7 @@ async function property(query: EnquiryRoutingQuery, propertyId: string) {
  * conversation assignment, customer consent, registry verification or source facts. */
 export async function resolveEnquiryForwarding(
   query: EnquiryRoutingQuery,
-  input: { source: EnquirySource; subjectId: string },
+  input: { source: EnquirySource; subjectId: string; triggerEventId?: string },
 ): Promise<EnquiryForwardingPlan | null> {
   if (!["website", "whatsapp"].includes(input?.source) || !uuid(input?.subjectId))
     throw new Error("ENQUIRY_FORWARD_SUBJECT_INVALID");
@@ -202,7 +202,16 @@ export async function resolveEnquiryForwarding(
     else estateLabel = preferred[0] ?? null;
   } else {
     const [inquiry] = await query(
-      `SELECT i.*,to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS forwarding_created_at,
+      input.triggerEventId
+        ? `SELECT i.*,f.created_at AS forwarding_created_at,f.approved_by,
+        coalesce(i.name,c.name) AS customer_name,coalesce(i.phone,c.normalized_phone,c.phone) AS customer_phone,
+        m.text AS intake_text,e.id AS event_id,e.message_id AS source_message_id,e.channel_id,o.context_snapshot,
+        f.listing_no AS public_listing_no,CASE WHEN f.link_open_id IS NOT NULL THEN 'reference' ELSE 'explicit_customer_statement' END AS attribution_method,
+        false AS association_review,coalesce((o.context_snapshot->>'requestedStaffId')::uuid,(SELECT (l.resolution->>'requestedStaffId')::uuid FROM whatsapp_enquiry_reference_links l WHERE l.event_id=f.event_id AND l.inquiry_id=i.id AND l.resolution->>'status'='resolved' AND l.resolution->'reasons'='[]'::jsonb ORDER BY (l.resolution->>'requestedStaffId') IS NULL,l.ref_index LIMIT 1)) AS requested_staff_id
+        FROM whatsapp_property_forward_sources f JOIN inquiries i ON i.id=f.inquiry_id
+        JOIN whatsapp_enquiry_events e ON e.id=f.event_id JOIN whatsapp_messages m ON m.id=e.message_id LEFT JOIN crm_contacts c ON c.id=i.crm_contact_id
+        LEFT JOIN whatsapp_link_opens o ON o.id=f.link_open_id WHERE f.inquiry_id=$1::uuid AND f.event_id=$2::uuid`
+        : `SELECT i.*,to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS forwarding_created_at,
       coalesce(i.name,c.name) AS customer_name,coalesce(i.phone,c.normalized_phone,c.phone) AS customer_phone,
       m.text AS intake_text,e.id AS event_id,w.channel_id,o.context_snapshot
       FROM inquiries i JOIN whatsapp_messages m ON m.id=i.intake_message_id AND m.conversation_id=i.conversation_id
@@ -210,13 +219,13 @@ export async function resolveEnquiryForwarding(
       JOIN whatsapp_conversations w ON w.id=i.conversation_id LEFT JOIN crm_contacts c ON c.id=i.crm_contact_id
       LEFT JOIN whatsapp_link_opens o ON o.id=i.link_open_id AND o.channel_id=w.channel_id
       WHERE i.id=$1::uuid AND enquiry_forwarding_whatsapp_eligible(i.id,w.channel_id) ORDER BY e.received_at,e.id LIMIT 1`,
-      [input.subjectId],
+      input.triggerEventId ? [input.subjectId, input.triggerEventId] : [input.subjectId],
     );
     if (!inquiry) return null;
     subject = inquiry;
     message = text(inquiry.intake_text);
     conversationId = String(inquiry.conversation_id);
-    sourceMessageId = String(inquiry.intake_message_id);
+    sourceMessageId = String(inquiry.source_message_id ?? inquiry.intake_message_id);
     channelId = String(inquiry.channel_id);
     requestedPropertyId = string(inquiry.property_id);
     requestedNo = string(inquiry.public_listing_no);
@@ -242,7 +251,11 @@ export async function resolveEnquiryForwarding(
         : [];
     if (references.length) {
       specific = true;
-      if (references.length !== 1 || references[0].verified !== true) review = true;
+      if (
+        (!input.triggerEventId && references.length !== 1) ||
+        references.some((r) => r.verified !== true || r.property_id !== references[0].property_id)
+      )
+        review = true;
       else {
         const reference = references[0];
         if (requestedPropertyId && requestedPropertyId !== reference.property_id) review = true;
@@ -305,8 +318,12 @@ export async function resolveEnquiryForwarding(
     text: formEstateLabel ? `${formEstateLabel}\n${message}` : message,
     routes,
   });
+  if (input.triggerEventId && plan.routingKind !== "property") return null;
   return {
     ...plan,
+    ...(input.triggerEventId && subject.approved_by
+      ? { recipients: plan.recipients.filter((r) => r.kind === "copy") }
+      : {}),
     source: input.source,
     subjectId: input.subjectId,
     createdAt: stamp(subject.forwarding_created_at ?? subject.created_at),

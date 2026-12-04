@@ -360,6 +360,23 @@ export async function getWhatsappAssignment({ conversationId }: { conversationId
     return { kind: "error", code: "forbidden", requestId: "synthetic-denied" };
   const staffName =
     sessionStorage.getItem("no-link-fixture-names") === "missing" ? null : "合成同事甲";
+  const enquiry = {
+    id: conversationId === ids.a ? ids.enquiry : ids.enquiryB,
+    property: conversationId === ids.a ? "A074714" : "A074715",
+    source: "28Hse",
+    dealType: "sale",
+    requestedStaffId: ids.staff,
+    requestedStaffName: staffName,
+    firstResponseAt: null,
+    dueAt: null,
+    review: sessionStorage.getItem("no-link-fixture-enquiry-review") === "true",
+  };
+  const enquiries = [enquiry];
+  if (
+    conversationId === ids.a &&
+    sessionStorage.getItem("no-link-fixture-two-enquiries") === "true"
+  )
+    enquiries.push({ ...enquiry, id: ids.enquiryB, property: "A074715" });
   // The server's own view function, keyed on the synthetic session's role.
   return {
     kind: "ok",
@@ -374,19 +391,7 @@ export async function getWhatsappAssignment({ conversationId }: { conversationId
         assignment_version: 1,
         desired_staff_id: null,
         desired_staff_name: null,
-        enquiries: [
-          {
-            id: conversationId === ids.a ? ids.enquiry : ids.enquiryB,
-            property: conversationId === ids.a ? "A074714" : "A074715",
-            source: "28Hse",
-            dealType: "sale",
-            requestedStaffId: ids.staff,
-            requestedStaffName: staffName,
-            firstResponseAt: null,
-            dueAt: null,
-            review: sessionStorage.getItem("no-link-fixture-enquiry-review") === "true",
-          },
-        ],
+        enquiries,
       },
       { diagnostics: fixture().membershipRole === "admin" },
     ),

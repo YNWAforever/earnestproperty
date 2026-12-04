@@ -104,8 +104,8 @@ export async function readEnquiryMessages(
   inquiryId: string,
   query: typeof queryRows = queryRows,
 ) {
-  const [allowed] = await query<{ id: string }>(
-    "SELECT i.id FROM inquiries i WHERE i.id=$1::uuid AND i.source='whatsapp' AND wa_can_read_enquiry($2::uuid,i.id)",
+  const [allowed] = await query<{ id: string; property_events: boolean }>(
+    "SELECT i.id,to_regclass('whatsapp_property_enquiry_events') IS NOT NULL AS property_events FROM inquiries i WHERE i.id=$1::uuid AND i.source='whatsapp' AND wa_can_read_enquiry($2::uuid,i.id)",
     [inquiryId, actor.staffId],
   );
   if (!allowed) throw new Response("Forbidden", { status: 403 });
@@ -115,7 +115,7 @@ export async function readEnquiryMessages(
        JOIN whatsapp_messages m ON m.id=em.message_id AND m.direction='inbound'
        LEFT JOIN whatsapp_enquiry_reference_links ref
          ON ref.event_id=em.event_id AND ref.inquiry_id=$1::uuid
-       WHERE (em.inquiry_id=$1::uuid OR ref.inquiry_id=$1::uuid)
+       WHERE (em.inquiry_id=$1::uuid OR ref.inquiry_id=$1::uuid ${allowed.property_events ? "OR EXISTS(SELECT 1 FROM whatsapp_property_enquiry_events pe WHERE pe.event_id=em.event_id AND pe.inquiry_id=$1::uuid)" : ""})
          AND wa_can_read_enquiry($2::uuid,$1::uuid)
        ORDER BY m.created_at DESC,m.id DESC LIMIT 50`,
     [inquiryId, actor.staffId],

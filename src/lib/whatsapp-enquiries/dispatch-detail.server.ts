@@ -6,7 +6,10 @@ import { dispatchStatus, listingDetails } from "./dispatch-details.ts";
 /** Only compare attempts from the same intake and delivery path. A timeout may still have sent. */
 export async function receptionStatus(attemptId: string, query = queryRows) {
   const rows = await query(
-    `SELECT a.dispatch_state,coalesce(a.routing_snapshot->>'recipientKind',CASE WHEN l.enquiry_routing_context->>'scope'='estate' THEN 'manager' END) AS kind,
+    `SELECT DISTINCT ON (CASE WHEN a.routing_snapshot->>'recipientKind'='sales' THEN 'sales' ELSE a.id::text END)
+     CASE WHEN a.safe_error='legacy_sales_reservation' THEN coalesce(wa_property_legacy_phone_attempt(a.forwarding_inquiry_id,
+       (a.routing_snapshot->>'staffId')::uuid,a.routing_snapshot->>'recipientPhone'),'suppressed') ELSE a.dispatch_state END AS dispatch_state,
+     coalesce(a.routing_snapshot->>'recipientKind',CASE WHEN l.enquiry_routing_context->>'scope'='estate' THEN 'manager' END) AS kind,
     COALESCE(NULLIF(s.name_zh,''),s.name_en) AS staff_name,
     owner.id AS owner_id,coalesce(nullif(owner.name_zh,''),owner.name_en) AS owner_name
     FROM staff_notification_attempts copy
@@ -21,7 +24,8 @@ export async function receptionStatus(attemptId: string, query = queryRows) {
       (copy.attempt_key LIKE 'website-phone:%' AND a.lead_id=copy.lead_id AND a.attempt_key LIKE 'website-phone:%'
         AND split_part(a.attempt_key,':',3)<>$2))
     LEFT JOIN staff_users s ON s.id::text=COALESCE(a.routing_snapshot->>'staffId',split_part(a.attempt_key,':',3))
-    WHERE copy.id=$1::uuid ORDER BY a.created_at,a.id`,
+    WHERE copy.id=$1::uuid
+    ORDER BY CASE WHEN a.routing_snapshot->>'recipientKind'='sales' THEN 'sales' ELSE a.id::text END,a.created_at DESC,a.id DESC`,
     [attemptId, LEAD_COPY_STAFF_ID],
   );
   const owner = rows[0];
@@ -48,7 +52,10 @@ export async function readDispatchDetail(attemptId: string, staffId: string, que
       (i.source='whatsapp' AND i.id=t.forwarding_inquiry_id) OR (i.source='website' AND i.crm_lead_id=t.lead_id)
       ORDER BY i.created_at,i.id LIMIT 1) i ON true
     LEFT JOIN whatsapp_conversations w ON w.id=i.conversation_id
-    LEFT JOIN whatsapp_messages m ON m.id=i.intake_message_id AND m.direction='inbound' AND m.conversation_id=w.id
+    LEFT JOIN whatsapp_property_enquiry_events pe ON pe.inquiry_id=i.id AND pe.event_id=(t.routing_snapshot->>'triggerEventId')::uuid
+    LEFT JOIN whatsapp_enquiry_events event ON event.id=pe.event_id
+    LEFT JOIN whatsapp_messages m ON m.id=CASE WHEN t.routing_snapshot ? 'triggerEventId' THEN event.message_id ELSE i.intake_message_id END
+      AND m.direction='inbound' AND m.conversation_id=w.id
       AND m.channel_id=w.channel_id AND m.woztell_member_id=w.woztell_member_id
     LEFT JOIN properties p ON p.id=CASE WHEN t.routing_snapshot->>'purpose'='enquiry_forward' THEN (t.routing_snapshot->>'propertyId')::uuid ELSE i.property_id END
     LEFT JOIN property_public_members pm ON pm.property_id=p.id LEFT JOIN estates e ON e.id=p.estate_id

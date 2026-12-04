@@ -322,14 +322,14 @@ export async function cancelJob(input: {
        SET status = 'cancelled',
            lease_owner = NULL,
            lease_expires_at = NULL,
-           updated_at = now()
+           updated_at = clock_timestamp()
        FROM candidate
        WHERE job.id = candidate.id
        RETURNING job.*, candidate.previous_status, candidate.lease_owner AS previous_worker
      ), attempt AS (
        INSERT INTO ops_job_attempts
          (job_id, attempt_number, worker_id, outcome, finished_at)
-       SELECT id, attempt_count, COALESCE(previous_worker, $2), 'cancelled', now()
+       SELECT id, attempt_count, COALESCE(previous_worker, $2), 'cancelled', updated_at
        FROM cancelled
        WHERE previous_status = 'running' AND attempt_count > 0
        ON CONFLICT (job_id, attempt_number) DO NOTHING

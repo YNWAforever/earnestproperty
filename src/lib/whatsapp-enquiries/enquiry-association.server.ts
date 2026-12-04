@@ -74,8 +74,8 @@ export async function associatePortalEnquiry(
     "SELECT to_regprocedure('wa_associate_no_link(uuid,uuid,uuid,jsonb)') IS NOT NULL AS available",
   );
   if (!capability?.available) return review;
-  const [receipt] = await query<{ id: string }>(
-    `SELECT id FROM whatsapp_inbound_receipts
+  const [receipt] = await query<{ id: string; identity_key: string | null }>(
+    `SELECT id,identity_key FROM whatsapp_inbound_receipts
      WHERE app_id=$1 AND channel_id=$2 AND member_id=$3
        AND (identity_key=$4 OR $4='wa-ambiguous:'||id::text)
      ORDER BY received_at DESC,id DESC LIMIT 1`,
@@ -112,7 +112,25 @@ export async function associatePortalEnquiry(
       if (!snapshot) throw error;
     }
   }
-  const refs = snapshot.resolution.map((result) => ({
+  // The original parser retains a review warning for a multi-link message. Recheck
+  // each scoped offering independently when multiplicity is the only conflict.
+  const perProperty =
+    process.env.EP_WA_PROPERTY_FOLLOWUP_ENABLED === "true" &&
+    receipt.identity_key === event.external_message_id;
+  const interpretation = snapshot.interpretation;
+  const matches =
+    perProperty &&
+    interpretation.references.length > 1 &&
+    interpretation.warnings.every((w) =>
+      ["multiple_references", "propertyhk_shape_unverified", "unverified_28hse_shape"].includes(w),
+    )
+      ? await resolvePortalReferences(
+          { ...interpretation, requiresReview: false },
+          { channelId: event.channel_id, at: new Date(event.received_at).toISOString() },
+          makePortalResolutionPorts(query),
+        )
+      : snapshot.resolution;
+  const refs = matches.map((result) => ({
     referenceKey: referenceKey(event.channel_id, result),
     source: result.reference.source,
     scopeId: result.snapshot.scopeId,
@@ -127,7 +145,9 @@ export async function associatePortalEnquiry(
   }));
   if (refs.length === 0) return review;
   const [associated] = await query<{ inquiry_id: string | null }>(
-    "SELECT wa_associate_no_link($1::uuid,$2::uuid,$3::uuid,$4::jsonb) AS inquiry_id",
+    perProperty
+      ? "SELECT wa_associate_property_portal($1::uuid,$2::uuid,$3::uuid,$4::jsonb) AS inquiry_id"
+      : "SELECT wa_associate_no_link($1::uuid,$2::uuid,$3::uuid,$4::jsonb) AS inquiry_id",
     [eventId, receipt.id, snapshot.id, JSON.stringify(refs)],
   );
   return {
