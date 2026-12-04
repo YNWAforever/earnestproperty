@@ -157,9 +157,25 @@ BEGIN
  VALUES(m.id,e.id,picked,false)
  ON CONFLICT(message_id) DO UPDATE SET inquiry_id=EXCLUDED.inquiry_id,association_review=false
   WHERE whatsapp_enquiry_messages.inquiry_id IS NULL;
- UPDATE whatsapp_enquiry_events SET inquiry_id=picked,association_review=false WHERE id=e.id;
+ -- Queue before publishing the association: the intake trigger checks this table and must not
+ -- enqueue the legacy opening job for a message that is already a follow-up.
  PERFORM wa_queue_enquiry_followup(picked,e.id);
+ UPDATE whatsapp_enquiry_events SET inquiry_id=picked,association_review=false WHERE id=e.id;
  RETURN picked;
+END $$;
+
+-- A follow-up already queues its own job. Publishing its association must not also re-enqueue the
+-- legacy opening job, which would hand the enquiry to the older sender.
+CREATE OR REPLACE FUNCTION enquiry_forwarding_intake_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_TABLE_NAME='crm_leads' THEN
+   IF NEW.source='website' THEN PERFORM enquiry_enqueue_forward('website',NEW.id); END IF;
+ ELSIF NEW.inquiry_id IS NOT NULL AND NEW.inquiry_id IS DISTINCT FROM OLD.inquiry_id
+   AND NOT EXISTS(SELECT 1 FROM whatsapp_property_enquiry_events q WHERE q.inquiry_id=NEW.inquiry_id AND q.event_id=NEW.id)
+   AND NOT EXISTS(SELECT 1 FROM whatsapp_enquiry_followup_events f WHERE f.inquiry_id=NEW.inquiry_id AND f.event_id=NEW.id) THEN
+   PERFORM enquiry_enqueue_forward('whatsapp',NEW.inquiry_id,NEW.channel_id);
+ END IF;
+ RETURN NEW;
 END $$;
 
 -- A claimed batch that never produced an attempt is released, and the next pending batch is
