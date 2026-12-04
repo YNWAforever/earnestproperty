@@ -10,4 +10,5 @@ export function forwardingSourceLabel(route: {
   source: string;
   propertyNo?: string | null;
   summary?: string | null;
+  followup?: boolean;
 }): string;

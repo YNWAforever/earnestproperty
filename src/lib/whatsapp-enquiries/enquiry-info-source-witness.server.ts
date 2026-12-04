@@ -153,15 +153,21 @@ export async function loadEnquiryInfoSourceWitness(subject: Subject, query = que
   return witness;
 }
 
-/** Run in the final UPDATE statement AFTER separate policy/identity/subject lock statements. */
-export function enquiryInfoSourceWitnessSql(snapshot: SnapshotSql, propertyEvent = false) {
+/** Run in the final UPDATE statement AFTER separate policy/identity/subject lock statements.
+ * A follow-up resolves from the enquiry and its opening recipients, so its witness is the intake
+ * snapshot rather than the referenced offering of one message. */
+export function enquiryInfoSourceWitnessSql(
+  snapshot: SnapshotSql,
+  propertyEvent = false,
+  followup = false,
+) {
   if (snapshot !== "t.routing_snapshot" && snapshot !== "d.snapshot")
     throw Error("INVALID_SNAPSHOT_SQL");
   return `(SELECT ${snapshot}#>'{sourceWitness,version}'='1'::jsonb
     AND ${snapshot}#>>'{sourceWitness,hash}'=fresh.value->>'hash'
     AND (${snapshot}->>'recipientKind'<>'sales' OR
       ${snapshot}#>>'{sourceWitness,salesHash}'=fresh.value->>'salesHash')
-    FROM LATERAL (SELECT ${sourceHashSql(`(${snapshot}->>'source')`, `(${snapshot}->>'subjectId')::uuid`, ["$9::text", "$10::text", "$11::text"], propertyEvent ? `(${snapshot}->>'triggerEventId')::uuid` : undefined)} AS value) fresh)`;
+    FROM LATERAL (SELECT ${sourceHashSql(`(${snapshot}->>'source')`, `(${snapshot}->>'subjectId')::uuid`, ["$9::text", "$10::text", "$11::text"], propertyEvent && !followup ? `(${snapshot}->>'triggerEventId')::uuid` : undefined)} AS value) fresh)`;
 }
 
 /** A post-resolver fingerprint alone could bless an already stale route. Sandwich the

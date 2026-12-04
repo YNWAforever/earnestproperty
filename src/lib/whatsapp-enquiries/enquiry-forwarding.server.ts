@@ -35,7 +35,7 @@ import {
 } from "./enquiry-forwarding-policy.mjs";
 import { dispatchDetailLink, dispatchSource } from "./dispatch-details.ts";
 import { receptionStatus } from "./dispatch-detail.server.ts";
-import { resolveEnquiryForwarding } from "./enquiry-routing.server.ts";
+import { resolveEnquiryFollowup, resolveEnquiryForwarding } from "./enquiry-routing.server.ts";
 import { forwardingSchemaAvailable } from "./enquiry-forwarding-coverage.server.ts";
 import {
   enquiryInfoSourceWitnessParams,
@@ -59,9 +59,17 @@ export const enquiryForwardPayload = z
     source: z.enum(["website", "whatsapp"]),
     subjectId: z.string().uuid(),
     triggerEventId: z.string().uuid().optional(),
+    followup: z.literal(true).optional(),
   })
-  .strict();
+  .strict()
+  .refine((payload) => payload.followup !== true || payload.source === "whatsapp", {
+    message: "A follow-up forward only exists for a WhatsApp enquiry",
+  })
+  .refine((payload) => payload.followup !== true || !!payload.triggerEventId, {
+    message: "A follow-up forward names the customer message that started its batch",
+  });
 export type EnquiryForwardPayload = z.infer<typeof enquiryForwardPayload>;
+export type FollowupBatch = { batchKey: string; eventIds: string[]; text: string };
 export type ForwardRecipient = {
   key: string;
   kind: "copy" | "manager" | "sales";
@@ -89,6 +97,7 @@ export type ForwardRoute = {
   routeRevision?: number;
   recipients: ForwardRecipient[];
   channelId?: string | null;
+  followup?: boolean;
 };
 type Context = { jobId: string; workerId: string; checkpoint: () => Promise<void> };
 type Deps = {
@@ -101,6 +110,11 @@ type Deps = {
     query: typeof queryRows,
     payload: EnquiryForwardPayload,
   ) => Promise<ForwardRoute | null>;
+  resolveFollowup?: (
+    query: typeof queryRows,
+    payload: EnquiryForwardPayload,
+    batch: FollowupBatch,
+  ) => Promise<ForwardRoute | null>;
 };
 type Summary = { accepted: number; unknown: number; blocked: number; alreadySent: number };
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -111,12 +125,16 @@ const lease = (job = "j") =>
   `${job}.status='running' AND ${job}.lease_owner=$3 AND ${job}.lease_expires_at>clock_timestamp()`;
 const purpose = "t.routing_snapshot->>'purpose'='enquiry_forward'";
 function jobPayloadSql(payload: EnquiryForwardPayload, source: string, subject: string, job = "j") {
+  if (payload.followup === true)
+    return `${job}.payload_version=3 AND ${job}.payload=${source}::jsonb AND ${job}.payload->>'subjectId'=${subject}::text`;
   return payload.triggerEventId
     ? `${job}.payload_version=2 AND ${job}.payload=${source}::jsonb AND ${job}.payload->>'subjectId'=${subject}::text`
     : `${job}.payload_version=1 AND ${job}.payload=jsonb_build_object('source',${source}::text,'subjectId',${subject}::text)`;
 }
 function sourceArgument(payload: EnquiryForwardPayload) {
-  return payload.triggerEventId ? JSON.stringify(payload) : payload.source;
+  return payload.triggerEventId || payload.followup === true
+    ? JSON.stringify(payload)
+    : payload.source;
 }
 const recipientReady = `r.enabled AND r.retired_at IS NULL AND r.permission_granted AND r.permission_ref IS NOT NULL AND r.verified_at IS NOT NULL AND r.verification_ref IS NOT NULL AND r.channel_id=$4 AND r.destination_type='recipient_id' AND r.destination_reference=r.phone AND ((r.kind='copy' AND EXISTS(SELECT 1 FROM enquiry_forwarding_copy_contact() c WHERE c.staff_id=r.staff_id AND c.phone=r.phone)) OR (r.kind<>'copy' AND EXISTS(SELECT 1 FROM staff_users current_staff WHERE current_staff.id=r.staff_id AND current_staff.active AND COALESCE((to_jsonb(current_staff)->>'show_on_website')::boolean,false) AND (enquiry_notification_phone(current_staff.whatsapp)=r.phone OR (r.kind='manager' AND enquiry_notification_phone(current_staff.phone)=r.phone)))))`;
 export {
@@ -151,6 +169,7 @@ function snapshot(
   runtime: StaffNotificationRuntime,
   info: EnquiryInfoDispatchEvidence | null,
   sourceWitness: EnquiryInfoSourceWitness,
+  batch?: FollowupBatch,
 ) {
   return {
     purpose: ENQUIRY_FORWARD_PURPOSE,
@@ -173,6 +192,14 @@ function snapshot(
     info,
     sourceWitness,
     frozenEvidenceHash: info ? enquiryInfoEvidenceHash(info, sourceWitness) : null,
+    ...(batch
+      ? {
+          kind: "followup",
+          followupBatchKey: batch.batchKey,
+          followupEventIds: batch.eventIds,
+          followupText: batch.text,
+        }
+      : {}),
   };
 }
 function routeMatches(route: ForwardRoute | null, frozen: Record<string, unknown>) {
@@ -228,6 +255,40 @@ export async function reconcileEnquiryForwarding(
   return { unknown: rows.length };
 }
 
+/** Claim every message that arrived before this job was due, so a burst becomes one notice.
+ * The claim is stored on the events, which keeps a retry on exactly the same batch. */
+async function claimFollowupBatch(
+  query: typeof queryRows,
+  subjectId: string,
+  triggerEventId: string,
+  jobId: string,
+  runAfter: string,
+): Promise<FollowupBatch | "rate_limited" | null> {
+  const claim = hash([subjectId, jobId]);
+  const [row] = await query(
+    "SELECT batch_key,rate_limited,event_ids FROM wa_claim_enquiry_followup_batch($1::uuid,$2::uuid,$3,$4::timestamptz)",
+    [subjectId, triggerEventId, claim, runAfter],
+  );
+  if (!row) return null;
+  if (row.rate_limited === true) return "rate_limited";
+  const eventIds = (Array.isArray(row.event_ids) ? row.event_ids : []).map(String);
+  if (!eventIds.length) return null;
+  const messages = await query(
+    `SELECT coalesce(nullif(btrim(m.text),''),'［非文字訊息］') AS text
+    FROM whatsapp_enquiry_events e JOIN whatsapp_messages m ON m.id=e.message_id
+    WHERE e.id=ANY(string_to_array($1::text,',')::uuid[]) ORDER BY e.received_at,e.id`,
+    [eventIds.join(",")],
+  );
+  if (!messages.length) return null;
+  const joined = messages.map((message) => String(message.text)).join("\n");
+  const characters = Array.from(joined);
+  return {
+    batchKey: String(row.batch_key),
+    eventIds,
+    text: characters.length > 2000 ? characters.slice(0, 1999).join("").trimEnd() + "…" : joined,
+  };
+}
+
 /** A leased job sends each frozen destination at most once, under a one-use DB permit. */
 export async function dispatchEnquiryForwarding(input: unknown, context: Context, deps: Deps = {}) {
   const payload = enquiryForwardPayload.parse(input);
@@ -244,32 +305,69 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
   const transportFactory = deps.transport ?? createEnquiryInfoTemplateTransport;
   const env = deps.env ?? process.env;
   const resolve = deps.resolve ?? resolveEnquiryForwarding;
+  const resolveFollowup = deps.resolveFollowup ?? resolveEnquiryFollowup;
   const summary: Summary = { accepted: 0, unknown: 0, blocked: 0, alreadySent: 0 };
   await context.checkpoint();
-  const propertyEvent = !!payload.triggerEventId;
-  const propertyPaused = () => propertyEvent && env.EP_WA_PROPERTY_FOLLOWUP_ENABLED !== "true";
+  const followup = payload.followup === true;
+  const propertyEvent = !!payload.triggerEventId && !followup;
+  const paused = () =>
+    (propertyEvent && env.EP_WA_PROPERTY_FOLLOWUP_ENABLED !== "true") ||
+    (followup && env.EP_WA_ENQUIRY_FOLLOWUP_ENABLED !== "true");
   const samePayload = `j.job_type='woztell.enquiry.forward' AND ${jobPayloadSql(payload, "$6", "$7")}`;
   const mine = await query(
-    `SELECT j.id FROM ops_jobs j WHERE j.id=$1::uuid AND j.status='running' AND j.lease_owner=$2 AND j.lease_expires_at>now() AND j.job_type='woztell.enquiry.forward' AND ${jobPayloadSql(payload, "$3", "$4")}`,
+    `SELECT j.id,j.run_after FROM ops_jobs j WHERE j.id=$1::uuid AND j.status='running' AND j.lease_owner=$2 AND j.lease_expires_at>now() AND j.job_type='woztell.enquiry.forward' AND ${jobPayloadSql(payload, "$3", "$4")}`,
     [context.jobId, context.workerId, sourceArgument(payload), payload.subjectId],
   );
   if (!mine.length)
     throw Object.assign(new Error("Forwarding job ownership lost"), { code: "JOB_OWNERSHIP_LOST" });
-  if (propertyPaused()) return { summary: { ...summary, blocked: 1 } };
+  if (paused()) return { summary: { ...summary, blocked: 1 } };
   if (!(await forwardingSchemaAvailable(query)) || !(await enquiryInfoSchemaAvailable(query)))
     return { summary: { ...summary, blocked: 1 } };
   await reconcileEnquiryForwarding(payload, context, query);
-  const resolved = await resolveEnquiryInfoSource(payload, resolve, query);
+  let batch: FollowupBatch | null = null;
+  if (followup) {
+    const scheduled = mine[0]?.run_after;
+    const claimed = await claimFollowupBatch(
+      query,
+      payload.subjectId,
+      String(payload.triggerEventId),
+      context.jobId,
+      scheduled instanceof Date ? scheduled.toISOString() : String(scheduled),
+    );
+    if (claimed === "rate_limited" || !claimed) return { summary: { ...summary, blocked: 1 } };
+    batch = claimed;
+  }
+  const witnessSubject = followup
+    ? { source: payload.source, subjectId: payload.subjectId }
+    : payload;
+  const resolveFor = followup
+    ? (currentQuery: typeof queryRows) =>
+        resolveFollowup(currentQuery, payload, batch as FollowupBatch)
+    : resolve;
+  const resolved = await resolveEnquiryInfoSource(witnessSubject, resolveFor, query);
   const route = resolved?.route;
+  // A batch that could not be prepared is released, so the next message (or settle retry) can
+  // claim it again instead of leaving the customer's text attached but never delivered.
+  const failedFollowup = async () => {
+    if (followup && batch)
+      await query(
+        `UPDATE whatsapp_enquiry_followup_events fe SET batch_key=NULL
+        WHERE fe.inquiry_id=$1::uuid AND fe.batch_key=$2
+          AND NOT EXISTS(SELECT 1 FROM staff_notification_attempts t
+            WHERE t.forwarding_inquiry_id=$1::uuid AND t.routing_snapshot->>'followupBatchKey'=$2)`,
+        [payload.subjectId, batch.batchKey],
+      );
+    return { summary: { ...summary, blocked: 1 } };
+  };
   if (
     !resolved ||
     !route ||
     route.source !== payload.source ||
     route.subjectId !== payload.subjectId
   )
-    return { summary: { ...summary, blocked: 1 } };
+    return failedFollowup();
   const resolveCurrent = async (frozen: Record<string, unknown>) => {
-    const current = await resolveEnquiryInfoSource(payload, resolve, query);
+    const current = await resolveEnquiryInfoSource(witnessSubject, resolveFor, query);
     const captured = parseEnquiryInfoSourceWitness(frozen.sourceWitness);
     return (
       !!current &&
@@ -292,7 +390,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
     !Number.isFinite(Date.parse(String(route.createdAt))) ||
     Date.parse(String(route.createdAt)) < Date.parse(String(copy.enabled_since))
   )
-    return { summary: { ...summary, blocked: 1 } };
+    return failedFollowup();
   const recipients = uniqueForwardingRecipients(route.recipients);
   if (
     !recipients.some(
@@ -306,8 +404,16 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
     throw Error("ENQUIRY_FORWARD_COPY_REQUIRED");
   const existing = await query(
     `SELECT id FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose}
-     ${propertyEvent ? "AND t.routing_snapshot->>'triggerEventId'=$2" : ""} LIMIT 1`,
-    propertyEvent ? [payload.subjectId, payload.triggerEventId] : [payload.subjectId],
+     ${
+       followup
+         ? "AND t.routing_snapshot->>'kind'='followup' AND t.routing_snapshot->>'followupBatchKey'=$2"
+         : propertyEvent
+           ? "AND t.routing_snapshot->>'triggerEventId'=$2"
+           : ""
+     } LIMIT 1`,
+    propertyEvent || followup
+      ? [payload.subjectId, batch?.batchKey ?? payload.triggerEventId]
+      : [payload.subjectId],
   );
   if (!existing.length) {
     const appId = env.WOZTELL_APP_ID,
@@ -335,10 +441,14 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
         phone: recipient.phone,
         staff_id: recipient.staffId,
         attempt_key: hash(
-          propertyEvent ? [key, recipient.phone, payload.triggerEventId] : [key, recipient.phone],
+          followup
+            ? [key, recipient.phone, batch!.batchKey]
+            : propertyEvent
+              ? [key, recipient.phone, payload.triggerEventId]
+              : [key, recipient.phone],
         ),
         snapshot: {
-          ...(propertyEvent ? { triggerEventId: payload.triggerEventId } : {}),
+          ...(payload.triggerEventId ? { triggerEventId: payload.triggerEventId } : {}),
           ...snapshot(
             route,
             recipient,
@@ -347,6 +457,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
               ? await loadEnquiryInfoPhoneEvidence(infoContext, recipient.phone, query)
               : null,
             resolved.witness,
+            followup ? (batch as FollowupBatch) : undefined,
           ),
         },
       })),
@@ -358,7 +469,12 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
          wa_property_destination_covered($1::uuid,t.dispatch_state,t.safe_error,t.routing_snapshot)
          AND (t.forwarding_recipient_id=r.id OR t.routing_snapshot->>'recipientPhone'=d.phone OR t.routing_snapshot->>'staffId'=d.staff_id::text
            OR (d.kind='sales' AND t.routing_snapshot->>'recipientKind'='sales'))))`
-      : "";
+      : followup
+        ? // Only this batch covers a recipient. Earlier batches were separate messages.
+          `AND t.routing_snapshot->>'kind'='followup'
+         AND t.routing_snapshot->>'followupBatchKey'=d.snapshot->>'followupBatchKey'
+         AND wa_property_destination_covered($1::uuid,t.dispatch_state,t.safe_error,t.routing_snapshot)`
+        : "";
     const originalJobKey = `enquiry-forward:whatsapp:${payload.subjectId}`;
     const predecessor = propertyEvent
       ? [
@@ -383,7 +499,16 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
             ],
           },
         ]
-      : [];
+      : followup
+        ? [
+            {
+              // The opening enquiry must reach its recipients first, so the conversation stays in
+              // order. A deferred job retries once that delivery has settled.
+              statement: "SELECT status FROM ops_jobs WHERE idempotency_key=$1 FOR NO KEY UPDATE",
+              params: [originalJobKey],
+            },
+          ]
+        : [];
     const reservations = await transaction(
       [
         { statement: "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", params: [key] },
@@ -395,7 +520,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
             WHEN r.id IS NULL THEN 'recipient_not_configured' WHEN r.phone IS DISTINCT FROM d.phone THEN 'recipient_phone_changed'
             WHEN enquiry_forwarding_is_enabled($4) IS NOT TRUE THEN 'forwarding_disabled'
             WHEN d.snapshot->'info' IS NULL OR d.snapshot->'info'='null'::jsonb THEN 'info_policy_unavailable'
-            WHEN (${enquiryInfoCausalReceiptSql("d.snapshot", propertyEvent)}) IS NOT TRUE THEN 'receipt_not_in_current_cutover'
+            WHEN (${enquiryInfoCausalReceiptSql("d.snapshot", propertyEvent, followup)}) IS NOT TRUE THEN 'receipt_not_in_current_cutover'
             WHEN (${enquiryInfoDispatchEvidenceSql("d.snapshot")}) IS NOT TRUE THEN 'recipient_identity_review_required'
             WHEN (${recipientReady}) IS NOT TRUE OR r.kind IS DISTINCT FROM d.kind OR r.staff_id IS DISTINCT FROM d.staff_id THEN 'recipient_not_ready' END AS reason
         FROM jsonb_to_recordset($5::jsonb) AS d(key text,kind text,phone text,staff_id uuid,attempt_key text,snapshot jsonb)
@@ -425,20 +550,30 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
       ],
       { isolationLevel: "ReadCommitted" },
     );
-    if (propertyEvent && ["queued", "running"].includes(String(reservations[1]?.[0]?.status)))
+    if (
+      (propertyEvent || followup) &&
+      ["queued", "running"].includes(String(reservations[1]?.[0]?.status))
+    )
       throw Object.assign(Error("Waiting for the original enquiry delivery"), {
         code: "JOB_DEFERRED",
       });
   }
   const attempts = await query(
-    `SELECT t.* FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose} ORDER BY (t.routing_snapshot->>'recipientKind'='copy'),t.created_at,t.id`,
-    [payload.subjectId],
+    followup
+      ? `SELECT t.* FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose}
+        AND t.routing_snapshot->>'kind'='followup' AND t.routing_snapshot->>'followupBatchKey'=$2
+        ORDER BY (t.routing_snapshot->>'recipientKind'='copy'),t.created_at,t.id`
+      : `SELECT t.* FROM staff_notification_attempts t WHERE t.${column}=$1::uuid AND ${purpose}
+        AND coalesce(t.routing_snapshot->>'kind','')<>'followup'
+        ORDER BY (t.routing_snapshot->>'recipientKind'='copy'),t.created_at,t.id`,
+    followup ? [payload.subjectId, batch!.batchKey] : [payload.subjectId],
   );
   const blocked = runtimeBlock(runtime, origin);
   if (blocked && attempts.some((t) => t.dispatch_state === "queued")) {
     await query(
-      `UPDATE staff_notification_attempts t SET safe_error=$2,updated_at=now() WHERE t.${column}=$1::uuid AND ${purpose} AND t.dispatch_state='queued'`,
-      [payload.subjectId, blocked],
+      `UPDATE staff_notification_attempts t SET safe_error=$2,updated_at=now() WHERE t.${column}=$1::uuid AND ${purpose} AND t.dispatch_state='queued'
+      ${followup ? "AND t.routing_snapshot->>'kind'='followup' AND t.routing_snapshot->>'followupBatchKey'=$3" : "AND coalesce(t.routing_snapshot->>'kind','')<>'followup'"}`,
+      followup ? [payload.subjectId, blocked, batch!.batchKey] : [payload.subjectId, blocked],
     );
     throw retryableJobError(
       "ENQUIRY_FORWARD_NOT_READY",
@@ -462,7 +597,8 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
     const claim = randomUUID();
     let ownedClaim = claim;
     const frozen = attempt.routing_snapshot as Record<string, unknown>;
-    if ((frozen.triggerEventId ?? undefined) !== payload.triggerEventId) continue;
+    if (followup ? frozen.kind !== "followup" : frozen.kind === "followup") continue;
+    if (!followup && (frozen.triggerEventId ?? undefined) !== payload.triggerEventId) continue;
     const copyStatus =
       frozen.recipientKind === "copy" ? await receptionStatus(String(attempt.id), query) : "";
     const info = parseEnquiryInfoDispatchEvidence(frozen.info);
@@ -476,7 +612,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
       info.channelId === runtime.channelId &&
       info.appId === env.WOZTELL_APP_ID &&
       info.companySenderPhone === normalizePhone(companyPhone());
-    const eligibleSql = `r.id=t.forwarding_recipient_id AND r.version=t.recipient_version AND r.destination_reference=t.destination_reference_snapshot AND r.destination_type=t.routing_snapshot->>'destinationType' AND r.channel_id=t.channel_id_snapshot AND r.phone=t.routing_snapshot->>'recipientPhone' AND ${recipientReady} AND ${enquiryInfoDispatchEvidenceSql("t.routing_snapshot")} AND ${enquiryInfoCausalReceiptSql("t.routing_snapshot", propertyEvent)} AND enquiry_forwarding_is_enabled($4)`;
+    const eligibleSql = `r.id=t.forwarding_recipient_id AND r.version=t.recipient_version AND r.destination_reference=t.destination_reference_snapshot AND r.destination_type=t.routing_snapshot->>'destinationType' AND r.channel_id=t.channel_id_snapshot AND r.phone=t.routing_snapshot->>'recipientPhone' AND ${recipientReady} AND ${enquiryInfoDispatchEvidenceSql("t.routing_snapshot")} AND ${enquiryInfoCausalReceiptSql("t.routing_snapshot", propertyEvent, followup)} AND enquiry_forwarding_is_enabled($4)`;
     const args = [
       attempt.id,
       context.jobId,
@@ -510,7 +646,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
         await context.checkpoint();
         runtime = runtimeOf();
         if (
-          propertyPaused() ||
+          paused() ||
           runtimeBlock(runtime, origin) ||
           templateHash(runtime.template) !== templateHash(frozen.template) ||
           !(await resolveCurrent(frozen))
@@ -534,7 +670,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
         name: String(route.customerName ?? ""),
         source: dispatchSource(
           staffTemplate,
-          forwardingSourceLabel({ source: route.source, propertyNo: route.propertyNo }),
+          forwardingSourceLabel({ source: route.source, propertyNo: route.propertyNo, followup }),
           String(frozen.listingDetails ?? route.listingDetails ?? ""),
           copyStatus,
           route.customerMessage,
@@ -562,7 +698,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
         privateValues: privateValues(env),
         resolvePermit: async (request) => {
           if (
-            propertyPaused() ||
+            paused() ||
             permitConsumed ||
             Object.keys(request).length !== Object.keys(binding).length ||
             !Object.entries(binding).every(
@@ -584,7 +720,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
                 // CAS transfers this one reserved claim into its consumed permit. A second
                 // process with the original operation id cannot cross the I/O boundary.
                 statement: `WITH source_check AS MATERIALIZED (
-                  SELECT ${enquiryInfoSourceWitnessSql("t.routing_snapshot", propertyEvent)} AS matches
+                  SELECT ${enquiryInfoSourceWitnessSql("t.routing_snapshot", propertyEvent, followup)} AS matches
                   FROM staff_notification_attempts t WHERE t.id=$1::uuid
                 ), permit AS (
                   UPDATE staff_notification_attempts t SET claim_id=$8::uuid,updated_at=now()
@@ -605,7 +741,7 @@ export async function dispatchEnquiryForwarding(input: unknown, context: Context
           }
           ownedClaim = consumedClaim;
           permitConsumed = true;
-          return propertyPaused() ? null : Object.freeze({ ...binding });
+          return paused() ? null : Object.freeze({ ...binding });
         },
       });
       result = await transport.sendTemplateByPhone({

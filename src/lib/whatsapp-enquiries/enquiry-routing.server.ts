@@ -29,6 +29,102 @@ const object = (value: unknown): Row =>
 const stamp = (value: unknown) => (value instanceof Date ? value.toISOString() : String(value));
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 
+/**
+ * A later customer message belongs to the enquiry, not to a new offering. Recipients are the
+ * people who already received the opening enquiry, so the conversation stays with the same Sales
+ * and reception copy. Everything is re-read at send time; this resolver only describes the route.
+ */
+export async function resolveEnquiryFollowup(
+  query: EnquiryRoutingQuery,
+  input: { subjectId: string },
+  batch: { text: string },
+): Promise<EnquiryForwardingPlan | null> {
+  if (!uuid(input?.subjectId) || typeof batch?.text !== "string")
+    throw new Error("ENQUIRY_FOLLOWUP_SUBJECT_INVALID");
+  const [inquiry] = await query(
+    `SELECT i.id,i.created_at,i.name,i.phone,i.crm_contact_id,i.conversation_id,i.property_id,
+    i.public_listing_no AS inquiry_public_no,i.requested_staff_id,
+    to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS forwarding_created_at,
+    coalesce(i.name,c.name) AS customer_name,coalesce(i.phone,c.normalized_phone,c.phone) AS customer_phone,
+    w.channel_id,p.status AS property_status,p.deal_type,p.listing_no,p.canonical_property_no,
+    p.title_zh,p.saleable_area,p.gross_area,p.price,p.rent,e.name_zh AS estate_name,
+    pm.public_listing_no AS offering_public_no,
+    (SELECT t.routing_snapshot->>'listingDetails' FROM staff_notification_attempts t
+      WHERE t.forwarding_inquiry_id=i.id AND t.routing_snapshot->>'purpose'='enquiry_forward'
+        AND coalesce(t.routing_snapshot->>'kind','')<>'followup'
+      ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS original_listing_details,
+    (SELECT t.routing_snapshot->>'routingKind' FROM staff_notification_attempts t
+      WHERE t.forwarding_inquiry_id=i.id AND t.routing_snapshot->>'purpose'='enquiry_forward'
+        AND coalesce(t.routing_snapshot->>'kind','')<>'followup'
+      ORDER BY t.created_at DESC,t.id DESC LIMIT 1) AS original_routing_kind
+    FROM inquiries i
+    LEFT JOIN crm_contacts c ON c.id=i.crm_contact_id
+    JOIN whatsapp_conversations w ON w.id=i.conversation_id
+    LEFT JOIN properties p ON p.id=i.property_id
+    LEFT JOIN property_public_members pm ON pm.property_id=p.id
+    LEFT JOIN estates e ON e.id=p.estate_id
+    WHERE i.id=$1::uuid AND i.source='whatsapp' AND i.status NOT IN ('closed','resolved','spam')`,
+    [input.subjectId],
+  );
+  if (!inquiry) return null;
+  const rows = await query(
+    `SELECT DISTINCT ON (r.recipient_key) r.recipient_key,r.kind AS recipient_kind,r.staff_id,r.phone,
+    coalesce(nullif(s.name_zh,''),s.name_en) AS display_name
+    FROM staff_notification_attempts t
+    JOIN enquiry_notification_recipients r ON r.id=t.forwarding_recipient_id
+    LEFT JOIN staff_users s ON s.id=r.staff_id
+    WHERE t.forwarding_inquiry_id=$1::uuid AND t.routing_snapshot->>'purpose'='enquiry_forward'
+      AND coalesce(t.routing_snapshot->>'kind','')<>'followup'
+      AND wa_property_destination_covered($1::uuid,t.dispatch_state,t.safe_error,t.routing_snapshot)
+    ORDER BY r.recipient_key,(t.routing_snapshot->>'recipientKind'='copy'),t.created_at DESC,t.id DESC`,
+    [input.subjectId],
+  );
+  const recipients = rows
+    .map((r) => ({
+      key: String(r.recipient_key),
+      kind: r.recipient_kind as "copy" | "manager" | "sales",
+      staffId: string(r.staff_id),
+      phone: string(r.phone) ?? "",
+      ...(string(r.display_name) ? { displayName: String(r.display_name) } : {}),
+    }))
+    .filter((r) => r.kind === "copy" || r.kind === "manager" || r.kind === "sales")
+    .filter((r) => r.phone);
+  if (!recipients.some((r) => r.kind === "copy")) return null;
+  const propertyId = string(inquiry.property_id);
+  const dealType =
+    inquiry.deal_type === "rent" || inquiry.deal_type === "sale" ? inquiry.deal_type : null;
+  const propertyNo = string(inquiry.offering_public_no) ?? string(inquiry.inquiry_public_no);
+  const routingKind =
+    inquiry.original_routing_kind === "property" ||
+    inquiry.original_routing_kind === "estate" ||
+    inquiry.original_routing_kind === "general"
+      ? inquiry.original_routing_kind
+      : propertyId
+        ? "property"
+        : "general";
+  return {
+    routingKind,
+    routingVersion: "followup-v1",
+    recipients,
+    ...(propertyId ? { propertyId } : {}),
+    ...(propertyNo ? { propertyNo } : {}),
+    ...(dealType ? { dealType } : {}),
+    source: "whatsapp",
+    subjectId: input.subjectId,
+    createdAt: stamp(inquiry.forwarding_created_at ?? inquiry.created_at),
+    customerName: string(inquiry.customer_name),
+    customerPhone: string(inquiry.customer_phone),
+    summary: batch.text,
+    listingDetails:
+      propertyId && inquiry.property_status === "active"
+        ? listingDetails(inquiry)
+        : (string(inquiry.original_listing_details) ?? undefined),
+    customerMessage: batch.text,
+    ...(string(inquiry.channel_id) ? { channelId: String(inquiry.channel_id) } : {}),
+    ...(string(inquiry.conversation_id) ? { conversationId: String(inquiry.conversation_id) } : {}),
+  } as EnquiryForwardingPlan;
+}
+
 export async function enquiryEstateRoutes(
   query: EnquiryRoutingQuery,
 ): Promise<EnquiryEstateRoute[]> {

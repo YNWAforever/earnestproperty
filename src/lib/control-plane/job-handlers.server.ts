@@ -397,6 +397,7 @@ export const woztellEnquiryProcessHandler = registerJobHandler<{ eventId: string
 export const SERVICE_CAPABILITIES = [
   "woztell.enquiry.forward@1",
   "woztell.enquiry.forward@2",
+  "woztell.enquiry.forward@3",
   "woztell.enquiry.forward.reconcile@1",
   "woztell.enquiry.forward.readiness@1",
   "woztell.enquiry.canary.send@1",
@@ -594,6 +595,42 @@ registerJobHandler({
       throw Object.assign(Error("Invalid property enquiry"), { code: "VALIDATION_ERROR" });
     return {
       source: "whatsapp" as const,
+      ...idPayload({ subjectId: input.subjectId }, "subjectId"),
+      ...idPayload({ triggerEventId: input.triggerEventId }, "triggerEventId"),
+    };
+  },
+  async run(payload, context) {
+    if (!context.workerId) throw Error("JOB_LEASE_REQUIRED");
+    const { dispatchEnquiryForwarding } =
+      await import("../whatsapp-enquiries/enquiry-forwarding.server.ts");
+    return dispatchEnquiryForwarding(payload, {
+      jobId: context.jobId,
+      workerId: context.workerId,
+      checkpoint: context.checkpoint,
+    });
+  },
+});
+
+registerJobHandler({
+  jobType: "woztell.enquiry.forward",
+  payloadVersion: 3,
+  parsePayload(input) {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      Object.keys(input).length !== 4 ||
+      !("source" in input) ||
+      input.source !== "whatsapp" ||
+      !("subjectId" in input) ||
+      !("triggerEventId" in input) ||
+      !("followup" in input) ||
+      input.followup !== true
+    )
+      throw Object.assign(Error("Invalid enquiry follow-up"), { code: "VALIDATION_ERROR" });
+    return {
+      source: "whatsapp" as const,
+      followup: true as const,
       ...idPayload({ subjectId: input.subjectId }, "subjectId"),
       ...idPayload({ triggerEventId: input.triggerEventId }, "triggerEventId"),
     };
