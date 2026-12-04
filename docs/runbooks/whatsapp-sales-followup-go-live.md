@@ -111,6 +111,31 @@ Set `EP_WA_STAFF_ALERT_TEMPLATE` during the authorised rollout. For an active in
   parser is still `propertyhk_shape_unverified`.
 - Rollback: unset the canary variables; effects stop applying immediately, no data is rewritten.
 
+### Conversation follow-ups (`EP_WA_ENQUIRY_FOLLOWUP_ENABLED`)
+
+A customer often keeps messaging after the opening enquiry. Once the opening delivery has reached
+its recipients, each later message that belongs to the same enquiry is forwarded again, so Sales
+does not have to open the panel to follow the conversation.
+
+- Turn on only after the migration is applied and a worker advertising
+  `woztell.enquiry.forward@3` is deployed. `EP_WA_ENQUIRY_MODE=active` is still required.
+- Messages are grouped per 45-second window; every message in the window is shown in one notice.
+  A new window starts for messages that arrive after that. At most 20 follow-up notices are sent per
+  enquiry in 24 hours; beyond that the batch is recorded as `rate_limited`, the messages stay in the
+  conversation and no notification is sent.
+- Follow-ups go to exactly the recipients who already received the opening enquiry (Sales/manager
+  plus reception copy). Recipients are re-verified at send time, so a retired destination is
+  suppressed instead of sent.
+- A message joins an enquiry only when the conversation has exactly one open enquiry and it has
+  already been forwarded or is being forwarded. Ambiguous conversations, review flags and explicit
+  new searches keep the previous review path and send nothing.
+- The notice uses the same approved staff template: `查詢來源` reads `WhatsApp 跟進 · <物業編號>`,
+  `查詢內容` carries the new customer text, and the link opens that follow-up's recipient-specific
+  detail page.
+- Rollback: set `EP_WA_ENQUIRY_FOLLOWUP_ENABLED=false`. Association and dispatch stop immediately;
+  already-accepted notices are never replayed and no data is rewritten. Pending events stay attached
+  to their enquiry in the panel.
+
 ## Step 7 — End-to-end verification (one test per source)
 
 For each of: website header CTA, listing CTA via `/w/`, contact form, 28hse, Property.hk — record
