@@ -41,11 +41,33 @@ import {
   companyPhone as configuredCompanyPhone,
   trackedLinksEnabled,
 } from "../whatsapp-enquiries/wa-config.server.ts";
+import {
+  defaultLinkChannel,
+  enabledChannel,
+  multiChannelEnabled,
+  usableWaPhone,
+} from "../whatsapp-enquiries/channels.ts";
+import { listWhatsappChannels } from "./whatsapp-channels.server.ts";
 const fields = `l.id,l.code,v.*,l.created_at`;
 export function companyChannel() {
   const channel = companyChannelId();
   if (!channel || channel.length > 160) throw new Error("WA_COMPANY_CHANNEL_REQUIRED");
   return channel;
+}
+/**
+ * The channel a new link belongs to. With the registry live the admin's choice wins, defaulting to
+ * the link-default channel; without it every link stays on the legacy company channel.
+ */
+export async function resolveLinkChannelId(
+  channelId: string | null | undefined,
+  query = queryRows,
+): Promise<string> {
+  if (!multiChannelEnabled()) return companyChannel();
+  const channels = await listWhatsappChannels(query);
+  if (!channelId) return defaultLinkChannel(channels)?.channelId ?? companyChannel();
+  const channel = enabledChannel(channels, channelId);
+  if (!channel) throw new Error("WA_LINK_CHANNEL_UNAVAILABLE");
+  return channel.channelId;
 }
 export function trackingEnabled() {
   return trackedLinksEnabled();
@@ -240,7 +262,9 @@ export async function saveTrackingLink(
         enabled: false,
       }
     : input;
-  const channel = previous ? String(previous.channel_id) : companyChannel(),
+  const channel = previous
+      ? String(previous.channel_id)
+      : await resolveLinkChannelId(input.channelId),
     id = input.id ?? randomUUID(),
     version = input.id ? (input.expectedVersion ?? 0) + 1 : 1;
   const first: TransactionStatement = input.id
@@ -270,15 +294,16 @@ export async function provisionTrackingLinks(inputs: TrackingLinkInput[], actor:
   admin(actor);
   if (inputs.length < 1 || inputs.length > 50) throw new Error("WA_LINK_BATCH_LIMIT");
   for (const input of inputs) await validateLink(input);
-  const channel = companyChannel(),
-    ids = inputs.map(() => randomUUID());
+  const ids = inputs.map(() => randomUUID());
+  const channels: string[] = [];
+  for (const input of inputs) channels.push(await resolveLinkChannelId(input.channelId));
   const statements = inputs.flatMap((input, i) => [
     {
       statement:
         "INSERT INTO whatsapp_tracking_links(id,code,created_by) VALUES($1::uuid,$2,$3::uuid)",
       params: [ids[i], mintReference(), actor.staffId],
     },
-    versionStatement(ids[i], 1, input, actor, channel),
+    versionStatement(ids[i], 1, input, actor, channels[i]),
   ]);
   await transactionRows(statements);
   return (
@@ -407,7 +432,10 @@ async function trackedRedirectOrThrow(
   if (!shouldMintReference(request)) return new Response(null, { status: 204, headers });
   if (!trackingEnabled() || !/^[A-Za-z0-9_-]{16,64}$/.test(code)) return fallback();
   progress.stage = "config";
-  const channel = companyChannel();
+  const multi = multiChannelEnabled();
+  // Legacy mode keeps the single-channel gate. With the registry live a link resolves by its code
+  // alone and uses the number of the channel it was issued for.
+  const channel = multi ? null : companyChannel();
   // Fixed-size global shards bound arbitrary-code traffic without one hot row.
   // Per-link buckets are created only after a registered enabled link is found.
   progress.stage = "rate";
@@ -426,10 +454,16 @@ async function trackedRedirectOrThrow(
     });
   progress.stage = "link";
   const [row] = await query(
-    `SELECT ${fields} FROM whatsapp_tracking_links l JOIN whatsapp_tracking_link_versions v ON v.link_id=l.id AND v.version=l.current_version WHERE l.code=$1 AND v.enabled AND v.channel_id=$2`,
-    [code, channel],
+    multi
+      ? `SELECT ${fields} FROM whatsapp_tracking_links l JOIN whatsapp_tracking_link_versions v ON v.link_id=l.id AND v.version=l.current_version WHERE l.code=$1 AND v.enabled`
+      : `SELECT ${fields} FROM whatsapp_tracking_links l JOIN whatsapp_tracking_link_versions v ON v.link_id=l.id AND v.version=l.current_version WHERE l.code=$1 AND v.enabled AND v.channel_id=$2`,
+    multi ? [code] : [code, channel],
   );
   if (!row) return fallback();
+  const linkChannel = multi
+    ? enabledChannel(await listWhatsappChannels(query), String(row.channel_id))
+    : null;
+  if (multi && !linkChannel) return fallback();
   let title = "";
   let propertyResponsibleStaffIdAtIntake: string | null = null;
   if (row.property_id) {
@@ -477,7 +511,13 @@ async function trackedRedirectOrThrow(
   progress.stage = "phone";
   // Strict check before the open INSERT: an invalid company phone throws, so the
   // wrapper's catch sends the customer to companyFallbackLocation() with no orphan open.
-  const phone = usableCompanyPhone(configuredCompanyPhone());
+  const phone = multi
+    ? linkChannel!.waPhone
+      ? usableWaPhone(linkChannel!.waPhone)
+      : linkChannel!.isPrimary
+        ? usableCompanyPhone(configuredCompanyPhone())
+        : null
+    : usableCompanyPhone(configuredCompanyPhone());
   if (!phone) throw new Error("WA_COMPANY_PHONE_REQUIRED");
   const reference = mintReference(),
     snapshot = { ...linkDto(row), propertyResponsibleStaffIdAtIntake };
@@ -503,7 +543,7 @@ async function trackedRedirectOrThrow(
       createHash("sha256").update(reference).digest("hex"),
       row.id,
       row.version,
-      channel,
+      multi ? linkChannel!.channelId : channel,
       JSON.stringify({ ...snapshot, ...aliasContext }),
     ],
   );

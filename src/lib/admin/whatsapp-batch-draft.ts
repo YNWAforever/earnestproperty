@@ -11,7 +11,7 @@ const draftRowSchema = z
     placementId: z.string().max(160),
     input: z
       .object({
-        placementSource: z.enum(["website", "28hse", "youtube", "other"]),
+        placementSource: z.enum(["website", "28hse", "propertyhk", "youtube", "other"]),
         entryPointType: z.enum(["sales", "reception"]),
         publicListingNo: z.string().max(160).nullable().optional(),
         propertyId: z.string().uuid().nullable().optional(),

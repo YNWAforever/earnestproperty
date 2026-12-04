@@ -5,7 +5,7 @@ import { canonicalListingCte } from "./public-listing-query.js";
 import type { LinkOfferSelection } from "../admin/whatsapp-link-selection.ts";
 import type { ImportReference } from "../whatsapp-enquiries/link-batch-import.ts";
 
-const source = z.enum(["website", "28hse", "youtube", "other"]);
+const source = z.enum(["website", "28hse", "propertyhk", "youtube", "other"]);
 export const linkImportLookupInput = z
   .object({
     offers: z

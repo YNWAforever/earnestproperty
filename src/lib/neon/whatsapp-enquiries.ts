@@ -5,8 +5,14 @@ const optionalText = z.string().trim().min(1).max(160).nullable().optional();
 export const trackingLinkSchema = z
   .object({
     referenceMappingId: z.string().uuid().nullable().optional(),
-    placementSource: z.enum(["website", "28hse", "youtube", "other"]),
+    placementSource: z.enum(["website", "28hse", "propertyhk", "youtube", "other"]),
     entryPointType: z.enum(["sales", "reception"]),
+    // Registry channel for the new version; null/omitted picks the link-default channel.
+    channelId: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{6,64}$/)
+      .nullable()
+      .optional(),
     publicListingNo: optionalText,
     propertyId: z.string().uuid().nullable().optional(),
     dealType: z.enum(["sale", "rent"]).nullable().optional(),

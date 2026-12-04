@@ -9,6 +9,7 @@ import { EnquiryForwardingSettings } from "@/components/admin/EnquiryForwardingS
 import { HistoricalStaffResend } from "@/components/admin/HistoricalStaffResend";
 import { parseWhatsappSettingsSearch } from "@/components/admin/whatsapp/staff-mapping-wizard-state";
 import { WhatsappServicePolicyEditor } from "@/components/admin/WhatsappServicePolicyEditor";
+import { WhatsappChannelsSettings } from "@/components/admin/whatsapp/WhatsappChannelsSettings";
 import { fetchAdminAgents } from "@/lib/neon/admin-data";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
 
@@ -85,6 +86,7 @@ function WhatsappSettingsWorkspace({ identity }: { identity: string }) {
           </a>
         ) : null}
         {error ? <p role="alert">{error}</p> : null}
+        <WhatsappChannelsSettings />
         <EnquiryForwardingSettings isWorkspaceCurrent={isWorkspaceCurrent} />
         <HistoricalStaffResend isWorkspaceCurrent={isWorkspaceCurrent} />
         {agents.length ? (

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { queryRows } from "./db.server.ts";
 import { CURRENT_PUBLIC_OFFERING_ORDER } from "./public-listing-query.js";
 import type { StaffAccess } from "./auth.server.ts";
-import { companyChannel } from "./whatsapp-enquiries.server.ts";
+import { resolveLinkChannelId } from "./whatsapp-enquiries.server.ts";
 import { mintReference } from "../whatsapp-enquiries/links.ts";
 import { batchPayloadHash, canonicalBatchRows } from "../whatsapp-enquiries/link-batch-policy.ts";
 import type {
@@ -36,13 +36,13 @@ async function authorize(actor: Actor, query = queryRows) {
 }
 
 export async function previewWhatsappLinkBatch(
-  value: { batchId: string; rows: unknown[] },
+  value: { batchId: string; channelId?: string; rows: unknown[] },
   actor: Actor,
   query = queryRows,
 ): Promise<BatchPreview> {
   const batchId = uuid.parse(value.batchId);
   await authorize(actor, query);
-  const channel = companyChannel();
+  const channel = await resolveLinkChannelId(value.channelId, query);
   const rows = canonicalBatchRows(value.rows, channel, 1000);
   const payloadHash = batchPayloadHash(rows);
   const evidence = await query(
@@ -90,7 +90,7 @@ export async function previewWhatsappLinkBatch(
          AND (EXISTS(SELECT 1 FROM whatsapp_tracking_link_placements x WHERE x.link_id=l.id AND x.placement_key=w.placement_key)
            OR (NOT EXISTS(SELECT 1 FROM whatsapp_tracking_link_placements x WHERE x.link_id=l.id)
              AND ((w.d->>'placementSource'='website' AND w.placement_id='website:primary')
-               OR w.d->>'placementSource' IN ('28hse','youtube'))))
+               OR w.d->>'placementSource' IN ('28hse','propertyhk','youtube'))))
      ) candidates ON true`,
     [JSON.stringify(rows), channel],
   );
@@ -153,7 +153,13 @@ export async function previewWhatsappLinkBatch(
 }
 
 export async function commitWhatsappLinkChunk(
-  value: { batchId: string; chunkId: string; previewToken: string; rows: unknown[] },
+  value: {
+    batchId: string;
+    chunkId: string;
+    previewToken: string;
+    channelId?: string;
+    rows: unknown[];
+  },
   actor: Actor,
   query = queryRows,
 ): Promise<CommitChunkResult> {
@@ -161,7 +167,7 @@ export async function commitWhatsappLinkChunk(
     chunkId = uuid.parse(value.chunkId),
     token = uuid.parse(value.previewToken);
   await authorize(actor, query);
-  const channel = companyChannel();
+  const channel = await resolveLinkChannelId(value.channelId, query);
   const rows = canonicalBatchRows(value.rows, channel, 50);
   const chunkHash = batchPayloadHash(rows);
   const codes = Object.fromEntries(rows.map((row) => [row.rowKey, mintReference()]));

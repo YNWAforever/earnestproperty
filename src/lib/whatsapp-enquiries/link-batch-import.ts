@@ -30,7 +30,7 @@ export type ImportReference = {
   staffId: string;
   valid: boolean;
 };
-const SOURCES: ImportSource[] = ["website", "28hse", "youtube", "other"];
+const SOURCES: ImportSource[] = ["website", "28hse", "propertyhk", "youtube", "other"];
 const HEADERS = [
   "public_listing_no",
   "deal_type",
@@ -66,6 +66,16 @@ export function parsePlacementInput(
       const match = url.pathname.match(/^\/(?:buy|rent)\/[^/]+\/property-(\d+)\/?$/i);
       return match ? { placementId: match[1] } : fail("UNRECOGNIZED_URL");
     }
+    if (source === "propertyhk") {
+      if (!["property.hk", "www.property.hk"].includes(url.hostname))
+        return fail("SOURCE_URL_MISMATCH");
+      // Property.hk listing ids are the trailing path segment (or `?id=`); a slug is kept as the
+      // placement id verbatim so an unusual URL still groups deterministically.
+      const candidate =
+        url.searchParams.get("id") ?? url.pathname.split("/").filter(Boolean).pop() ?? "";
+      const match = candidate.match(/^[A-Za-z0-9_-]{1,160}$/);
+      return match ? { placementId: candidate } : fail("UNRECOGNIZED_URL");
+    }
     if (source === "youtube") {
       if (!["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"].includes(url.hostname))
         return fail("SOURCE_URL_MISMATCH");
@@ -90,9 +100,16 @@ export function parsePlacementInput(
 function urlDealType(value: string): "sale" | "rent" | null {
   try {
     const url = new URL(value);
-    if (url.hostname !== "www.28hse.com") return null;
-    if (url.pathname.startsWith("/buy/")) return "sale";
-    if (url.pathname.startsWith("/rent/")) return "rent";
+    if (url.hostname === "www.28hse.com") {
+      if (url.pathname.startsWith("/buy/")) return "sale";
+      if (url.pathname.startsWith("/rent/")) return "rent";
+      return null;
+    }
+    if (["property.hk", "www.property.hk"].includes(url.hostname)) {
+      if (/\/(?:buy|sale)\//i.test(url.pathname)) return "sale";
+      if (/\/(?:rent|lease)\//i.test(url.pathname)) return "rent";
+      return null;
+    }
   } catch {
     // A direct placement ID has no source deal type.
   }

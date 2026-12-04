@@ -3,7 +3,7 @@ import { getRequest } from "@tanstack/react-start/server";
 import { callStaffServerFn } from "./staff-server-fn";
 import { z } from "zod";
 
-const source = z.enum(["website", "28hse", "youtube", "other"]);
+const source = z.enum(["website", "28hse", "propertyhk", "youtube", "other"]);
 const input = z
   .object({
     offers: z

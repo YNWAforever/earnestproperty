@@ -34,11 +34,14 @@ export function WhatsappLinksTable({
   revision,
   staff,
   actorScope,
+  channels = [],
 }: {
   revision: number;
   actorScope: string;
   staff: { id: string; name: string | null; email: string | null }[];
+  channels?: { channelId: string; label: string }[];
 }) {
+  const channelLabels = new Map(channels.map((channel) => [channel.channelId, channel.label]));
   const [draftQ, setDraftQ] = useState("");
   const [filter, setFilter] = useState<LinkPageFilter>({ pageSize: 50 });
   const [cursor, setCursor] = useState<string | undefined>();
@@ -357,6 +360,7 @@ export function WhatsappLinksTable({
             <p className="mt-2 break-all font-mono text-xs">/w/{link.code}</p>
             <p className="mt-1">
               {link.enabled ? "可用" : "停用"} · v{link.version} ·{" "}
+              {channelLabels.get(link.channelId) ?? link.channelId} ·{" "}
               {link.requestedStaffName ?? "總台"}
             </p>
             <LinkCardFacts link={link} />
