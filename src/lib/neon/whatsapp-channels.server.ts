@@ -28,7 +28,8 @@ let availability: boolean | null = null;
 export async function channelsTableAvailable(query = queryRows) {
   if (availability !== null) return availability;
   const [row] = await query(
-    "SELECT to_regclass('public.whatsapp_channels') IS NOT NULL AS available",
+    // Schema-qualified name would miss the isolated-schema test harness; resolve via search_path.
+    "SELECT to_regclass('whatsapp_channels') IS NOT NULL AS available",
   );
   availability = row?.available === true;
   return availability;

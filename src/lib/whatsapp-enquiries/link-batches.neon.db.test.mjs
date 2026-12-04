@@ -186,3 +186,137 @@ test(
     }
   }, neonRun),
 );
+
+test(
+  "multi-channel registry: the chosen channel owns the link version",
+  onDbTarget(async (target) => {
+    const { sql: primary, end } = await isolatedDatabase(target);
+    const schema = "wa_chan_" + randomUUID().replaceAll("-", "");
+    const queryFor =
+      (db) =>
+      async (statement, params = []) => {
+        const results = await db.transaction((tx) => [
+          tx.query("SELECT set_config('search_path',$1,true)", [schema]),
+          tx.query(statement, params),
+        ]);
+        return results[1];
+      };
+    const query = queryFor(primary);
+    const adminId = randomUUID();
+    const admin = { staffId: adminId, roles: ["admin"] };
+    const previous = {
+      multi: process.env.EP_WA_MULTI_CHANNEL_ENABLED,
+      channel: process.env.EP_WA_COMPANY_CHANNEL_ID,
+    };
+    let schemaCreated = false;
+    try {
+      await primary.query("CREATE SCHEMA " + schema);
+      schemaCreated = true;
+      await applyMigrations(primary, schema, MIGRATION_VERSIONS);
+      await query(
+        "INSERT INTO staff_users(id,active,name_zh,name_en) VALUES($1,true,'Admin',null)",
+        [adminId],
+      );
+      await query("INSERT INTO staff_roles(staff_user_id,role) VALUES($1,'admin')", [adminId]);
+      // The migration seeds the production channels; this test owns an isolated synthetic registry.
+      await query("DELETE FROM whatsapp_channels");
+      await query(
+        `INSERT INTO whatsapp_channels(channel_id,app_id,label,enabled,is_primary,is_link_default,sort_order)
+         VALUES('synthetic-company','synthetic-app','Company',true,true,false,0),
+               ('synthetic-sam','synthetic-app','Sam',true,false,true,1),
+               ('synthetic-off','synthetic-app','Off',false,false,false,2)`,
+      );
+      process.env.EP_WA_COMPANY_CHANNEL_ID = "synthetic-company";
+      process.env.EP_WA_MULTI_CHANNEL_ENABLED = "true";
+      const makeRow = () => ({
+        rowKey: randomUUID(),
+        placementId: "LP-7788",
+        input: {
+          placementSource: "propertyhk",
+          entryPointType: "reception",
+          externalListingId: "LP-7788",
+          placementVerified: true,
+          enabled: true,
+        },
+      });
+      const chosen = makeRow();
+      const preview = await previewWhatsappLinkBatch(
+        { batchId: randomUUID(), channelId: "synthetic-sam", rows: [chosen] },
+        admin,
+        query,
+      );
+      assert.equal(preview.rows[0].decision, "create");
+      const committed = await commitWhatsappLinkChunk(
+        {
+          batchId: preview.batchId,
+          chunkId: randomUUID(),
+          previewToken: preview.previewToken,
+          channelId: "synthetic-sam",
+          rows: [chosen],
+        },
+        admin,
+        query,
+      );
+      assert.equal(committed.state, "committed");
+      assert.equal(committed.rows[0].outcome, "created");
+      const [version] = await query(
+        `SELECT v.channel_id,v.placement_source FROM whatsapp_tracking_link_versions v
+           JOIN whatsapp_tracking_links l ON l.id=v.link_id AND l.current_version=v.version`,
+      );
+      assert.equal(version.channel_id, "synthetic-sam");
+      assert.equal(version.placement_source, "propertyhk");
+      // Without an explicit channel the link-default channel wins.
+      const fallback = makeRow();
+      const fallbackPreview = await previewWhatsappLinkBatch(
+        { batchId: randomUUID(), rows: [fallback] },
+        admin,
+        query,
+      );
+      const fallbackCommit = await commitWhatsappLinkChunk(
+        {
+          batchId: fallbackPreview.batchId,
+          chunkId: randomUUID(),
+          previewToken: fallbackPreview.previewToken,
+          rows: [fallback],
+        },
+        admin,
+        query,
+      );
+      assert.equal(fallbackCommit.state, "committed");
+      const channels = await query(
+        "SELECT DISTINCT channel_id FROM whatsapp_tracking_link_versions ORDER BY 1",
+      );
+      assert.deepEqual(
+        channels.map((row) => row.channel_id),
+        ["synthetic-sam"],
+      );
+      // A disabled (or unknown) channel never receives a link.
+      await assert.rejects(
+        previewWhatsappLinkBatch(
+          { batchId: randomUUID(), channelId: "synthetic-off", rows: [makeRow()] },
+          admin,
+          query,
+        ),
+        /WA_LINK_CHANNEL_UNAVAILABLE/,
+      );
+      await assert.rejects(
+        previewWhatsappLinkBatch(
+          { batchId: randomUUID(), channelId: "synthetic-missing", rows: [makeRow()] },
+          admin,
+          query,
+        ),
+        /WA_LINK_CHANNEL_UNAVAILABLE/,
+      );
+    } finally {
+      if (previous.multi === undefined) delete process.env.EP_WA_MULTI_CHANNEL_ENABLED;
+      else process.env.EP_WA_MULTI_CHANNEL_ENABLED = previous.multi;
+      if (previous.channel === undefined) delete process.env.EP_WA_COMPANY_CHANNEL_ID;
+      else process.env.EP_WA_COMPANY_CHANNEL_ID = previous.channel;
+      try {
+        if (schemaCreated) await primary.query("DROP SCHEMA " + schema + " CASCADE");
+      } finally {
+        await end();
+      }
+    }
+  }, neonRun),
+);

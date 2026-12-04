@@ -39,13 +39,13 @@ ON CONFLICT (channel_id) DO NOTHING;
 
 -- Phone cards: EP1 = Sam, EP2 = Terence, EP3 = Tommy. Staff ids are resolved by the operator's
 -- staff record; a later rename never breaks the routing because the channel id is the key.
-UPDATE whatsapp_channels SET wa_phone='85269907544',manager_staff_id='48e258b4-6b1f-4f65-b5e8-2f10a34806ba'
+UPDATE whatsapp_channels SET wa_phone='85269907544',manager_staff_id=(SELECT id FROM staff_users WHERE id='48e258b4-6b1f-4f65-b5e8-2f10a34806ba'::uuid)
  WHERE channel_id='6b10d8512cb53eee3832a2e5'
    AND NOT EXISTS(SELECT 1 FROM whatsapp_channels WHERE wa_phone='85269907544' AND channel_id<>'6b10d8512cb53eee3832a2e5');
-UPDATE whatsapp_channels SET wa_phone='85269943302',manager_staff_id='fb4dfa8f-a892-458b-a4f9-7caf48a4a0a2'
+UPDATE whatsapp_channels SET wa_phone='85269943302',manager_staff_id=(SELECT id FROM staff_users WHERE id='fb4dfa8f-a892-458b-a4f9-7caf48a4a0a2'::uuid)
  WHERE channel_id='6b10dbd1c0089eb1824a5ae0'
    AND NOT EXISTS(SELECT 1 FROM whatsapp_channels WHERE wa_phone='85269943302' AND channel_id<>'6b10dbd1c0089eb1824a5ae0');
-UPDATE whatsapp_channels SET wa_phone='85269984947',manager_staff_id='81206a23-777c-45c0-a2c5-7b53757206ca'
+UPDATE whatsapp_channels SET wa_phone='85269984947',manager_staff_id=(SELECT id FROM staff_users WHERE id='81206a23-777c-45c0-a2c5-7b53757206ca'::uuid)
  WHERE channel_id='6b10dd9c9949586e791a81f4'
    AND NOT EXISTS(SELECT 1 FROM whatsapp_channels WHERE wa_phone='85269984947' AND channel_id<>'6b10dd9c9949586e791a81f4');
 
