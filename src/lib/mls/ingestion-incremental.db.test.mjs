@@ -91,12 +91,15 @@ test(
         "UPDATE properties SET price=777,status='inactive',title_zh='Staff title' WHERE id=$1",
         [property.id],
       );
+      const staff = randomUUID();
+      await q("INSERT INTO staff_users(id,active) VALUES($1,true)", [staff]);
       await q(
-        "INSERT INTO audit_logs(action,subject_type,subject_id,metadata) VALUES('property.status','property',$1,$2),('property.price','property',$1,$3)",
+        "INSERT INTO audit_logs(actor_id,action,subject_type,subject_id,metadata) VALUES($4,'property.status','property',$1,$2),($4,'property.price','property',$1,$3)",
         [
           property.id,
           { before: { status: "active" }, after: { status: "inactive" } },
           { before: { price: 8000000 }, after: { price: 777 } },
+          staff,
         ],
       );
       await q("COMMIT");
