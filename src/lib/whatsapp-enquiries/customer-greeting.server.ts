@@ -81,6 +81,73 @@ export async function queueCustomerGreeting(
   if (queued.length) wakeAfterCommit("service");
 }
 
+/**
+ * Owner-valuation acknowledgements use the same service action and transcript
+ * shape as a greeting, but they are queued for leads that arrived after the
+ * capture freshness window (provider retries are routinely hours late). The
+ * claim therefore proves the current 24-hour window and the stored body instead
+ * of the active-capture greeting target view.
+ */
+export async function reserveOwnerValuationAck(
+  intentId: string,
+  actionId: string,
+  job: { jobId: string; workerId: string } | undefined,
+  transaction = transactionRows,
+) {
+  if (!job) throw new Error("JOB_OWNERSHIP_LOST");
+  const result = await transaction([
+    {
+      statement: `SELECT w.id FROM whatsapp_conversations w JOIN whatsapp_outbound_intents o ON o.conversation_id=w.id WHERE o.id=$1::uuid FOR UPDATE OF w`,
+      params: [intentId],
+    },
+    {
+      statement: `SELECT c.id FROM crm_contacts c JOIN whatsapp_conversations w ON w.contact_id=c.id JOIN whatsapp_outbound_intents o ON o.conversation_id=w.id WHERE o.id=$1::uuid FOR UPDATE OF c`,
+      params: [intentId],
+    },
+    {
+      statement: `WITH claim AS MATERIALIZED (
+      SELECT o.id,
+        (o.payload->>'ownerValuationAck'='true'
+         AND o.payload->>'memberId'=w.woztell_member_id
+         AND o.payload->>'channelId'=w.channel_id
+         AND NULLIF(o.payload->>'text','') IS NOT NULL AND m.text=o.payload->>'text'
+         AND w.last_inbound_at>=now()-interval '24 hours'
+         AND i.first_human_response_at IS NULL
+         AND i.status NOT IN ('closed','resolved','spam')
+         AND NOT c.opted_out_whatsapp
+         AND NOT EXISTS(SELECT 1 FROM crm_contact_identity_reviews v WHERE v.conversation_id=w.id AND v.reason='whatsapp_identity_conflict' AND v.status='open')
+         AND NOT EXISTS(SELECT 1 FROM whatsapp_outbound_intents other WHERE other.conversation_id=o.conversation_id AND other.id<>o.id AND other.state IN ('dispatching','unknown'))
+        ) AS allowed
+      FROM whatsapp_outbound_intents o
+      JOIN whatsapp_service_actions a ON a.id=o.service_action_id AND a.outbound_intent_id=o.id
+      JOIN inquiries i ON i.id=a.inquiry_id
+      JOIN whatsapp_conversations w ON w.id=o.conversation_id
+      JOIN crm_contacts c ON c.id=w.contact_id
+      JOIN whatsapp_messages m ON m.id=o.message_id
+      JOIN ops_jobs j ON j.id=$3::uuid AND j.job_type='woztell.reply.deliver' AND j.payload_version=2 AND j.payload->>'actionId'=a.id::text
+      WHERE o.id=$1::uuid AND a.id=$2::uuid AND a.purpose='customer_greeting' AND o.kind='text' AND o.actor_type='service'
+        AND j.status='running' AND j.lease_owner=$4 AND j.lease_expires_at>clock_timestamp()
+    ), reserved AS (
+      UPDATE whatsapp_outbound_intents o SET state=CASE WHEN o.state='dispatching' THEN 'unknown' WHEN c.allowed THEN 'dispatching' ELSE 'cancelled' END,
+        error=CASE WHEN o.state='dispatching' THEN 'WOZTELL_DELIVERY_UNKNOWN' WHEN NOT c.allowed THEN 'owner_valuation_ack_no_longer_eligible' END,
+        dispatch_started_at=COALESCE(o.dispatch_started_at,CASE WHEN c.allowed THEN now() END),updated_at=now()
+      FROM claim c WHERE o.id=c.id AND o.state IN ('queued','dispatching') RETURNING o.*
+    ), transcript AS (UPDATE whatsapp_messages m SET status=r.state,error=r.error FROM reserved r WHERE m.id=r.message_id),
+    action AS (UPDATE whatsapp_service_actions a SET state=CASE WHEN r.state='cancelled' THEN 'suppressed' ELSE r.state END,block_reason=r.error,updated_at=now() FROM reserved r WHERE a.id=r.service_action_id)
+    SELECT payload->>'channelId' AS channel,payload->>'memberId' AS member,payload->>'text' AS body FROM reserved WHERE state='dispatching'`,
+      params: [intentId, actionId, job.jobId, job.workerId],
+    },
+  ]);
+  const row = result[2][0];
+  return row
+    ? {
+        channelId: String(row.channel),
+        memberId: String(row.member),
+        response: [{ type: "TEXT", text: String(row.body) }],
+      }
+    : null;
+}
+
 export async function reserveCustomerGreeting(
   intentId: string,
   actionId: string,

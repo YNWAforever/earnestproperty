@@ -178,12 +178,13 @@ async function actionContext(id: string, p: ServicePorts) {
  ${identityReviewOpenSql("w.id")} AS identity_review_open,
  p.version,p.status AS policy_status,p.rules,p.copy_version,p.approved_by,p.effective_at,g.ended_at,
  e.occurred_at,e.received_at,e.timing,e.identity_quality,
- r.state AS assignment_state,r.desired_staff_id,w.confirmed_staff_id,
+ r.state AS assignment_state,r.desired_staff_id,w.confirmed_staff_id,oi.payload->>'ownerValuationAck' AS owner_valuation_ack,
  EXISTS(SELECT 1 FROM staff_users u JOIN staff_roles role ON role.staff_user_id=u.id WHERE u.id=r.desired_staff_id AND u.active AND role.role IN ('admin','manager')) AS manager_active
  FROM whatsapp_service_actions a LEFT JOIN whatsapp_service_surveys s ON s.id=a.survey_id JOIN inquiries i ON i.id=a.inquiry_id
  JOIN whatsapp_conversations w ON w.id=i.conversation_id JOIN crm_contacts c ON c.id=w.contact_id
  JOIN whatsapp_service_policies p ON p.id=a.policy_id JOIN whatsapp_enquiry_activations g ON g.id=a.activation_id
  JOIN whatsapp_enquiry_events e ON e.message_id=i.intake_message_id AND e.inquiry_id=i.id
+ LEFT JOIN whatsapp_outbound_intents oi ON oi.id=a.outbound_intent_id
  LEFT JOIN whatsapp_assignment_requests r ON r.id=s.manager_assignment_id WHERE a.id=$1::uuid`,
     [id],
   );
@@ -325,10 +326,15 @@ export async function deliverServiceAction(
   const r = await actionContext(id, p);
   if (!r?.outbound_intent_id) return { dispatched: 0 };
   if (r.purpose === "customer_greeting") {
-    const { reserveCustomerGreeting } = await import("./customer-greeting.server.ts");
+    const { reserveCustomerGreeting, reserveOwnerValuationAck } =
+      await import("./customer-greeting.server.ts");
+    const ownerValuationAck = r.owner_valuation_ack === "true";
     return deliverOutboundIntent(String(r.outbound_intent_id), {
       checkpoint: context.checkpoint,
-      begin: (intent) => reserveCustomerGreeting(intent, id, context.job, p.transaction),
+      begin: (intent) =>
+        ownerValuationAck
+          ? reserveOwnerValuationAck(intent, id, context.job, p.transaction)
+          : reserveCustomerGreeting(intent, id, context.job, p.transaction),
       send: transport?.send,
       finish: async (intent, outcome) => {
         await finishOutboundIntent(intent, outcome, p.transaction);
