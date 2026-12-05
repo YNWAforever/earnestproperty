@@ -41,10 +41,12 @@
 
 新頻道收到查詢時，通知仍然由**公司主線**發出：Sales／經理 copy 收件人同已核准模板完全不變，唔需要逐頻道 arm／provider proof／模板。
 
+- **模板**：`staff_enquiry_followup`（Utility，`zh_HK`）已喺所有頻道可用；生產嘗試全部用呢個模板，由公司主線 `6ad6c56645bc37e79936664a` 發出。
 - 卡頻道嘅收據會 fallback 用主線嘅 armed policy（`enquiry_info_head` / `enquiry_info_latest_arm`），所以 `enquiry_forwarding_is_enabled(<卡頻道>)` 成立。
 - 證據鏈仍然係主線 (app, channel)；causal guards 只要求來源事件係「主線頻道或已登記＋啟用頻道」。
-- 上線次序：套用 `20261205110000_whatsapp_card_channel_forwarding.sql` → `EP_WA_MULTI_CHANNEL_ENABLED=true` → 用測試號碼向每個新頻道發訊息，確認 Sales／經理收到通知、後台 enquiry 有 channel 標示。
+- 上線次序：套用 `20261205110000_whatsapp_card_channel_forwarding.sql`（已套用）→ `EP_WA_MULTI_CHANNEL_ENABLED=true` → 用測試號碼向每個新頻道發訊息，確認 Sales／經理收到通知、後台 enquiry 有 channel 標示。
 - 停用個別頻道（`enabled=false`）後，該頻道嘅新 enquiry 唔會再派單；已排隊嘅 attempt 會按現有 lease 規則完成或抑制。
+- 如果將來想改為「由收訊頻道自己發出通知」：模板已具備，但仍要改 `enquiry_notification_recipients` 主鍵模型（每頻道一套收件人）同逐頻道 arm／readiness，屬另一個 migration。
 
 ## Phase 3 — 自動回覆／客服 bot
 
