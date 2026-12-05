@@ -157,6 +157,12 @@ export async function observeEnquiryEvent(
   if (mode === "active" && process.env.VERCEL_ENV === "production") {
     const { queueCustomerGreeting } = await import("./customer-greeting.server.ts");
     await queueCustomerGreeting(eventId, query);
+    const { maybeHandleOwnerValuation } = await import("./owner-valuation.server.ts");
+    try {
+      await maybeHandleOwnerValuation(eventId, query, { mode });
+    } catch {
+      // The owner-lead rule is an add-on: a failure must never strand the enquiry observation job.
+    }
   }
   const rows = await query(
     `UPDATE whatsapp_enquiry_events SET processing_state=$2,processed_at=COALESCE(processed_at,now())

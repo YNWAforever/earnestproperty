@@ -53,6 +53,9 @@ test("no source, script, worker or migration spells the alert job type outside t
     // Display-only: staff-facing job labels. It holds the type strings as lookup keys and
     // enqueues nothing.
     "src/lib/admin/job-labels.ts",
+    // FX-02/FX-09 extension (2026-12-05): an owner-valuation WhatsApp lead is live intake,
+    // so this module enqueues the same alert job for it. Backfills and imports still never do.
+    "src/lib/whatsapp-enquiries/owner-valuation.server.ts",
   ]);
   const offenders = sourceFiles(
     ["src", "scripts", "workers", "neon/migrations"],
