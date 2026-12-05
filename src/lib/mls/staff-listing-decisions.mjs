@@ -1,7 +1,10 @@
 import { normalizeDecimal } from "./ingestion-contract.mjs";
 
 // Current index and detail captures carry observation times, never an effective time
-// for a specific price or status change. They cannot supersede a confirmed staff decision.
+// for a specific price or status change. They cannot supersede a confirmed staff
+// decision. A status row written by the pipeline itself (absence review, operator
+// publication) has no staff actor, so a returning source ad may supersede it; without
+// that distinction a delisted advert could never be relisted.
 export async function readStaffListingDecisions(q, propertyId) {
   const rows = await q(
     `WITH target AS (
@@ -18,6 +21,7 @@ export async function readStaffListingDecisions(q, propertyId) {
     FROM audit_logs a CROSS JOIN target t CROSS JOIN LATERAL
       (VALUES ('status'),(CASE t.deal WHEN 'rent' THEN 'rent' ELSE 'price' END)) field(name)
     WHERE (a.action IN ('property.status','property.price','property.rent','property.update')
+      AND a.actor_id IS NOT NULL
       AND a.subject_id IN (SELECT id FROM members) AND a.metadata->'after' ? field.name
       AND a.metadata->'before'->field.name IS DISTINCT FROM a.metadata->'after'->field.name)
       OR (a.action='property.manage' AND a.metadata->>'propertyNo'=t.public_listing_no

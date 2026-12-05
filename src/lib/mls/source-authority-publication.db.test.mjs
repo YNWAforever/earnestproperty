@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { hashPayload } from "./ingestion-contract.mjs";
 import { SOURCE_28HSE } from "./source-contract.mjs";
@@ -453,12 +454,15 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
           rent: 19000,
           status: "offline",
         });
+        const staff = randomUUID();
+        await q("INSERT INTO staff_users(id) VALUES($1)", [staff]);
         await q(
-          "INSERT INTO audit_logs(action,subject_type,subject_id,metadata) VALUES('property.price','property',$1,$2),('property.status','property',$1,$3)",
+          "INSERT INTO audit_logs(actor_id,action,subject_type,subject_id,metadata) VALUES($4,'property.price','property',$1,$2),($4,'property.status','property',$1,$3)",
           [
             target.id,
             { before: { rent: 21000 }, after: { rent: 19000 } },
             { before: { status: "active" }, after: { status: "offline" } },
+            staff,
           ],
         );
         const capture = authorityCapture([
@@ -910,6 +914,79 @@ test("owned PostgreSQL source authority reconciles accepted native observations 
         assert.equal(observation.captured_at, base + ".123002Z");
       },
     );
+
+    await t.test(
+      "a pipeline absence delisting without a staff actor cannot block a returning ad",
+      async () => {
+        const target = await seedProperty("A910018");
+        await adminWrite(async (write) => {
+          await write("UPDATE properties SET status='offline' WHERE id=$1", [target.id]);
+          await write(
+            `INSERT INTO audit_logs(actor_id,action,subject_type,subject_id,metadata)
+             VALUES(NULL,'property.status','property',$1,$2::jsonb)`,
+            [
+              target.id,
+              JSON.stringify({
+                deal: "sale",
+                field: "status",
+                before: { status: "active" },
+                after: { status: "offline" },
+                reason: "官網未見同號同類別放盤，建議下架",
+                batch_id: "inventory-review-test",
+              }),
+            ],
+          );
+        });
+        const capture = authorityCapture([{ id: "9100018", ref: "A910018" }]);
+        const receipt = await accept(capture);
+        const report = await reconcileSourceAuthority(
+          client,
+          capture.payload,
+          options(capture, receipt),
+        );
+        assert.equal(
+          report.held.filter((item) => item.reason === "staff_listing_decision_conflict").length,
+          0,
+        );
+        assert.equal(report.published.length, 1);
+        assert.equal(report.published[0].propertyNo, "A910018");
+      },
+    );
+
+    await t.test("a staff-recorded offline decision still holds a returning ad", async () => {
+      const staff = randomUUID();
+      await q("INSERT INTO staff_users(id) VALUES($1)", [staff]);
+      const target = await seedProperty("A910021");
+      await adminWrite(async (write) => {
+        await write("UPDATE properties SET status='offline' WHERE id=$1", [target.id]);
+        await write(
+          `INSERT INTO audit_logs(actor_id,action,subject_type,subject_id,metadata)
+           VALUES($3,'property.status','property',$1,$2::jsonb)`,
+          [
+            target.id,
+            JSON.stringify({
+              deal: "sale",
+              field: "status",
+              before: { status: "active" },
+              after: { status: "offline" },
+              reason: "同事確認暫停出租",
+            }),
+            staff,
+          ],
+        );
+      });
+      const capture = authorityCapture([{ id: "9100021", ref: "A910021" }]);
+      const receipt = await accept(capture);
+      const report = await reconcileSourceAuthority(
+        client,
+        capture.payload,
+        options(capture, receipt),
+      );
+      assert.equal(report.published.length, 0);
+      assert.equal(report.held[0].reason, "staff_listing_decision_conflict");
+      assert.deepEqual(report.held[0].fields, ["status"]);
+      assert.equal((await byRef("A910021"))[0].status, "offline");
+    });
 
     assert.ok(AUTHORITY_NOW > Date.parse("2026-11-14T03:00:00Z"));
   });
