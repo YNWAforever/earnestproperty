@@ -5,7 +5,7 @@ import type { TrackingLinkInput } from "../neon/whatsapp-enquiries.types.ts";
 export const batchTrackingInput = z
   .object({
     referenceMappingId: z.string().uuid().nullable().optional(),
-    placementSource: z.enum(["website", "28hse", "youtube", "other"]),
+    placementSource: z.enum(["website", "28hse", "propertyhk", "youtube", "other"]),
     entryPointType: z.enum(["sales", "reception"]),
     publicListingNo: z.string().trim().min(1).max(160).nullable().optional(),
     propertyId: z.string().uuid().nullable().optional(),
@@ -51,7 +51,10 @@ export function canonicalBatchRow(value: unknown, channelId: string): CanonicalB
     throw new Error("WA_LINK_OFFER_CONTEXT_REQUIRED");
   if (input.entryPointType === "reception" && input.propertyId)
     throw new Error("WA_LINK_RECEPTION_CONTEXT_CONFLICT");
-  if (input.placementSource === "28hse" && input.externalListingId !== row.placementId)
+  if (
+    (input.placementSource === "28hse" || input.placementSource === "propertyhk") &&
+    input.externalListingId !== row.placementId
+  )
     throw new Error("WA_LINK_PLACEMENT_ID_MISMATCH");
   if (input.placementSource === "youtube" && input.videoId !== row.placementId)
     throw new Error("WA_LINK_PLACEMENT_ID_MISMATCH");

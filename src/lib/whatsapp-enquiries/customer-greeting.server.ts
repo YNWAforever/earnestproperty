@@ -3,29 +3,58 @@ import { randomUUID } from "node:crypto";
 import { queryRows, transactionRows } from "../neon/db.server.ts";
 import { wakeAfterCommit } from "../control-plane/job-wake.server.ts";
 import { companyChannelId, providerChannelId } from "./wa-config.server.ts";
+import { enabledChannel, multiChannelEnabled } from "./channels.ts";
 
-/** Preview deployments can share a database, so only the production webhook may start a greeting. */
-export function customerGreetingScope(env = process.env) {
-  const channel = companyChannelId(env);
+/**
+ * Preview deployments can share a database, so only the production webhook may start a greeting.
+ * `channel` is the card channel that received the message; the legacy call site passes none and
+ * keeps the single-company-channel check.
+ */
+export function customerGreetingScope(env = process.env, channel: string | null = null) {
+  const configured = channel ?? companyChannelId(env);
   if (
     env.VERCEL_ENV !== "production" ||
     env.WOZTELL_ENABLED !== "true" ||
     env.EP_WA_ENQUIRY_MODE !== "active" ||
     !env.WOZTELL_APP_ID ||
     !env.EP_WA_ACTIVATION_ID ||
-    !channel ||
-    channel !== providerChannelId(env)
+    !configured ||
+    (!channel && configured !== providerChannelId(env))
   )
     return null;
-  return { app: env.WOZTELL_APP_ID, channel, generation: env.EP_WA_ACTIVATION_ID };
+  return { app: env.WOZTELL_APP_ID, channel: configured, generation: env.EP_WA_ACTIVATION_ID };
+}
+
+/** The registry channel that received the event, when its service automation is on. */
+async function automationChannelForEvent(eventId: string, query: typeof queryRows) {
+  if (!multiChannelEnabled()) return null;
+  const [event] = await query("SELECT channel_id FROM whatsapp_enquiry_events WHERE id=$1::uuid", [
+    eventId,
+  ]);
+  if (!event) return null;
+  const { listWhatsappChannels } = await import("../neon/whatsapp-channels.server.ts");
+  const channel = enabledChannel(await listWhatsappChannels(query), String(event.channel_id));
+  return channel?.serviceAutomation ? channel.channelId : null;
 }
 
 /** One service action, transcript, intent and leased delivery job commit together. */
 export async function queueCustomerGreeting(
   eventId: string,
   query = queryRows,
-  scope = customerGreetingScope(),
+  /** Explicit scope for tests; undefined resolves the event's registry channel. */
+  explicitScope?: ReturnType<typeof customerGreetingScope> | null,
 ) {
+  let scope: ReturnType<typeof customerGreetingScope>;
+  if (explicitScope === undefined) {
+    const automationChannel = await automationChannelForEvent(eventId, query);
+    scope = multiChannelEnabled()
+      ? automationChannel
+        ? customerGreetingScope(process.env, automationChannel)
+        : null
+      : customerGreetingScope();
+  } else {
+    scope = explicitScope;
+  }
   if (!scope) return;
   const queued = await query(
     `WITH target AS MATERIALIZED (
@@ -57,9 +86,30 @@ export async function reserveCustomerGreeting(
   actionId: string,
   job: { jobId: string; workerId: string } | undefined,
   transaction = transactionRows,
-  scope = customerGreetingScope(),
+  /** Tests may pin the scope; undefined resolves it from the intent's channel. */
+  scope?: ReturnType<typeof customerGreetingScope>,
 ) {
   if (!job) throw new Error("JOB_OWNERSHIP_LOST");
+  let effective = scope;
+  if (effective === undefined) {
+    if (multiChannelEnabled()) {
+      const intentRows = await transaction([
+        {
+          statement:
+            "SELECT payload->>'channelId' AS channel FROM whatsapp_outbound_intents WHERE id=$1::uuid",
+          params: [intentId],
+        },
+      ]);
+      const intentChannel = intentRows[0]?.[0]?.channel;
+      effective = customerGreetingScope(
+        process.env,
+        typeof intentChannel === "string" && intentChannel ? intentChannel : null,
+      );
+    } else {
+      effective = customerGreetingScope();
+    }
+  }
+  const claimScope = effective;
   const result = await transaction([
     {
       statement: `SELECT w.id FROM whatsapp_conversations w JOIN whatsapp_outbound_intents o ON o.conversation_id=w.id WHERE o.id=$1::uuid FOR UPDATE OF w`,
@@ -93,9 +143,9 @@ export async function reserveCustomerGreeting(
         actionId,
         job.jobId,
         job.workerId,
-        scope?.app ?? null,
-        scope?.channel ?? null,
-        scope?.generation ?? null,
+        claimScope?.app ?? null,
+        claimScope?.channel ?? null,
+        claimScope?.generation ?? null,
       ],
     },
   ]);

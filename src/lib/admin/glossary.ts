@@ -113,6 +113,7 @@ export const ASSIGNMENT_STATE_LABELS: Record<string, string> = {
 export const PLACEMENT_SOURCE_LABELS: Record<string, string> = {
   website: "網站",
   "28hse": "28Hse",
+  propertyhk: "Property.hk",
   youtube: "YouTube",
   unknown: "來源未記錄",
   other: "其他",

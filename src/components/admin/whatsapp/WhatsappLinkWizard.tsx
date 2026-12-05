@@ -43,6 +43,7 @@ export function WhatsappLinkWizard({
   seed,
   agents,
   actorScope,
+  channels = [],
   onCreated,
   seedScope,
   onSeedConsumed,
@@ -51,17 +52,34 @@ export function WhatsappLinkWizard({
   seed: LinkOfferSelection[];
   agents: Staff[];
   actorScope: string;
+  /** Registry channels; the selector only appears when there is more than one. */
+  channels?: {
+    channelId: string;
+    label: string;
+    waPhone: string | null;
+    isLinkDefault?: boolean;
+  }[];
   onCreated: () => void;
   seedScope?: string;
   onSeedConsumed?: () => void;
   isWorkspaceCurrent?: () => boolean;
 }) {
   const isCurrent = useWorkspaceCurrent(isWorkspaceCurrent);
+  const [channelId, setChannelId] = useState(
+    () =>
+      channels.find((channel) => channel.isLinkDefault)?.channelId ?? channels[0]?.channelId ?? "",
+  );
+  useEffect(() => {
+    if (channelId || !channels.length) return;
+    setChannelId(
+      channels.find((channel) => channel.isLinkDefault)?.channelId ?? channels[0]!.channelId,
+    );
+  }, [channels, channelId]);
   const api = {
     preview: (input: Parameters<typeof previewWhatsappLinkBatch>[0]) =>
-      previewWhatsappLinkBatch(input, isCurrent),
+      previewWhatsappLinkBatch({ ...input, ...(channelId ? { channelId } : {}) }, isCurrent),
     commit: (input: Parameters<typeof commitWhatsappLinkChunk>[0]) =>
-      commitWhatsappLinkChunk(input, isCurrent),
+      commitWhatsappLinkChunk({ ...input, ...(channelId ? { channelId } : {}) }, isCurrent),
     read: (batchId: string) => getWhatsappLinkBatchResult(batchId, isCurrent),
   };
   const [step, setStep] = useState(1);
@@ -527,6 +545,25 @@ export function WhatsappLinkWizard({
         第 {step}／5 步：
         {["選擇樓盤", "來源與投放", "跟進路線", "預覽核對", "提交與結果"][step - 1]}
       </p>
+      {channels.length > 1 ? (
+        <label className="flex flex-wrap items-center gap-2 text-sm">
+          頻道
+          <select
+            className={nativeFieldClassName}
+            value={channelId}
+            onChange={(event) => setChannelId(event.target.value)}
+            // A preview/commit is bound to one channel; switching mid-batch would orphan the rows.
+            disabled={busy || Boolean(progress)}
+          >
+            {channels.map((channel) => (
+              <option key={channel.channelId} value={channel.channelId}>
+                {channel.label}
+                {channel.waPhone ? ` · ${channel.waPhone}` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       {error ? (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -721,7 +758,7 @@ export function WhatsappLinkWizard({
             <>
               <fieldset className="flex flex-wrap gap-3">
                 <legend className="font-medium">刊登來源（可多選）</legend>
-                {(["website", "28hse", "youtube", "other"] as const).map((option) => (
+                {(["website", "28hse", "propertyhk", "youtube", "other"] as const).map((option) => (
                   <label key={option} className="flex items-center gap-1 text-sm">
                     <input
                       type="checkbox"

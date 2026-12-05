@@ -4,10 +4,19 @@ import { callStaffServerFn } from "./staff-server-fn";
 import { z } from "zod";
 import { batchRowSchema } from "../whatsapp-enquiries/link-batch-policy";
 
+// Optional: with the channel registry live the wizard sends the channel the whole batch is for.
+const channelId = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{6,64}$/)
+  .optional();
 const preview = createServerFn({ method: "POST" })
   .inputValidator(
     z
-      .object({ batchId: z.string().uuid(), rows: z.array(batchRowSchema).min(1).max(1000) })
+      .object({
+        batchId: z.string().uuid(),
+        channelId,
+        rows: z.array(batchRowSchema).min(1).max(1000),
+      })
       .strict(),
   )
   .handler(async ({ data }) => {
@@ -24,6 +33,7 @@ const commit = createServerFn({ method: "POST" })
         batchId: z.string().uuid(),
         chunkId: z.string().uuid(),
         previewToken: z.string().uuid(),
+        channelId,
         rows: z.array(batchRowSchema).min(1).max(50),
       })
       .strict(),
@@ -47,6 +57,7 @@ const read = createServerFn({ method: "GET" })
 export const previewWhatsappLinkBatch = async (
   data: {
     batchId: string;
+    channelId?: string;
     rows: z.infer<typeof batchRowSchema>[];
   },
   isWorkspaceCurrent?: () => boolean,
@@ -56,6 +67,7 @@ export const commitWhatsappLinkChunk = async (
     batchId: string;
     chunkId: string;
     previewToken: string;
+    channelId?: string;
     rows: z.infer<typeof batchRowSchema>[];
   },
   isWorkspaceCurrent?: () => boolean,

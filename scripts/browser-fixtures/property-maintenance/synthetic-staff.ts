@@ -406,3 +406,23 @@ export const confirmStaffTestReceipt = async (input: { attemptId: string }) => {
   saved.evidenceSource = "manual_confirmation";
   localStorage.setItem("staff-fixture-attempts", JSON.stringify(rows));
 };
+
+// Channel registry: the browser fixture never touches the real server functions.
+export const listAdminWhatsappChannels = async () => [
+  {
+    channelId: "600000000000000000000101",
+    appId: "synthetic-app",
+    label: "Synthetic 1",
+    waPhone: "85269907544",
+    managerStaffId: null,
+    enabled: true,
+    isPrimary: true,
+    isLinkDefault: true,
+    serviceAutomation: true,
+    sortOrder: 0,
+  },
+];
+export const updateAdminWhatsappChannel = async (input: { channelId?: string }) => {
+  call("update-channel", input);
+  return (await listAdminWhatsappChannels())[0];
+};

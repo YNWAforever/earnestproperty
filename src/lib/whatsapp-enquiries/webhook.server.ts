@@ -3,8 +3,17 @@ import {
   normalizeWoztellEvent,
   verifyWoztellSignature,
   woztellConfig,
+  type NormalizedWoztellEvent,
 } from "../woztell/woztell.server.ts";
 import { ingestWoztellEvent } from "../woztell/woztell-ingest.server.ts";
+import {
+  channelSecretFor,
+  enabledChannel,
+  multiChannelEnabled,
+  parseChannelSecrets,
+  type WhatsappChannel,
+} from "./channels.ts";
+import { listWhatsappChannels } from "../neon/whatsapp-channels.server.ts";
 import { createHash } from "node:crypto";
 import { enquiryMode } from "./contracts.ts";
 import { classifyWoztellEvent } from "./event-classification.ts";
@@ -67,10 +76,21 @@ function consistentScope(
     }),
   );
 }
+function parseJsonPayload(raw: Buffer): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(raw.toString("utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    return value as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
 export async function handleWoztellWebhook(
   request: Request,
   deps: {
     config?: { channelSecret?: string; channelId?: string; appId?: string };
+    /** Tests inject the channel registry; production reads it from the database. */
+    channels?: WhatsappChannel[];
     ingest?: typeof ingestWoztellEvent;
     storeReceipt?: typeof storeInboundReceipt;
     markReceipt?: typeof markInboundReceipt;
@@ -78,44 +98,84 @@ export async function handleWoztellWebhook(
 ) {
   const raw = await readBody(request);
   if (raw === null) return Response.json({ ok: false, error: "BODY_TOO_LARGE" }, { status: 413 });
-  const config = deps.config ?? { ...woztellConfig(), appId: process.env.WOZTELL_APP_ID };
-  if (
-    !verifyWoztellSignature(raw, request.headers.get("x-woztell-signature"), config.channelSecret)
-  ) {
-    console.warn(
-      "[woztell] webhook REJECTED (401): signature did not verify. " +
-        `signature header: ${request.headers.get("x-woztell-signature") ? "present" : "MISSING"}; ` +
-        `WOZTELL_CHANNEL_SECRET: ${config.channelSecret ? "configured" : "NOT SET"}; body bytes: ${raw.length}`,
-    );
-    return Response.json({ ok: false, error: "Invalid signature" }, { status: 401 });
-  }
+  const signature = request.headers.get("x-woztell-signature");
+  let config = deps.config ?? { ...woztellConfig(), appId: process.env.WOZTELL_APP_ID };
   let payload: Record<string, unknown>;
-  try {
-    const value: unknown = JSON.parse(raw.toString("utf8"));
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
-    payload = value as Record<string, unknown>;
-  } catch {
-    return Response.json({ ok: false, error: "INVALID_JSON" }, { status: 400 });
-  }
-  const event = normalizeWoztellEvent(payload);
-  const scopeConsistent = consistentScope(payload, config);
-  if (
-    !scopeConsistent ||
-    (config.channelId && event.channelId !== config.channelId) ||
-    (config.appId && event.appId !== config.appId)
-  ) {
-    // Without this line a scope mismatch is invisible: the provider keeps retrying,
-    // no receipt is stored, and the inbox simply goes quiet. Ids and sizes only, never
-    // message content.
-    console.warn(
-      "[woztell] webhook REJECTED (403): scope mismatch. " +
-        `consistent: ${scopeConsistent}; ` +
-        `event channelId: ${event.channelId ?? "MISSING"}; ` +
-        `expected channelId: ${config.channelId ?? "NOT SET"}; ` +
-        `event appId: ${event.appId ?? "MISSING"}; ` +
-        `expected appId: ${config.appId ?? "NOT SET"}; body bytes: ${raw.length}`,
+  let event: NormalizedWoztellEvent;
+  if (!deps.config && multiChannelEnabled()) {
+    // The body names the channel and the channel selects the secret that signed it, so the body
+    // has to be parsed before verification. Nothing is written until the signature verifies.
+    const parsed = parseJsonPayload(raw);
+    if (!parsed) return Response.json({ ok: false, error: "INVALID_JSON" }, { status: 400 });
+    payload = parsed;
+    event = normalizeWoztellEvent(payload);
+    const channels = deps.channels ?? (await listWhatsappChannels());
+    const channel = enabledChannel(channels, event.channelId);
+    if (!channel || !event.appId || channel.appId !== event.appId) {
+      // Ids and sizes only, never message content. A provider keeps retrying an unknown channel,
+      // and without this line the retries would be invisible.
+      console.warn(
+        "[woztell] webhook REJECTED (403): channel not registered. " +
+          `event channelId: ${event.channelId ?? "MISSING"}; ` +
+          `event appId: ${event.appId ?? "MISSING"}; body bytes: ${raw.length}`,
+      );
+      return Response.json({ ok: false, error: "WOZTELL_CHANNEL_NOT_REGISTERED" }, { status: 403 });
+    }
+    const secret = channelSecretFor(
+      channel,
+      parseChannelSecrets(process.env.WOZTELL_CHANNEL_SECRETS),
+      process.env.WOZTELL_CHANNEL_SECRET,
     );
-    return Response.json({ ok: false, error: "WOZTELL_SCOPE_MISMATCH" }, { status: 403 });
+    if (!secret || !verifyWoztellSignature(raw, signature, secret)) {
+      console.warn(
+        "[woztell] webhook REJECTED (401): signature did not verify. " +
+          `channel: ${channel.channelId}; ` +
+          `signature header: ${signature ? "present" : "MISSING"}; ` +
+          `per-channel or legacy secret: ${secret ? "configured" : "NOT SET"}; body bytes: ${raw.length}`,
+      );
+      return Response.json({ ok: false, error: "Invalid signature" }, { status: 401 });
+    }
+    const scopeConsistent = consistentScope(payload, channel);
+    if (!scopeConsistent) {
+      console.warn(
+        "[woztell] webhook REJECTED (403): nested scope mismatch. " +
+          `channel: ${channel.channelId}; body bytes: ${raw.length}`,
+      );
+      return Response.json({ ok: false, error: "WOZTELL_SCOPE_MISMATCH" }, { status: 403 });
+    }
+    config = { channelId: channel.channelId, appId: channel.appId };
+  } else {
+    if (!verifyWoztellSignature(raw, signature, config.channelSecret)) {
+      console.warn(
+        "[woztell] webhook REJECTED (401): signature did not verify. " +
+          `signature header: ${signature ? "present" : "MISSING"}; ` +
+          `WOZTELL_CHANNEL_SECRET: ${config.channelSecret ? "configured" : "NOT SET"}; body bytes: ${raw.length}`,
+      );
+      return Response.json({ ok: false, error: "Invalid signature" }, { status: 401 });
+    }
+    const parsed = parseJsonPayload(raw);
+    if (!parsed) return Response.json({ ok: false, error: "INVALID_JSON" }, { status: 400 });
+    payload = parsed;
+    event = normalizeWoztellEvent(payload);
+    const scopeConsistent = consistentScope(payload, config);
+    if (
+      !scopeConsistent ||
+      (config.channelId && event.channelId !== config.channelId) ||
+      (config.appId && event.appId !== config.appId)
+    ) {
+      // Without this line a scope mismatch is invisible: the provider keeps retrying,
+      // no receipt is stored, and the inbox simply goes quiet. Ids and sizes only, never
+      // message content.
+      console.warn(
+        "[woztell] webhook REJECTED (403): scope mismatch. " +
+          `consistent: ${scopeConsistent}; ` +
+          `event channelId: ${event.channelId ?? "MISSING"}; ` +
+          `expected channelId: ${config.channelId ?? "NOT SET"}; ` +
+          `event appId: ${event.appId ?? "MISSING"}; ` +
+          `expected appId: ${config.appId ?? "NOT SET"}; body bytes: ${raw.length}`,
+      );
+      return Response.json({ ok: false, error: "WOZTELL_SCOPE_MISMATCH" }, { status: 403 });
+    }
   }
 
   // Injected ingest is used by existing isolated contract tests. The production

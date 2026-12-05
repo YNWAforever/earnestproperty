@@ -1,7 +1,9 @@
 export type TrackingLinkInput = {
   referenceMappingId?: string | null;
-  placementSource: "website" | "28hse" | "youtube" | "other";
+  placementSource: "website" | "28hse" | "propertyhk" | "youtube" | "other";
   entryPointType: "sales" | "reception";
+  /** Registry channel; null means the wizard/default channel (multi-channel mode only). */
+  channelId?: string | null;
   publicListingNo?: string | null;
   propertyId?: string | null;
   dealType?: "sale" | "rent" | null;

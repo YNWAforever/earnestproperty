@@ -240,7 +240,9 @@ export function enquiryInfoCausalReceiptSql(
         WHERE follow_event.inquiry_id::text=${snapshot}->>'subjectId'
           AND follow_event.event_id=wanted.id::uuid
           AND follow_source.app_id=${snapshot}#>>'{info,appId}'
-          AND follow_source.channel_id=${snapshot}#>>'{info,channelId}'
+          AND (follow_source.channel_id=${snapshot}#>>'{info,channelId}'
+            OR EXISTS(SELECT 1 FROM whatsapp_channels source_channel
+              WHERE source_channel.channel_id=follow_source.channel_id AND source_channel.enabled))
           AND follow_receipt.provider='woztell' AND follow_receipt.origin='live_webhook'
           AND follow_receipt.enquiry_forwarding_arm_id::text=${snapshot}#>>'{info,armId}'
           AND follow_receipt.projection_state IN ('pending','projected')
@@ -249,7 +251,10 @@ export function enquiryInfoCausalReceiptSql(
   if (propertyEvent)
     return `EXISTS(SELECT 1 FROM whatsapp_property_forward_sources pf JOIN whatsapp_enquiry_events pe ON pe.id=pf.event_id
     WHERE pf.inquiry_id::text=${snapshot}->>'subjectId' AND pf.event_id::text=${snapshot}->>'triggerEventId' AND pf.arm_id::text=${snapshot}#>>'{info,armId}'
-    AND pe.app_id=${snapshot}#>>'{info,appId}' AND pe.channel_id=${snapshot}#>>'{info,channelId}'
+    AND pe.app_id=${snapshot}#>>'{info,appId}'
+    AND (pe.channel_id=${snapshot}#>>'{info,channelId}'
+      OR EXISTS(SELECT 1 FROM whatsapp_channels source_channel
+        WHERE source_channel.channel_id=pe.channel_id AND source_channel.enabled))
     AND (pf.approved_by IS NULL OR (${snapshot}->>'recipientKind'='copy' AND pf.approved_recipient=r.id AND pf.recipient_version=r.version)))`;
   return `(${snapshot}->>'source'='website' OR (${snapshot}->>'source'='whatsapp' AND EXISTS(
     SELECT 1 FROM inquiries causal_inquiry
@@ -258,7 +263,10 @@ export function enquiryInfoCausalReceiptSql(
     JOIN whatsapp_inbound_receipts causal_receipt ON causal_receipt.app_id=causal_event.app_id AND causal_receipt.channel_id=causal_event.channel_id AND causal_receipt.member_id=causal_event.member_id
     WHERE causal_inquiry.id::text=${snapshot}->>'subjectId'
       AND causal_event.origin='live_webhook' AND causal_receipt.origin='live_webhook' AND causal_receipt.provider='woztell'
-      AND causal_event.app_id=${snapshot}#>>'{info,appId}' AND causal_event.channel_id=${snapshot}#>>'{info,channelId}'
+      AND causal_event.app_id=${snapshot}#>>'{info,appId}'
+      AND (causal_event.channel_id=${snapshot}#>>'{info,channelId}'
+        OR EXISTS(SELECT 1 FROM whatsapp_channels source_channel
+          WHERE source_channel.channel_id=causal_event.channel_id AND source_channel.enabled))
       AND causal_receipt.enquiry_forwarding_arm_id::text=${snapshot}#>>'{info,armId}'
       AND causal_receipt.projection_state IN ('pending','projected') AND causal_receipt.block_reason IS NULL
       AND causal_receipt.body_digest~'^[a-f0-9]{64}$'

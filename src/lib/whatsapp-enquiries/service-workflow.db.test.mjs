@@ -603,6 +603,20 @@ test(
             process.env = previousEnv;
           });
           assert.equal(customerGreetingScope({ ...env, VERCEL_ENV: "preview" }), null);
+          // An explicit registry channel skips the single-company-channel equality, but the rest of
+          // the environment gate still applies.
+          assert.deepEqual(customerGreetingScope(env, "6b10d8512cb53eee3832a2e5"), {
+            app,
+            channel: "6b10d8512cb53eee3832a2e5",
+            generation: live,
+          });
+          assert.equal(
+            customerGreetingScope(
+              { ...env, EP_WA_ENQUIRY_MODE: "observe" },
+              "6b10d8512cb53eee3832a2e5",
+            ),
+            null,
+          );
           await query("INSERT INTO whatsapp_customer_greetings VALUES($1,$2,'85224962283',$3,$4)", [
             app,
             channel,

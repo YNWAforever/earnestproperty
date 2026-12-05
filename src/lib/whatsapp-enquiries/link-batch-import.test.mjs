@@ -141,3 +141,19 @@ test("import resolves exact offers and source-scoped staff references without gu
   assert.equal(wrong.rows.length, 0);
   assert.equal(wrong.errors[0].errorCode, "STAFF_REFERENCE_UNRESOLVED");
 });
+
+test("propertyhk placement URLs and ids resolve like 28hse", () => {
+  assert.deepEqual(
+    parsePlacementInput("propertyhk", "https://www.property.hk/listing/sale/abcd1234"),
+    { placementId: "abcd1234" },
+  );
+  assert.deepEqual(parsePlacementInput("propertyhk", "https://property.hk/property?id=LP-7788"), {
+    placementId: "LP-7788",
+  });
+  assert.deepEqual(parsePlacementInput("propertyhk", "LP-7788"), { placementId: "LP-7788" });
+  assert.equal(
+    parsePlacementInput("propertyhk", "https://www.28hse.com/buy/apartment/property-1").errorCode,
+    "SOURCE_URL_MISMATCH",
+  );
+  assert.equal(parsePlacementInput("propertyhk", "").errorCode, "PLACEMENT_REQUIRED");
+});

@@ -28,6 +28,13 @@ await build({
         replacement: resolve(root, "synthetic-batches.ts"),
       },
       {
+        find: /^@\/lib\/neon\/whatsapp-channels$/,
+        replacement: resolve(
+          workspace,
+          "scripts/browser-fixtures/property-maintenance/synthetic-staff.ts",
+        ),
+      },
+      {
         find: /^@\/lib\/(neon\/(admin-data|admin-team|whatsapp-assignment|staff-notifications|enquiry-resolution|forwarded-enquiries|whatsapp-link-import|whatsapp-enquiries|whatsapp-link-management|whatsapp-coverage)|admin\/whatsapp-link-export-api)$/,
         replacement: resolve(root, "synthetic-api.ts"),
       },
