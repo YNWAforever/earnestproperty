@@ -31,6 +31,7 @@ export function WhatsappChannelsSettings() {
     setLoading(true);
     listAdminWhatsappChannels()
       .then((rows) => {
+        if (!Array.isArray(rows)) throw new Error("CHANNEL_REGISTRY_UNEXPECTED_RESPONSE");
         setChannels(rows);
         setDraftPhone(Object.fromEntries(rows.map((row) => [row.channelId, row.waPhone ?? ""])));
       })
@@ -44,7 +45,7 @@ export function WhatsappChannelsSettings() {
     setError("");
     setNotice("");
     try {
-      await updateAdminWhatsappChannel({ data: { channelId: channel.channelId, ...patch } });
+      await updateAdminWhatsappChannel({ channelId: channel.channelId, ...patch });
       setNotice("已儲存");
       load();
     } catch (cause) {

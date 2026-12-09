@@ -1,17 +1,18 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { z } from "zod";
+import { callStaffServerFn } from "./staff-server-fn";
 
 const channelId = z.string().regex(/^[A-Za-z0-9_-]{6,64}$/);
 
-export const listAdminWhatsappChannels = createServerFn({ method: "GET" }).handler(async () => {
+const listChannels = createServerFn({ method: "GET" }).handler(async () => {
   const { requireStaffAccess } = await import("./auth.server");
   await requireStaffAccess(getRequest(), ["admin", "manager"]);
   const { listWhatsappChannels } = await import("./whatsapp-channels.server");
   return listWhatsappChannels();
 });
 
-export const updateAdminWhatsappChannel = createServerFn({ method: "POST" })
+const updateChannel = createServerFn({ method: "POST" })
   .inputValidator(
     z
       .object({
@@ -32,3 +33,14 @@ export const updateAdminWhatsappChannel = createServerFn({ method: "POST" })
     const { updateWhatsappChannel } = await import("./whatsapp-channels.server");
     return updateWhatsappChannel(actor, data);
   });
+
+/**
+ * Browser calls go through callStaffServerFn: it attaches the opaque staff bearer token and turns
+ * a resolved 401/403/409 Response into a thrown ServerFnResponseError. Without the wrapper the
+ * registry read resolved to the error body, `rows.map` threw during render and the whole settings
+ * screen fell to the router error boundary.
+ */
+export const listAdminWhatsappChannels = () => callStaffServerFn(listChannels, {});
+
+export const updateAdminWhatsappChannel = (data: Parameters<typeof updateChannel>[0]["data"]) =>
+  callStaffServerFn(updateChannel, { data });
