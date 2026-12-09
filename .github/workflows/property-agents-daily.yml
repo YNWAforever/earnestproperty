@@ -21,8 +21,8 @@ permissions:
   contents: read
 jobs:
   refresh:
-    # The Production environment carries the optional backup Firecrawl key (FIRECRAWL_API_KEY_2);
-    # the environment has no protection rules, so the daily refresh is not gated.
+    # The Production environment carries the optional backup Firecrawl keys (FIRECRAWL_API_KEY_2
+    # and FIRECRAWL_API_KEY_3); the environment has no protection rules, so the daily refresh is not gated.
     environment: Production
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -47,6 +47,7 @@ jobs:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           FIRECRAWL_API_KEY_2: ${{ secrets.FIRECRAWL_API_KEY_2 }}
+          FIRECRAWL_API_KEY_3: ${{ secrets.FIRECRAWL_API_KEY_3 }}
           WITHDRAW_ACTOR: ${{ vars.PROPERTY_AGENTS_WITHDRAW_ACTOR }}
         run: |
           set -euo pipefail
@@ -66,6 +67,7 @@ jobs:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           FIRECRAWL_API_KEY_2: ${{ secrets.FIRECRAWL_API_KEY_2 }}
+          FIRECRAWL_API_KEY_3: ${{ secrets.FIRECRAWL_API_KEY_3 }}
           WITHDRAW_ACTOR: ${{ vars.PROPERTY_AGENTS_WITHDRAW_ACTOR }}
         run: |
           set -euo pipefail
