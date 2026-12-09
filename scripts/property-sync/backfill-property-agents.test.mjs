@@ -165,6 +165,14 @@ test("firecrawlKeys reads the comma pool then the numbered backups", () => {
     "backup",
   ]);
   assert.deepEqual(
+    firecrawlKeys({
+      FIRECRAWL_API_KEY: "primary",
+      FIRECRAWL_API_KEY_2: "backup",
+      FIRECRAWL_API_KEY_3: "third",
+    }),
+    ["primary", "backup", "third"],
+  );
+  assert.deepEqual(
     firecrawlKeys({ FIRECRAWL_API_KEYS: " pool-a , pool-b ", FIRECRAWL_API_KEY: "primary" }),
     ["pool-a", "pool-b", "primary"],
   );
