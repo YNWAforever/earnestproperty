@@ -226,3 +226,50 @@ test("a stale version is refused and nothing changes; the schema rejects other v
     );
   });
 });
+
+test("the WhatsApp inbox hides a contact whose leads are all marked, and its counts follow", async () => {
+  await withSchema(async (run) => {
+    const { actor, leads } = await seed(run);
+    for (const id of Object.values(leads)) {
+      const [{ contact_id }] = await run("SELECT contact_id FROM crm_leads WHERE id=$1", [id]);
+      const [{ id: conversationId }] = await run(
+        "INSERT INTO whatsapp_conversations (contact_id,status) VALUES ($1,'open') RETURNING id",
+        [contact_id],
+      );
+      await run(
+        "INSERT INTO whatsapp_messages (conversation_id,direction,message_type,text,created_at) VALUES ($1,'inbound','text','hi',now()-interval '3 hours')",
+        [conversationId],
+      );
+    }
+    const inbox = (filters = {}) => readAdminPage({ resource: "conversations", ...filters }, actor);
+    assert.equal((await inbox()).total, 2);
+    const before = await adminData.getAdminAttentionCounts(actor);
+    const tasksBefore = await adminData.getAdminTodayTasks(actor);
+
+    await mark(leads.bot, "spam", actor);
+    // Both the fast id-first page (no search, no status) and the filtered page drop it.
+    for (const filters of [{}, { status: "awaiting" }]) {
+      const page = await inbox(filters);
+      assert.deepEqual(phones(page.rows), ["85261234567"], JSON.stringify(filters));
+      assert.equal(page.total, 1);
+    }
+    assert.equal((await inbox({ quality: "show" })).total, 2);
+    const only = await inbox({ quality: "only" });
+    assert.deepEqual(
+      only.rows.map((row) => [row.phone, row.marked_lead]),
+      [["447700900123", true]],
+    );
+    const after = await adminData.getAdminAttentionCounts(actor);
+    assert.equal(after.unansweredConversations, before.unansweredConversations - 1);
+    const tasksAfter = await adminData.getAdminTodayTasks(actor);
+    assert.equal(tasksAfter.length, tasksBefore.length - 2);
+    assert.ok(tasksAfter.every((task) => task.phone !== "447700900123"));
+
+    // A second, unmarked lead for the same contact brings the conversation back.
+    const [{ contact_id: botContact }] = await run("SELECT contact_id FROM crm_leads WHERE id=$1", [
+      leads.bot,
+    ]);
+    await run("INSERT INTO crm_leads (contact_id,stage) VALUES ($1,'new')", [botContact]);
+    assert.equal((await inbox()).total, 2);
+  });
+});
