@@ -204,6 +204,7 @@ jobs:
       - run: npm run test:enquiry-forwarding:db
       - run: npm run test:crm:db
       - run: npm run test:crm-staff-noise:db
+      - run: npm run test:crm-lead-quality:db
       - run: npm run test:woztell:db
       - run: npm run test:property-sync:db
       - run: npm run test:property-sync:authority:db

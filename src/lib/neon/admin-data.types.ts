@@ -175,6 +175,8 @@ export type AdminCmsData = {
 
 export type AdminLeadRow = {
   id: string;
+  /** Marked 垃圾／測試 (lead-quality.ts); null for a real customer. */
+  quality?: import("./lead-quality").LeadQuality | null;
   /** Phone belongs to an active colleague or notification recipient (staff-phone-sql.ts). */
   staff_phone?: boolean;
   stage: string;
@@ -492,6 +494,8 @@ export type AdminListingFiltersInput = {
 
 export type AdminLeadDetail = AdminLeadRow & {
   contact_id: string | null;
+  quality_marked_at?: string | null;
+  quality_marked_by_name?: string | null;
   /** Opaque lead version (src/lib/neon/lead-version.ts). Never parse it as a date. */
   version: string;
   preferred_estates: string[];

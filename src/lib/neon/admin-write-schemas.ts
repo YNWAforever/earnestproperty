@@ -43,6 +43,15 @@ export const bulkUpdateAdminLeadsSchema = z
   })
   .strict();
 
+/** 「標為垃圾／測試」; `quality: null` clears the mark. */
+export const markAdminLeadQualitySchema = z
+  .object({
+    id: text,
+    quality: z.enum(["spam", "test"]).nullable(),
+    expected_version: text,
+  })
+  .strict();
+
 export const adminLeadUpdateSchema = z
   .object({
     id: text,

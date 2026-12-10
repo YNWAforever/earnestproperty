@@ -92,6 +92,7 @@
     "test:woztell:db": "node --test src/lib/woztell/outbound-intent.db.test.mjs",
     "test:woztell:owned:db": "node --experimental-test-module-mocks --test --test-concurrency=1 src/lib/woztell/opt-out.owned.db.test.mjs src/lib/woztell/outbound-intent.owned.db.test.mjs",
     "test:whatsapp-safety:ui": "bun test --no-env-file src/components/admin/whatsapp/OptOutEvidenceNotice.test.tsx src/components/admin/whatsapp/ResolveUnknownOutboundDialog.test.tsx src/components/admin/whatsapp/safety-copy.test.ts",
+    "test:crm-lead-quality:db": "node --experimental-test-module-mocks --test --test-concurrency=1 src/lib/neon/crm-lead-quality.db.test.mjs",
     "test:crm-staff-noise:db": "node --experimental-test-module-mocks --test --test-concurrency=1 src/lib/neon/crm-staff-noise.db.test.mjs",
     "test:crm:db": "node --test src/lib/neon/website-inquiry.db.test.mjs src/lib/neon/whatsapp-leads.db.test.mjs",
     "test:admin:paging:db": "node scripts/test-admin-pagination-db.mjs",
