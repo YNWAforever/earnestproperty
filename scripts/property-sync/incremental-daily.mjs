@@ -134,6 +134,10 @@ export function failureClass(error) {
   if (name !== "Error" && /^[A-Za-z][A-Za-z.]{1,40}$/.test(name)) parts.push(`NAME:${name}`);
   const constraint = String(error?.constraint ?? "");
   if (/^[A-Za-z][A-Za-z0-9_]{1,63}$/.test(constraint)) parts.push(`CONSTRAINT:${constraint}`);
+  // A wrapped provider/network failure carries its own code (e.g. UND_ERR_CONNECT_TIMEOUT);
+  // the code only ever reaches operator logs through this validated, value-free label.
+  const causeCode = String(error?.cause?.code ?? "");
+  if (/^[A-Za-z0-9_]{1,40}$/.test(causeCode)) parts.push(`CAUSE:${causeCode}`);
   return parts.length
     ? parts.join(",")
     : "CLASS:" + (/^[A-Z_]+$/.test(error?.message ?? "") ? "CODED" : "UNCLASSIFIED");

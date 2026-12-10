@@ -311,6 +311,14 @@ test("operator failure classification never leaks the error message", () => {
     failureClass(Object.assign(new Error("OUTCOME_UNKNOWN"), { code: "X" })),
     "CLASS:CODED",
   );
+  assert.equal(
+    failureClass(
+      Object.assign(new TypeError("fetch failed"), {
+        cause: { code: "UND_ERR_CONNECT_TIMEOUT" },
+      }),
+    ),
+    "NAME:TypeError,CAUSE:UND_ERR_CONNECT_TIMEOUT",
+  );
   const traced = new Error("secret scraped price");
   traced.stack = [
     "TypeError: secret scraped price",
