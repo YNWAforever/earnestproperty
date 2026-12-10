@@ -328,6 +328,12 @@ for dispatch, SQL export templates, file-only commands and failure recovery.
 
 The property workflow runs at 09:00 Asia/Hong_Kong (`0 1 * * *` UTC), subject to GitHub scheduling delays. The schedule publishes an operator-approved owner-capture bundle through `owner-publication-v1`. It does not run `run_28hse_sync.py` and does not read `PROPERTY_SYNC_28HSE_TRANSPORT` or Firecrawl. It stays inactive unless `PROPERTY_SYNC_DAILY_ENABLED=true` and `OWNER_PUBLICATION_DAILY_ENABLED=true`. Keep `PROPERTY_SYNC_EXPECTED_BRANCH=main`. Manual HTTP shadow/apply/replay still requires `PROPERTY_SYNC_POLICY_APPROVED=python-v2.2` and the exact verified direct Neon database host in `PROPERTY_SYNC_EXPECTED_DATABASE_HOST`. Those manual modes are not the 09:00 schedule. See `docs/deployment/property-sync-daily.md`.
 
+From 2026-12-11 the Firecrawl budget is split by cadence: the daily schedule runs only
+the incremental job (about 105 requests), and `.github/workflows/property-weekly-capture.yml`
+(Monday 09:00 HKT) dispatches the read-only full capture (`mode=shadow`; about 265
+requests). The weekly request is the input for the operator-approved homepage capture
+republish; see the deployment doc above for the monthly credit estimate.
+
 The paragraphs below describe the manual HTTP collector, its private baseline, and the 20-draft publication cap. They are not the steps for the 09:00 owner-capture write.
 
 For a public code repository, set `PROPERTY_SYNC_EVIDENCE_REPO=owner/private-evidence-repository` and its restricted `PROPERTY_SYNC_EVIDENCE_TOKEN` with contents read/write for that repository. Create its private `property-sync-evidence` release and transfer the **latest accepted** baseline there with its exact request/receipt/hash intact before enabling collection. Never bootstrap over an existing production baseline just to make the job run. An existing private code repository can retain the default destination and GitHub token. The workflow checks destination privacy before collection or database access and fails closed. These variables, secrets, release and baseline are operational prerequisites; this change does not provision them.

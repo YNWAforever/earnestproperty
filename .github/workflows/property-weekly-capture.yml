@@ -1,0 +1,38 @@
+name: Weekly 28Hse full capture
+"on":
+  schedule:
+    # Monday 09:00 Asia/Hong_Kong. The full capture (index + every detail) is the
+    # expensive Firecrawl path, so it runs weekly while the daily schedule keeps
+    # the cheap incremental delta current. Keep the two crons separate: the daily
+    # run owns the incremental apply and the owner-publication replay.
+    - cron: "0 1 * * 1"
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+concurrency:
+  group: weekly-property-capture-dispatch
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dispatch the read-only 28Hse full capture
+        run: |
+          set -euo pipefail
+          gh workflow run property-sync-daily.yml --ref main -f mode=shadow -f scope=agent:540
+      - name: Note the capture cadence on the run summary
+        run: |
+          {
+            echo "## Weekly 28Hse full capture dispatched"
+            echo ""
+            echo "- \`property-sync-daily.yml\` mode=shadow, scope=agent:540"
+            echo "- Read-only: collection, ingest and verification run; publish is skipped."
+            echo "- Expected Firecrawl budget: about 265 requests (19 index pages + 246 details)."
+            echo "- Tuesday-Sunday daily runs only fetch the incremental delta (about 105 requests)."
+            echo "- Homepage 黃金必走盤 is republished separately from the frozen owner capture."
+          } >> "$GITHUB_STEP_SUMMARY"

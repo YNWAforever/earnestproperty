@@ -559,3 +559,22 @@ test("agents refresh workflow is bounded and withdraws through the owner-approve
   const text = JSON.stringify(workflow);
   assert.ok(!/npm run build|playwright|wrangler|migrate|send-message/.test(text));
 });
+
+test("weekly capture workflow dispatches only the read-only full sync", async () => {
+  const { createRequire } = await import("node:module");
+  const weekly = createRequire(import.meta.url)("js-yaml").load(
+    readFileSync(
+      new URL("../.github/workflows/property-weekly-capture.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.deepEqual(weekly.on.schedule, [{ cron: "0 1 * * 1" }]);
+  assert.deepEqual(weekly.permissions, { actions: "write", contents: "read" });
+  assert.match(weekly.env.GH_TOKEN, /github\.token/);
+  const run = weekly.jobs.dispatch.steps.map((step) => step.run).join("\n");
+  assert.match(
+    run,
+    /gh workflow run property-sync-daily\.yml --ref main -f mode=shadow -f scope=agent:540/,
+  );
+  assert.doesNotMatch(run, /mode=apply|mode=owner-publication|mode=incremental-apply/);
+});
