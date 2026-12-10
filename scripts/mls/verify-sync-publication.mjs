@@ -1,12 +1,32 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 const origin = "https://earnestproperty.com";
+// A datacenter runner occasionally loses one TLS connection to the CDN; a single retry keeps
+// that from failing a run whose publication already committed. The last cause (e.g. an undici
+// code) is preserved for safe operator logs through failureClass().
+const FETCH_ATTEMPTS = 2;
+const FETCH_RETRY_DELAY_MS = 750;
+async function fetchWithRetry(url, fetch) {
+  let last;
+  for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
+    try {
+      return await fetch(url, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(15000),
+        headers: { Accept: "text/html" },
+      });
+    } catch (error) {
+      last = error;
+      if (attempt < FETCH_ATTEMPTS)
+        await new Promise((resolve) => setTimeout(resolve, FETCH_RETRY_DELAY_MS));
+    }
+  }
+  const wrapped = new Error("PUBLIC_PAGE_UNVERIFIED");
+  wrapped.cause = last;
+  throw wrapped;
+}
 async function publicPage(url, fetch, withdrawn = false, redirected = false) {
-  const response = await fetch(url, {
-    redirect: "manual",
-    signal: AbortSignal.timeout(15000),
-    headers: { Accept: "text/html" },
-  });
+  const response = await fetchWithRetry(url, fetch);
   if ([301, 302, 307, 308].includes(response.status) && !redirected) {
     const target = new URL(response.headers.get("location") ?? "", url);
     const original = new URL(url);

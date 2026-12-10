@@ -76,3 +76,32 @@ test("only verified first-party canonical redirect is followed", async () => {
       /PUBLIC_PAGE_UNVERIFIED/,
     );
 });
+
+test("one lost CDN connection retries, while a persistent failure keeps its cause", async () => {
+  const { verifyPublicReport } = await module();
+  let calls = 0;
+  const flaky = async () => {
+    calls += 1;
+    if (calls === 1) throw new TypeError("fetch failed");
+    return new Response("晉誠地產 A000001", { headers: { "content-type": "text/html" } });
+  };
+  const result = await verifyPublicReport(
+    { published: [{ publicListingNo: "A000001" }] },
+    { fetch: flaky },
+  );
+  assert.equal(result.detailsVerified, 1);
+  assert.equal(calls, 3);
+
+  let attempts = 0;
+  const down = async () => {
+    attempts += 1;
+    const error = new TypeError("fetch failed");
+    error.cause = { code: "UND_ERR_CONNECT_TIMEOUT" };
+    throw error;
+  };
+  await assert.rejects(
+    verifyPublicReport({ published: [] }, { fetch: down }),
+    /PUBLIC_PAGE_UNVERIFIED/,
+  );
+  assert.equal(attempts, 2);
+});
