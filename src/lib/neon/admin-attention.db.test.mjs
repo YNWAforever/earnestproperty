@@ -4,6 +4,7 @@ import test, { mock } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { mockOwnedServerDb, repoRoot } from "../../../scripts/acceptance/owned-postgres-test.mjs";
+import { STAFF_PHONE_SHIM } from "../../../scripts/acceptance/staff-phone-shim.mjs";
 
 const sql = (file) => readFileSync(new URL("neon/migrations/" + file, repoRoot), "utf8");
 const BASE = [
@@ -37,7 +38,8 @@ const adminData = await import("./admin-data.server.ts");
 
 async function freshDb() {
   db = new PGlite({ extensions: { pgcrypto } });
-  for (const statement of [...BASE, SHIM, ACCESS, REVIEWS]) await db.exec(statement);
+  for (const statement of [...BASE, SHIM, STAFF_PHONE_SHIM, ACCESS, REVIEWS])
+    await db.exec(statement);
   queryCount = 0;
 }
 

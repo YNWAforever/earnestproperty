@@ -175,6 +175,8 @@ export type AdminCmsData = {
 
 export type AdminLeadRow = {
   id: string;
+  /** Phone belongs to an active colleague or notification recipient (staff-phone-sql.ts). */
+  staff_phone?: boolean;
   stage: string;
   intent: string;
   budget_min: number | null;
@@ -199,6 +201,8 @@ export type AdminLeadRow = {
 };
 
 export type AdminConversationRow = {
+  /** Phone belongs to an active colleague or notification recipient (staff-phone-sql.ts). */
+  staff_phone?: boolean;
   awaiting_human_response?: boolean | null;
   association_review?: boolean;
   assigned_agent_id?: string | null;

@@ -8,6 +8,7 @@ import {
 } from "./admin-pagination.ts";
 import { identityReviewOpenSql } from "../woztell/identity-review-sql.ts";
 import { cmsRowVersionSql } from "./cms-row-version.ts";
+import { staffPhoneSql } from "./staff-phone-sql.ts";
 const CMS_TABLES = {
   estates: "estates",
   articles: "articles",
@@ -40,13 +41,14 @@ export function buildAdminPageQuery(
     (!input.status || input.status === "all");
   let source = "";
   if (input.resource === "leads")
-    source = `SELECT to_jsonb(item)-'page_at' AS row,item.page_at,item.id FROM (SELECT l.id,l.stage,l.intent,l.budget_min,l.budget_max,l.source,l.note,l.created_at,l.assigned_agent_id,to_jsonb(l)->>'share_agent_id' AS share_agent_id,COALESCE(sharer.name_zh,sharer.name_en) AS share_agent_name,c.name,c.phone,c.email,c.opt_in_whatsapp,COALESCE(p.listing_no,(SELECT i.public_listing_no FROM inquiries i WHERE i.crm_lead_id=l.id AND i.public_listing_no IS NOT NULL ORDER BY i.created_at DESC LIMIT 1)) AS listing_no,p.title_zh AS property_title,l.created_at AS page_at FROM crm_leads l LEFT JOIN staff_users sharer ON sharer.id=(to_jsonb(l)->>'share_agent_id')::uuid LEFT JOIN crm_contacts c ON c.id=l.contact_id LEFT JOIN properties p ON p.id=l.property_id WHERE ${scope ? `l.assigned_agent_id=${own}::uuid` : "true"}) item`;
+    source = `SELECT to_jsonb(item)-'page_at' AS row,item.page_at,item.id FROM (SELECT l.id,l.stage,l.intent,l.budget_min,l.budget_max,l.source,l.note,l.created_at,l.assigned_agent_id,to_jsonb(l)->>'share_agent_id' AS share_agent_id,COALESCE(sharer.name_zh,sharer.name_en) AS share_agent_name,c.name,c.phone,c.email,c.opt_in_whatsapp,${staffPhoneSql("c.phone")} AS staff_phone,COALESCE(p.listing_no,(SELECT i.public_listing_no FROM inquiries i WHERE i.crm_lead_id=l.id AND i.public_listing_no IS NOT NULL ORDER BY i.created_at DESC LIMIT 1)) AS listing_no,p.title_zh AS property_title,l.created_at AS page_at FROM crm_leads l LEFT JOIN staff_users sharer ON sharer.id=(to_jsonb(l)->>'share_agent_id')::uuid LEFT JOIN crm_contacts c ON c.id=l.contact_id LEFT JOIN properties p ON p.id=l.property_id WHERE ${scope ? `l.assigned_agent_id=${own}::uuid` : "true"}) item`;
   else if (input.resource === "contacts")
     source = `SELECT to_jsonb(item)-'page_at' AS row,item.page_at,item.id FROM (SELECT c.id,c.name,c.phone,c.email,c.opt_in_whatsapp,c.opted_out_whatsapp,c.created_at AS page_at FROM crm_contacts c WHERE ${scope ? `(EXISTS(SELECT 1 FROM crm_leads l WHERE l.contact_id=c.id AND l.assigned_agent_id=${own}::uuid) OR EXISTS(SELECT 1 FROM whatsapp_conversations w WHERE w.contact_id=c.id AND w.assigned_agent_id=${own}::uuid))` : "true"}) item`;
   else if (input.resource === "conversations")
     source = `SELECT to_jsonb(item)-'page_at' AS row,item.page_at,item.id FROM (
       SELECT w.id,w.status,w.assigned_agent_id,w.last_message_at,w.last_inbound_at,
         c.name,c.phone,c.opted_out_whatsapp,m.text AS last_text,m.direction AS last_direction,
+        ${staffPhoneSql("c.phone")} AS staff_phone,
         COALESCE(w.last_message_at,w.created_at) AS page_at,
         COALESCE(NULLIF(c.name,''),NULLIF(c.phone,''),'WhatsApp 客戶') AS customer_display_name,
         i.public_listing_no,COALESCE(rl.source,i.placement_source,'unknown') AS source_label,
@@ -135,6 +137,8 @@ export function buildAdminPageQuery(
     else if (input.status === "mine") filters.push(`row->>'assigned_agent_id'=${own}::text`);
     else equal("status", input.status);
   } else equal("status", input.status);
+  if (input.staff === "hide") filters.push("(row->>'staff_phone')::boolean IS NOT TRUE");
+  if (input.staff === "only") filters.push("(row->>'staff_phone')::boolean IS TRUE");
   if (input.agentId === "unassigned") filters.push("row->>'assigned_agent_id' IS NULL");
   else equal("assigned_agent_id", input.agentId);
   if (input.optIn === "yes") filters.push("(row->>'opt_in_whatsapp')::boolean IS TRUE");
@@ -207,8 +211,19 @@ export function buildAdminPageQuery(
   const archivedTotal = faqs
     ? ",(SELECT count(*)::int FROM scoped WHERE (row->>'published')::boolean IS NOT TRUE) AS archived_total"
     : "";
+  // The fast inbox page selects ids before the row filters run, so it applies the staff filter
+  // itself; otherwise its page and total would still contain the hidden conversations.
+  const fastStaffMatch = staffPhoneSql(
+    "(SELECT fast_contact.phone FROM crm_contacts fast_contact WHERE fast_contact.id=w.contact_id)",
+  );
+  const fastStaffFilter =
+    input.staff === "hide"
+      ? ` AND NOT ${fastStaffMatch}`
+      : input.staff === "only"
+        ? ` AND ${fastStaffMatch}`
+        : "";
   const statement = fastConversationPage
-    ? `WITH scoped AS NOT MATERIALIZED (SELECT w.id,COALESCE(w.last_message_at,w.created_at) AS page_at FROM whatsapp_conversations w WHERE ${scope ? `w.assigned_agent_id=${own}::uuid AND ` : ""}wa_can_read_conversation(${own}::uuid,w.id)), page AS MATERIALIZED (SELECT id,page_at FROM scoped ${boundary} ORDER BY page_at DESC,id DESC LIMIT ${limit}), authorized AS NOT MATERIALIZED (${source}) SELECT COALESCE((SELECT jsonb_agg(row||jsonb_build_object('_cursor_at',to_char(page_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) ORDER BY page_at DESC,id DESC) FROM authorized),'[]'::jsonb) AS rows,(SELECT count(*)::int FROM scoped) AS total`
+    ? `WITH scoped AS NOT MATERIALIZED (SELECT w.id,COALESCE(w.last_message_at,w.created_at) AS page_at FROM whatsapp_conversations w WHERE ${scope ? `w.assigned_agent_id=${own}::uuid AND ` : ""}wa_can_read_conversation(${own}::uuid,w.id)${fastStaffFilter}), page AS MATERIALIZED (SELECT id,page_at FROM scoped ${boundary} ORDER BY page_at DESC,id DESC LIMIT ${limit}), authorized AS NOT MATERIALIZED (${source}) SELECT COALESCE((SELECT jsonb_agg(row||jsonb_build_object('_cursor_at',to_char(page_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) ORDER BY page_at DESC,id DESC) FROM authorized),'[]'::jsonb) AS rows,(SELECT count(*)::int FROM scoped) AS total`
     : `WITH authorized AS NOT MATERIALIZED (${source}), ${filteredCte}, page AS (SELECT row,page_at,id FROM filtered ${boundary} ORDER BY page_at ${order},id ${order} LIMIT ${limit}) SELECT COALESCE((SELECT jsonb_agg(row||jsonb_build_object('_cursor_at',to_char(page_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) ORDER BY page_at ${order},id ${order}) FROM page),'[]'::jsonb) AS rows,(SELECT count(*)::int FROM filtered) AS total${archivedTotal}`;
   return { statement, params, input, binding, ascending };
 }

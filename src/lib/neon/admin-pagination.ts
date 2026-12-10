@@ -57,6 +57,8 @@ export type AdminPageInput = {
   direction?: "older" | "newer";
   /** FAQ pages only. `hide` (the default) lists live rows, `only` archived rows, `all` both. */
   archived?: "hide" | "only" | "all";
+  /** Leads and conversations. `hide` (the default) drops staff/notification numbers. */
+  staff?: "hide" | "show" | "only";
 };
 const resources = [
   "leads",
@@ -96,6 +98,7 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
   if (input.optIn && !["all", "yes", "no"].includes(input.optIn)) invalid();
   if (input.direction && !["older", "newer"].includes(input.direction)) invalid();
   if (input.archived != null && !["hide", "only", "all"].includes(input.archived)) invalid();
+  if (input.staff != null && !["hide", "show", "only"].includes(input.staff)) invalid();
   if (input.resource === "messages" && (!input.conversationId || !uuid.test(input.conversationId)))
     invalid();
   if (input.agentId && !["all", "unassigned"].includes(input.agentId) && !uuid.test(input.agentId))
@@ -109,9 +112,9 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
   )
     invalid();
   const allowed: Record<AdminPageResource, string[]> = {
-    leads: ["stage", "intent", "source", "agentId", "optIn"],
+    leads: ["stage", "intent", "source", "agentId", "optIn", "staff"],
     contacts: ["optIn"],
-    conversations: ["status"],
+    conversations: ["status", "staff"],
     messages: ["conversationId", "direction", "messageIds"],
     estateDirectory: [],
     estates: [],
@@ -132,11 +135,13 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
     "messageIds",
     "direction",
     "archived",
+    "staff",
   ])
     if ((input as Record<string, unknown>)[key] != null && !allowed[input.resource].includes(key))
       invalid();
   // The effective filter is part of the cursor binding, so the default is written out.
   if (input.resource === "faqs") input.archived ??= "hide";
+  if (input.resource === "leads" || input.resource === "conversations") input.staff ??= "hide";
   return input;
 }
 export type AdminCursor = { at: string; id: string };
@@ -171,6 +176,8 @@ export function pageBinding(input: AdminPageInput, scope: string) {
   // The default FAQ filter binds as "no key", so cursors issued before `archived` existed still
   // page the live rows; an explicit `only` or `all` binds by value and cannot be swapped.
   if (filters.resource === "faqs" && filters.archived === "hide") delete filters.archived;
+  // Same for the default staff filter: cursors issued before it existed keep paging.
+  if (filters.staff === "hide") delete filters.staff;
   return JSON.stringify([
     scope,
     Object.fromEntries(Object.entries(filters).sort(([a], [b]) => a.localeCompare(b))),

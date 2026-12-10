@@ -38,6 +38,8 @@ import { AdminDetailPanel } from "@/components/admin/AdminDetailPanel";
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { AdminStatusSelect } from "@/components/admin/AdminStatusSelect";
+import { isSuspectedSpamLead, staffPhoneFilterOptions } from "@/lib/admin/crm-noise";
+import type { StaffPhoneFilter } from "@/lib/neon/staff-phone-sql";
 import { AdminToolbar } from "@/components/admin/AdminToolbar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -121,6 +123,8 @@ type LeadFilters = {
   source: string;
   agent_id: string;
   optIn: OptInFilter;
+  /** Staff/notification numbers: hidden by default (see staff-phone-sql.ts). */
+  staff: StaffPhoneFilter;
   query: string;
   /** FX-12: the 可能重複客戶 list (admin/manager only) replaces the lead table. */
   review?: "identity";
@@ -144,6 +148,7 @@ const defaultFilters: LeadFilters = {
   source: "all",
   agent_id: "all",
   optIn: "all",
+  staff: "hide",
   query: "",
 };
 
@@ -175,6 +180,7 @@ function parseLeadFilters(search: Record<string, unknown>): Partial<LeadFilters>
   if (search.optIn === "yes" || search.optIn === "no") {
     result.optIn = search.optIn;
   }
+  if (search.staff === "show" || search.staff === "only") result.staff = search.staff;
   if (typeof search.query === "string" && search.query.trim()) {
     result.query = search.query;
   }
@@ -254,6 +260,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       source: filters.source,
       agentId: filters.agent_id,
       optIn: filters.optIn,
+      staff: filters.staff,
     }),
     [
       filters.cursor,
@@ -263,6 +270,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       filters.source,
       filters.agent_id,
       filters.optIn,
+      filters.staff,
     ],
   );
   const [result, setResult] = useState<{
@@ -318,7 +326,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   ) {
     const next = typeof updater === "function" ? updater(filters) : updater;
     if (
-      ["stage", "intent", "source", "agent_id", "optIn", "query"].some(
+      ["stage", "intent", "source", "agent_id", "optIn", "staff", "query"].some(
         (key) => next[key as keyof LeadFilters] !== filters[key as keyof LeadFilters],
       )
     )
@@ -1101,7 +1109,10 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
         <details className="mb-4 rounded-lg border p-3">
           <summary className="cursor-pointer text-sm font-medium">
             進階篩選
-            {filters.intent !== "all" || filters.source !== "all" || filters.optIn !== "all"
+            {filters.intent !== "all" ||
+            filters.source !== "all" ||
+            filters.optIn !== "all" ||
+            filters.staff !== "hide"
               ? "（已套用）"
               : ""}
           </summary>
@@ -1131,7 +1142,16 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
                 <SelectItem value="no">未有推廣同意</SelectItem>
               </SelectContent>
             </Select>
+            <AdminStatusSelect
+              ariaLabel="同事號碼篩選"
+              value={filters.staff}
+              options={staffPhoneFilterOptions}
+              onChange={(value) => setFilter("staff", value as StaffPhoneFilter)}
+            />
           </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            同事及通知號碼（例如經理收通知的 WhatsApp）預設不計入客戶查詢。
+          </p>
         </details>
       )}
       {agentsError ? (
@@ -1482,6 +1502,19 @@ function LeadRow({
           {lead.name ?? "未命名"}
         </button>
         <p className="text-xs text-muted-foreground">{lead.phone ?? lead.email ?? "—"}</p>
+        {lead.staff_phone ? (
+          <Badge variant="secondary" className="mt-1" title="此號碼屬於在職同事或通知收件人">
+            同事號碼
+          </Badge>
+        ) : isSuspectedSpamLead(lead) ? (
+          <Badge
+            variant="outline"
+            className="mt-1 border-amber-500 text-amber-700 dark:text-amber-300"
+            title="名稱像隨機字母，而且不是香港電話；請人手核對，系統不會自動刪除"
+          >
+            疑似垃圾
+          </Badge>
+        ) : null}
       </TableCell>
       <TableCell>{formatIntent(lead.intent)}</TableCell>
       <TableCell>

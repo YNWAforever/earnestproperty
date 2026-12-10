@@ -34,6 +34,8 @@ import { AdminDetailPanel } from "@/components/admin/AdminDetailPanel";
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { AdminStatusSelect } from "@/components/admin/AdminStatusSelect";
+import { staffPhoneFilterOptions } from "@/lib/admin/crm-noise";
+import type { StaffPhoneFilter } from "@/lib/neon/staff-phone-sql";
 import { OptOutEvidenceNotice } from "@/components/admin/whatsapp/OptOutEvidenceNotice";
 import { ResolveUnknownOutboundDialog } from "@/components/admin/whatsapp/ResolveUnknownOutboundDialog";
 import {
@@ -150,6 +152,7 @@ function parseWhatsappSearch(search: Record<string, unknown>) {
     conversation?: string;
     q?: string;
     status?: string;
+    staff?: StaffPhoneFilter;
     notification?: string;
     enquiry?: string;
   } = {};
@@ -168,6 +171,8 @@ function parseWhatsappSearch(search: Record<string, unknown>) {
     typeof search.q === "number" && Number.isSafeInteger(search.q) ? String(search.q) : search.q;
   if (typeof query === "string" && query.trim()) result.q = query;
   if (typeof search.status === "string" && search.status !== "all") result.status = search.status;
+  // Staff/notification numbers are hidden unless asked for (see staff-phone-sql.ts).
+  if (search.staff === "show" || search.staff === "only") result.staff = search.staff;
   return result;
 }
 
@@ -313,6 +318,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
   const [aiAssistError, setAiAssistError] = useState<string | null>(null);
   const inboxQuery = typeof search.q === "string" ? search.q : "";
   const inboxStatus = typeof search.status === "string" ? search.status : "all";
+  const inboxStaff: StaffPhoneFilter = search.staff ?? "hide";
   const [queryDraft, setQueryDraft] = useState(inboxQuery);
   const [queryIsComposing, setQueryIsComposing] = useState(false);
   const queryCompositionActive = useRef(false);
@@ -323,6 +329,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
         conversation?: string;
         q?: string;
         status?: string;
+        staff?: StaffPhoneFilter;
         notification?: string;
         enquiry?: string;
       },
@@ -427,7 +434,13 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
     ) => {
       if (!user || !isWorkspaceCurrent()) return;
       const input = {
-        data: { resource: "conversations" as const, cursor, q: inboxQuery, status: inboxStatus },
+        data: {
+          resource: "conversations" as const,
+          cursor,
+          q: inboxQuery,
+          status: inboxStatus,
+          staff: inboxStaff,
+        },
       };
       // A user read and a poll write the same list state on success. A poll's stamp is kept out
       // of 我的接手工作's key, and it leaves any banner another read on the page put up.
@@ -495,7 +508,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
         if (isWorkspaceCurrent() && requestId === listRequestRef.current) setLoadingRows(false);
       }
     },
-    [user, inboxQuery, inboxStatus, isWorkspaceCurrent, pollGate],
+    [user, inboxQuery, inboxStatus, inboxStaff, isWorkspaceCurrent, pollGate],
   );
 
   const loadConversationAiAssist = useCallback(
@@ -810,7 +823,12 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
       try {
         const page = await fetchAdminPage(
           {
-            data: { resource: "conversations", q: inboxQuery, status: inboxStatus },
+            data: {
+              resource: "conversations",
+              q: inboxQuery,
+              status: inboxStatus,
+              staff: inboxStaff,
+            },
           },
           isWorkspaceCurrent,
         );
@@ -1078,7 +1096,8 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
   // slot held two static badges -- so finding a conversation meant scrolling a
   // silently-capped list of 100.
   const filteredRows = rows;
-  const hasInboxFilters = inboxQuery.trim() !== "" || inboxStatus !== "all";
+  const hasInboxFilters =
+    inboxQuery.trim() !== "" || inboxStatus !== "all" || inboxStaff !== "hide";
 
   // Counted over every loaded conversation rather than the filtered view: this
   // is the number staff use to decide what to look at, so it must not change
@@ -1255,6 +1274,16 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
                       setWhatsappSearch({ status: value === "all" ? undefined : value })
                     }
                   />
+                  <AdminStatusSelect
+                    ariaLabel="同事號碼篩選"
+                    value={inboxStaff}
+                    options={staffPhoneFilterOptions}
+                    onChange={(value) =>
+                      setWhatsappSearch({
+                        staff: value === "hide" ? undefined : (value as StaffPhoneFilter),
+                      })
+                    }
+                  />
                   {/* Staff-facing wording: this used to read "WOZTELL_ENABLED: false",
                 which tells a non-technical agent neither what is wrong nor what
                 to do. The variable name stays in the title for support. */}
@@ -1319,7 +1348,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
                 hasFilters={hasInboxFilters}
                 onClearFilters={() => {
                   setQueryDraft("");
-                  setWhatsappSearch({ q: undefined, status: undefined });
+                  setWhatsappSearch({ q: undefined, status: undefined, staff: undefined });
                 }}
                 selectedId={selectedId}
                 loading={loadingRows}
