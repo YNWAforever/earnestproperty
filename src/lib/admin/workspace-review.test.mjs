@@ -138,6 +138,7 @@ test("R3: delayed A handoff read cannot clear newly selected B or its draft", as
     listCursorRef: { current: null },
     inboxQuery: "",
     inboxStatus: "all",
+    inboxStaff: "hide",
     fetchAdminPage: async () => ({ rows: [], nextCursor: null, total: 0 }),
     fetchAdminConversation: () => read.promise,
     loadConversationDetail: async () => true,
