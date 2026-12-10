@@ -11,6 +11,25 @@ the box tools remain dry-run only. Neither path is wired to this 09:00 owner/gol
 workflow. Daily 28Hse Firecrawl-basic remains a separate later T5 workflow.
 See the [T5 runbook](../runbooks/t5-price-status-dry-run.md).
 
+## Cadence from 2026-12-11: weekly full capture + daily incremental
+
+Two crons now split the Firecrawl budget; neither changes the other's gates.
+
+- `.github/workflows/property-sync-daily.yml` `0 1 * * *` (09:00 Asia/Hong_Kong): the
+  incremental job reads the sale/rent indexes and fetches only new/changed/retry/
+  periodic-verification details (about 105 requests a day), applies the delta, and the
+  owner-publish job then replays the frozen owner capture without Firecrawl.
+- `.github/workflows/property-weekly-capture.yml` `0 1 * * 1` (Monday 09:00
+  Asia/Hong_Kong): dispatches the read-only full capture (`mode=shadow`, scope
+  `agent:540`; about 265 requests = 19 index pages + every detail). It writes nothing to
+  production and does not advance the python-v2.2 receipt.
+
+Expected usage is roughly 3.4k Firecrawl credits a month (weekly 265 + daily 105 × 30),
+which fits the 5k Hobby plan; a daily full capture would need the 100k Standard plan.
+The weekly capture's request asset is the input for the weekly homepage owner-capture
+republish (`owner-publication`), which stays operator-approved because the scheduled
+presentation snapshot must keep its explicit hash.
+
 ## Scheduled path from 2026-10-25: 09:00 Hong Kong owner-capture publication
 
 Homepage promotion refresh now requires a fresh complete sale index inside the
@@ -56,7 +75,7 @@ Set these in GitHub settings. Do not put the secret values in Vercel or in git.
 | `IMPORT_DATABASE_URL`                    | secret   | Neon **direct** URL, `sslmode=require` (or verify-ca / verify-full), not a `-pooler` host |
 | `IMPORT_BLOB_READ_WRITE_TOKEN`           | secret   | Blob read/write token whose store id matches `IMPORT_BLOB_STORE_ID`                       |
 | `FIRECRAWL_API_KEY_2`                    | secret   | optional backup Firecrawl key for the collect step (the adapter rotates on a 402)         |
-| `FIRECRAWL_API_KEY_3`                    | secret   | optional second backup key; the pool tries it after `_2` runs out (also `_4`..`_5`)      |
+| `FIRECRAWL_API_KEY_3`                    | secret   | optional second backup key; the pool tries it after `_2` runs out (also `_4`..`_5`)       |
 
 The collect job (manual apply) and the correspondent-agents refresh job declare the `Production`
 environment, which has no protection rules, so the optional backup keys `FIRECRAWL_API_KEY_2` /
