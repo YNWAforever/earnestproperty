@@ -3,6 +3,7 @@ import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { buildAdminPageQuery } from "../neon/admin-pagination-query.ts";
 import { encodeAdminCursor } from "../neon/admin-pagination.ts";
+import { STAFF_PHONE_SHIM } from "../../../scripts/acceptance/staff-phone-shim.mjs";
 
 const actor = { staffId: "11111111-1111-4111-8111-111111111111", roles: ["agent"] };
 const other = "22222222-2222-4222-8222-222222222222";
@@ -39,6 +40,7 @@ async function fixture(fn) {
       CREATE FUNCTION wa_can_correct_enquiry(uuid,uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
         SELECT false $$;
     `);
+    await db.exec(STAFF_PHONE_SHIM);
     await query("INSERT INTO staff_users VALUES($1,'鄧錦雄','Terence Tang')", [actor.staffId]);
     await query(
       "INSERT INTO crm_contacts VALUES('cccccccc-cccc-4ccc-8ccc-cccccccccccc','客戶甲','61234567',false)",
