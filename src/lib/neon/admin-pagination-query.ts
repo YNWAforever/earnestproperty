@@ -9,6 +9,7 @@ import {
 import { identityReviewOpenSql } from "../woztell/identity-review-sql.ts";
 import { cmsRowVersionSql } from "./cms-row-version.ts";
 import { staffPhoneSql } from "./staff-phone-sql.ts";
+import { markedContactSql } from "./lead-quality-sql.ts";
 const CMS_TABLES = {
   estates: "estates",
   articles: "articles",
@@ -49,6 +50,7 @@ export function buildAdminPageQuery(
       SELECT w.id,w.status,w.assigned_agent_id,w.last_message_at,w.last_inbound_at,
         c.name,c.phone,c.opted_out_whatsapp,m.text AS last_text,m.direction AS last_direction,
         ${staffPhoneSql("c.phone")} AS staff_phone,
+        ${markedContactSql("w.contact_id")} AS marked_lead,
         COALESCE(w.last_message_at,w.created_at) AS page_at,
         COALESCE(NULLIF(c.name,''),NULLIF(c.phone,''),'WhatsApp 客戶') AS customer_display_name,
         i.public_listing_no,COALESCE(rl.source,i.placement_source,'unknown') AS source_label,
@@ -139,8 +141,14 @@ export function buildAdminPageQuery(
   } else equal("status", input.status);
   if (input.staff === "hide") filters.push("(row->>'staff_phone')::boolean IS NOT TRUE");
   if (input.staff === "only") filters.push("(row->>'staff_phone')::boolean IS TRUE");
-  if (input.quality === "hide") filters.push("row->>'quality' IS NULL");
-  if (input.quality === "only") filters.push("row->>'quality' IS NOT NULL");
+  if (input.resource === "conversations") {
+    // A conversation is hidden when every lead of its contact is marked 垃圾／測試.
+    if (input.quality === "hide") filters.push("(row->>'marked_lead')::boolean IS NOT TRUE");
+    if (input.quality === "only") filters.push("(row->>'marked_lead')::boolean IS TRUE");
+  } else {
+    if (input.quality === "hide") filters.push("row->>'quality' IS NULL");
+    if (input.quality === "only") filters.push("row->>'quality' IS NOT NULL");
+  }
   if (input.agentId === "unassigned") filters.push("row->>'assigned_agent_id' IS NULL");
   else equal("assigned_agent_id", input.agentId);
   if (input.optIn === "yes") filters.push("(row->>'opt_in_whatsapp')::boolean IS TRUE");
@@ -213,8 +221,8 @@ export function buildAdminPageQuery(
   const archivedTotal = faqs
     ? ",(SELECT count(*)::int FROM scoped WHERE (row->>'published')::boolean IS NOT TRUE) AS archived_total"
     : "";
-  // The fast inbox page selects ids before the row filters run, so it applies the staff filter
-  // itself; otherwise its page and total would still contain the hidden conversations.
+  // The fast inbox page selects ids before the row filters run, so it applies the staff and
+  // 垃圾／測試 filters itself; otherwise its page and total would still contain hidden rows.
   const fastStaffMatch = staffPhoneSql(
     "(SELECT fast_contact.phone FROM crm_contacts fast_contact WHERE fast_contact.id=w.contact_id)",
   );
@@ -224,8 +232,15 @@ export function buildAdminPageQuery(
       : input.staff === "only"
         ? ` AND ${fastStaffMatch}`
         : "";
+  const fastMarkedMatch = markedContactSql("w.contact_id");
+  const fastQualityFilter =
+    input.quality === "hide"
+      ? ` AND NOT ${fastMarkedMatch}`
+      : input.quality === "only"
+        ? ` AND ${fastMarkedMatch}`
+        : "";
   const statement = fastConversationPage
-    ? `WITH scoped AS NOT MATERIALIZED (SELECT w.id,COALESCE(w.last_message_at,w.created_at) AS page_at FROM whatsapp_conversations w WHERE ${scope ? `w.assigned_agent_id=${own}::uuid AND ` : ""}wa_can_read_conversation(${own}::uuid,w.id)${fastStaffFilter}), page AS MATERIALIZED (SELECT id,page_at FROM scoped ${boundary} ORDER BY page_at DESC,id DESC LIMIT ${limit}), authorized AS NOT MATERIALIZED (${source}) SELECT COALESCE((SELECT jsonb_agg(row||jsonb_build_object('_cursor_at',to_char(page_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) ORDER BY page_at DESC,id DESC) FROM authorized),'[]'::jsonb) AS rows,(SELECT count(*)::int FROM scoped) AS total`
+    ? `WITH scoped AS NOT MATERIALIZED (SELECT w.id,COALESCE(w.last_message_at,w.created_at) AS page_at FROM whatsapp_conversations w WHERE ${scope ? `w.assigned_agent_id=${own}::uuid AND ` : ""}wa_can_read_conversation(${own}::uuid,w.id)${fastStaffFilter}${fastQualityFilter}), page AS MATERIALIZED (SELECT id,page_at FROM scoped ${boundary} ORDER BY page_at DESC,id DESC LIMIT ${limit}), authorized AS NOT MATERIALIZED (${source}) SELECT COALESCE((SELECT jsonb_agg(row||jsonb_build_object('_cursor_at',to_char(page_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) ORDER BY page_at DESC,id DESC) FROM authorized),'[]'::jsonb) AS rows,(SELECT count(*)::int FROM scoped) AS total`
     : `WITH authorized AS NOT MATERIALIZED (${source}), ${filteredCte}, page AS (SELECT row,page_at,id FROM filtered ${boundary} ORDER BY page_at ${order},id ${order} LIMIT ${limit}) SELECT COALESCE((SELECT jsonb_agg(row||jsonb_build_object('_cursor_at',to_char(page_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) ORDER BY page_at ${order},id ${order}) FROM page),'[]'::jsonb) AS rows,(SELECT count(*)::int FROM filtered) AS total${archivedTotal}`;
   return { statement, params, input, binding, ascending };
 }

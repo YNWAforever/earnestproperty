@@ -20,6 +20,7 @@ import { isMissingCmsVideosTableError } from "./cms-videos-schema";
 import { isMissingBranchesTableError } from "./branches-schema";
 import type { StaffAccess } from "./auth.server";
 import { staffPhoneSql } from "./staff-phone-sql";
+import { markedContactSql } from "./lead-quality-sql";
 import {
   decideAgentProfileMutation,
   type AgentProfileIdentityInput,
@@ -1070,7 +1071,8 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
          WHERE w.status = 'open'
            AND ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
            AND wa_can_read_conversation($1::uuid, w.id)
-           AND NOT ${staffPhoneSql("(SELECT c.phone FROM crm_contacts c WHERE c.id = w.contact_id)")}) AS unanswered_conversations,
+           AND NOT ${staffPhoneSql("(SELECT c.phone FROM crm_contacts c WHERE c.id = w.contact_id)")}
+           AND NOT ${markedContactSql("w.contact_id")}) AS unanswered_conversations,
        count(*) FILTER (WHERE open_leads.unassigned)::int AS unassigned_leads,
        count(*) FILTER (WHERE open_leads.stale_new)::int AS stale_new_leads,
        count(*) FILTER (WHERE open_leads.unassigned OR open_leads.stale_new)::int AS leads_needing_attention,
@@ -1086,6 +1088,7 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
        WHERE l.stage NOT IN ('closed_won', 'closed_lost')
          AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
          AND NOT ${staffPhoneSql("(SELECT c.phone FROM crm_contacts c WHERE c.id = l.contact_id)")}
+         AND l.quality IS NULL
      ) open_leads`,
     [
       actor.staffId,
@@ -1124,6 +1127,7 @@ export async function getAdminTodayTasks(actor: StaffAccess) {
          AND ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
          AND wa_can_read_conversation($1::uuid, w.id)
          AND NOT ${staffPhoneSql("c.phone")}
+         AND NOT ${markedContactSql("w.contact_id")}
        UNION ALL
        SELECT 'lead' AS kind, l.id, c.name, c.phone,
          COALESCE(la.last_activity_at, l.created_at) AS waiting_since
@@ -1136,6 +1140,7 @@ export async function getAdminTodayTasks(actor: StaffAccess) {
          AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
          AND COALESCE(la.last_activity_at, l.created_at) <= now() - interval '2 hours'
          AND NOT ${staffPhoneSql("c.phone")}
+         AND l.quality IS NULL
      ) t
      ORDER BY waiting_since ASC, kind ASC, id ASC
      LIMIT 10`,

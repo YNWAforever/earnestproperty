@@ -59,7 +59,10 @@ export type AdminPageInput = {
   archived?: "hide" | "only" | "all";
   /** Leads and conversations. `hide` (the default) drops staff/notification numbers. */
   staff?: "hide" | "show" | "only";
-  /** Leads only. `hide` (the default) drops leads marked spam/test (lead-quality.ts). */
+  /**
+   * Leads and conversations. `hide` (the default) drops leads marked spam/test, and conversations
+   * whose contact has only marked leads (lead-quality.ts, lead-quality-sql.ts).
+   */
   quality?: "hide" | "show" | "only";
 };
 const resources = [
@@ -117,7 +120,7 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
   const allowed: Record<AdminPageResource, string[]> = {
     leads: ["stage", "intent", "source", "agentId", "optIn", "staff", "quality"],
     contacts: ["optIn"],
-    conversations: ["status", "staff"],
+    conversations: ["status", "staff", "quality"],
     messages: ["conversationId", "direction", "messageIds"],
     estateDirectory: [],
     estates: [],
@@ -146,7 +149,7 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
   // The effective filter is part of the cursor binding, so the default is written out.
   if (input.resource === "faqs") input.archived ??= "hide";
   if (input.resource === "leads" || input.resource === "conversations") input.staff ??= "hide";
-  if (input.resource === "leads") input.quality ??= "hide";
+  if (input.resource === "leads" || input.resource === "conversations") input.quality ??= "hide";
   return input;
 }
 export type AdminCursor = { at: string; id: string };

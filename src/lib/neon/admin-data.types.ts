@@ -205,6 +205,8 @@ export type AdminLeadRow = {
 export type AdminConversationRow = {
   /** Phone belongs to an active colleague or notification recipient (staff-phone-sql.ts). */
   staff_phone?: boolean;
+  /** Every lead of this contact is marked 垃圾／測試 (lead-quality-sql.ts). */
+  marked_lead?: boolean;
   awaiting_human_response?: boolean | null;
   association_review?: boolean;
   assigned_agent_id?: string | null;

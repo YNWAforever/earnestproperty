@@ -36,6 +36,7 @@ import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { AdminStatusSelect } from "@/components/admin/AdminStatusSelect";
 import { staffPhoneFilterOptions } from "@/lib/admin/crm-noise";
 import type { StaffPhoneFilter } from "@/lib/neon/staff-phone-sql";
+import { leadQualityFilterOptions, type LeadQualityFilter } from "@/lib/neon/lead-quality";
 import { OptOutEvidenceNotice } from "@/components/admin/whatsapp/OptOutEvidenceNotice";
 import { ResolveUnknownOutboundDialog } from "@/components/admin/whatsapp/ResolveUnknownOutboundDialog";
 import {
@@ -153,6 +154,7 @@ function parseWhatsappSearch(search: Record<string, unknown>) {
     q?: string;
     status?: string;
     staff?: StaffPhoneFilter;
+    quality?: LeadQualityFilter;
     notification?: string;
     enquiry?: string;
   } = {};
@@ -173,6 +175,8 @@ function parseWhatsappSearch(search: Record<string, unknown>) {
   if (typeof search.status === "string" && search.status !== "all") result.status = search.status;
   // Staff/notification numbers are hidden unless asked for (see staff-phone-sql.ts).
   if (search.staff === "show" || search.staff === "only") result.staff = search.staff;
+  // Conversations whose contact has only 垃圾／測試 leads are hidden unless asked for.
+  if (search.quality === "show" || search.quality === "only") result.quality = search.quality;
   return result;
 }
 
@@ -319,6 +323,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
   const inboxQuery = typeof search.q === "string" ? search.q : "";
   const inboxStatus = typeof search.status === "string" ? search.status : "all";
   const inboxStaff: StaffPhoneFilter = search.staff ?? "hide";
+  const inboxQuality: LeadQualityFilter = search.quality ?? "hide";
   const [queryDraft, setQueryDraft] = useState(inboxQuery);
   const [queryIsComposing, setQueryIsComposing] = useState(false);
   const queryCompositionActive = useRef(false);
@@ -330,6 +335,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
         q?: string;
         status?: string;
         staff?: StaffPhoneFilter;
+        quality?: LeadQualityFilter;
         notification?: string;
         enquiry?: string;
       },
@@ -440,6 +446,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
           q: inboxQuery,
           status: inboxStatus,
           staff: inboxStaff,
+          quality: inboxQuality,
         },
       };
       // A user read and a poll write the same list state on success. A poll's stamp is kept out
@@ -508,7 +515,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
         if (isWorkspaceCurrent() && requestId === listRequestRef.current) setLoadingRows(false);
       }
     },
-    [user, inboxQuery, inboxStatus, inboxStaff, isWorkspaceCurrent, pollGate],
+    [user, inboxQuery, inboxStatus, inboxStaff, inboxQuality, isWorkspaceCurrent, pollGate],
   );
 
   const loadConversationAiAssist = useCallback(
@@ -828,6 +835,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
               q: inboxQuery,
               status: inboxStatus,
               staff: inboxStaff,
+              quality: inboxQuality,
             },
           },
           isWorkspaceCurrent,
@@ -1097,7 +1105,10 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
   // silently-capped list of 100.
   const filteredRows = rows;
   const hasInboxFilters =
-    inboxQuery.trim() !== "" || inboxStatus !== "all" || inboxStaff !== "hide";
+    inboxQuery.trim() !== "" ||
+    inboxStatus !== "all" ||
+    inboxStaff !== "hide" ||
+    inboxQuality !== "hide";
 
   // Counted over every loaded conversation rather than the filtered view: this
   // is the number staff use to decide what to look at, so it must not change
@@ -1284,6 +1295,16 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
                       })
                     }
                   />
+                  <AdminStatusSelect
+                    ariaLabel="垃圾／測試篩選"
+                    value={inboxQuality}
+                    options={leadQualityFilterOptions}
+                    onChange={(value) =>
+                      setWhatsappSearch({
+                        quality: value === "hide" ? undefined : (value as LeadQualityFilter),
+                      })
+                    }
+                  />
                   {/* Staff-facing wording: this used to read "WOZTELL_ENABLED: false",
                 which tells a non-technical agent neither what is wrong nor what
                 to do. The variable name stays in the title for support. */}
@@ -1348,7 +1369,12 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
                 hasFilters={hasInboxFilters}
                 onClearFilters={() => {
                   setQueryDraft("");
-                  setWhatsappSearch({ q: undefined, status: undefined, staff: undefined });
+                  setWhatsappSearch({
+                    q: undefined,
+                    status: undefined,
+                    staff: undefined,
+                    quality: undefined,
+                  });
                 }}
                 selectedId={selectedId}
                 loading={loadingRows}
@@ -1648,6 +1674,11 @@ function ConversationList({
               ) : (
                 <Badge variant="outline">{formatDirection(conversation.last_direction)}</Badge>
               )}
+              {conversation.marked_lead ? (
+                <Badge variant="outline" title="此客戶的查詢已全部標為垃圾／測試">
+                  已標為垃圾／測試
+                </Badge>
+              ) : null}
 
               {/* Only worth showing while someone is actually waiting: on a
                   conversation we already answered, the window is not a task. */}

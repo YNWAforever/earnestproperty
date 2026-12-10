@@ -5,6 +5,10 @@
  * staff_users columns are only the ones the filter reads (real columns: same migration, and
  * 20260623090000_neon_admin_crm_whatsapp.sql). Real-schema coverage of the filter lives in
  * src/lib/neon/crm-staff-noise.db.test.mjs.
+ *
+ * The same statements also hide conversations whose contact has only leads marked 垃圾／測試
+ * (src/lib/neon/lead-quality-sql.ts), so crm_leads needs `contact_id` and `quality` (real column:
+ * 20261210160000_crm_lead_quality.sql). Real-schema coverage: crm-lead-quality.db.test.mjs.
  */
 export const STAFF_PHONE_SHIM = `
 CREATE OR REPLACE FUNCTION enquiry_notification_phone(value text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
@@ -16,4 +20,6 @@ $$;
 CREATE TABLE IF NOT EXISTS enquiry_notification_recipients (phone text, retired_at timestamptz);
 ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true;
 ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS phone text;
-ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS whatsapp text;`;
+ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS whatsapp text;
+CREATE TABLE IF NOT EXISTS crm_leads (contact_id uuid);
+ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS quality text;`;
