@@ -141,6 +141,7 @@ import { optOutVersionSql } from "./whatsapp-opt-out.server";
 import { wakeAfterCommit } from "../control-plane/job-wake.server";
 import { STAFF_ROLES } from "../control-plane/role-permissions";
 import { canVerifyTransactions } from "./transaction-verify-policy";
+import { LEAD_QUALITIES, isLeadQuality, type LeadQuality } from "./lead-quality";
 
 /**
  * Row-ownership scope for the acting staff member.
@@ -2898,6 +2899,9 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
       l.assigned_agent_id,
       l.preferred_estates,
       ${leadVersionSql("l")} AS version,
+      l.quality,
+      l.quality_marked_at,
+      COALESCE(qm.name_zh, qm.name_en) AS quality_marked_by_name,
       c.name,
       c.phone,
       c.email,
@@ -2913,6 +2917,7 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
     FROM crm_leads l
     LEFT JOIN crm_contacts c ON c.id = l.contact_id
     LEFT JOIN properties p ON p.id = l.property_id
+    LEFT JOIN staff_users qm ON qm.id = l.quality_marked_by
     WHERE l.id = $1${scope !== null ? " AND l.assigned_agent_id = $2" : ""}
     LIMIT 1
     `,
@@ -2956,6 +2961,9 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
     listing_no: stringOrNull(lead.listing_no),
     property_title: stringOrNull(lead.property_title),
     contact_id: stringOrNull(lead.contact_id),
+    quality: isLeadQuality(lead.quality) ? lead.quality : null,
+    quality_marked_at: dateOrNull(lead.quality_marked_at),
+    quality_marked_by_name: stringOrNull(lead.quality_marked_by_name),
     // Opaque SQL-generated token: a string, never a Date (FX-09, FX-05b lesson).
     version: stringOrEmpty(lead.version),
     preferred_estates: Array.isArray(lead.preferred_estates)
@@ -3264,6 +3272,69 @@ export async function bulkUpdateAdminLeads(
   return { ok: true as const, updated: updatedIds.length, requested: ids.length };
 }
 
+/**
+ * 「標為垃圾／測試」 (admin and manager; the server fn enforces the roles). `quality: null` is
+ * 取消標記. Marking closes the lead so it leaves every open-lead count, and keeps the stage it had
+ * so unmarking can put it back -- unless someone moved it off closed_lost while it was marked.
+ * Versioned like updateAdminLead: a mark on a lead a colleague just saved is a 409, not a blind
+ * overwrite. Switching spam <-> test keeps the original prior stage.
+ */
+export async function markAdminLeadQuality(
+  input: { id: string; quality: LeadQuality | null; expected_version: string },
+  actor: StaffAccess,
+): Promise<{ ok: true; version: string; changed: boolean } | { ok: false; error: string }> {
+  const { leadVersionSql, isLeadVersion, LEAD_CHANGED, LEAD_VERSION_REQUIRED } =
+    await import("./lead-version");
+  if (!isLeadVersion(input.expected_version)) {
+    throw new Response(LEAD_VERSION_REQUIRED, { status: 400 });
+  }
+  if (input.quality !== null && !LEAD_QUALITIES.includes(input.quality)) {
+    throw new Response("Invalid quality", { status: 400 });
+  }
+  const rows = await queryRows<{ current_version: string; new_version: string | null }>(
+    `WITH old AS (
+       SELECT l.*, ${leadVersionSql("l")} AS version FROM crm_leads l
+       WHERE l.id = $1::uuid FOR UPDATE
+     ), upd AS (
+       UPDATE crm_leads l SET
+         quality = $2::text,
+         quality_marked_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END,
+         quality_marked_by = CASE WHEN $2::text IS NULL THEN NULL ELSE $4::uuid END,
+         quality_prior_stage = CASE WHEN $2::text IS NULL THEN NULL
+           ELSE COALESCE(o.quality_prior_stage, o.stage) END,
+         stage = CASE WHEN $2::text IS NOT NULL THEN 'closed_lost'::crm_lead_stage
+           WHEN o.stage = 'closed_lost' THEN COALESCE(o.quality_prior_stage, o.stage)
+           ELSE o.stage END,
+         updated_at = GREATEST(now(), o.updated_at + interval '1 microsecond')
+       FROM old o
+       WHERE l.id = o.id AND o.version = $3 AND o.quality IS DISTINCT FROM $2::text
+       RETURNING l.*, ${leadVersionSql("l")} AS version
+     ), audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $4::uuid, 'lead.quality', 'lead', u.id, jsonb_build_object(
+         'before', jsonb_build_object('quality', o.quality, 'stage', o.stage),
+         'after', jsonb_build_object('quality', u.quality, 'stage', u.stage),
+         'expectedVersion', $3::text, 'version', u.version)
+       FROM upd u, old o
+       RETURNING id
+     )
+     SELECT o.version AS current_version, (SELECT version FROM upd) AS new_version
+     FROM old o`,
+    [input.id, input.quality, input.expected_version, actor.staffId],
+  );
+  const row = rows[0];
+  if (!row) return { ok: false, error: "Not found" };
+  if (row.current_version !== input.expected_version) {
+    console.warn("LEAD_CHANGED", { leadId: input.id });
+    throw new Response(LEAD_CHANGED, { status: 409 });
+  }
+  return {
+    ok: true,
+    version: row.new_version ?? row.current_version,
+    changed: row.new_version !== null,
+  };
+}
+
 export async function createAdminLeadActivity(input: AdminLeadActivityInput, actor: StaffAccess) {
   // Every sibling lead mutation scopes agents to their own rows; this one wrote
   // notes, calls and due-dated follow-ups against any lead_id the client sent.
@@ -3414,7 +3485,7 @@ export async function listCommandCenter(actor: StaffAccess): Promise<CommandCent
       ORDER BY created_at DESC
       LIMIT 1
     ) wm ON true
-    WHERE NOT ${staffPhoneSql("c.phone")}
+    WHERE NOT ${staffPhoneSql("c.phone")} AND l.quality IS NULL
     ORDER BY l.updated_at DESC, l.created_at DESC
     LIMIT ${COMMAND_CENTER_ROW_LIMIT}
     `,

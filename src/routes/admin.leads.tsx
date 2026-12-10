@@ -13,6 +13,7 @@ import {
 import { aiResultPresentation } from "@/lib/admin/ai-result-presentation";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
+  Ban,
   CheckCircle2,
   RotateCcw,
   Save,
@@ -40,6 +41,12 @@ import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { AdminStatusSelect } from "@/components/admin/AdminStatusSelect";
 import { isSuspectedSpamLead, staffPhoneFilterOptions } from "@/lib/admin/crm-noise";
 import type { StaffPhoneFilter } from "@/lib/neon/staff-phone-sql";
+import {
+  leadQualityFilterOptions,
+  leadQualityLabels,
+  type LeadQuality,
+  type LeadQualityFilter,
+} from "@/lib/neon/lead-quality";
 import { AdminToolbar } from "@/components/admin/AdminToolbar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -85,6 +92,7 @@ import {
   fetchAdminPage,
   rejectAdminAiTag,
   bulkUpdateAdminLeads,
+  markAdminLeadQuality,
   updateAdminLead,
 } from "@/lib/neon/admin-data";
 import type {
@@ -125,6 +133,8 @@ type LeadFilters = {
   optIn: OptInFilter;
   /** Staff/notification numbers: hidden by default (see staff-phone-sql.ts). */
   staff: StaffPhoneFilter;
+  /** Leads marked 垃圾／測試: hidden by default (see lead-quality.ts). */
+  quality: LeadQualityFilter;
   query: string;
   /** FX-12: the 可能重複客戶 list (admin/manager only) replaces the lead table. */
   review?: "identity";
@@ -149,6 +159,7 @@ const defaultFilters: LeadFilters = {
   agent_id: "all",
   optIn: "all",
   staff: "hide",
+  quality: "hide",
   query: "",
 };
 
@@ -181,6 +192,7 @@ function parseLeadFilters(search: Record<string, unknown>): Partial<LeadFilters>
     result.optIn = search.optIn;
   }
   if (search.staff === "show" || search.staff === "only") result.staff = search.staff;
+  if (search.quality === "show" || search.quality === "only") result.quality = search.quality;
   if (typeof search.query === "string" && search.query.trim()) {
     result.query = search.query;
   }
@@ -234,6 +246,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   const canReviewIdentity =
     staffSession?.status === "ok" &&
     staffSession.roles.some((role) => role === "admin" || role === "manager");
+  // 標為垃圾／測試 closes and hides a lead, so it has the same admin/manager rule (server enforced).
+  const canMarkQuality = canReviewIdentity;
   const attentionIdentity = adminAttentionIdentity(user?.id ?? null, staffSession);
   // Read the shell's shared attention counts; the shell owns the polling.
   const attentionSnapshot = useSyncExternalStore(
@@ -261,6 +275,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       agentId: filters.agent_id,
       optIn: filters.optIn,
       staff: filters.staff,
+      quality: filters.quality,
     }),
     [
       filters.cursor,
@@ -271,6 +286,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       filters.agent_id,
       filters.optIn,
       filters.staff,
+      filters.quality,
     ],
   );
   const [result, setResult] = useState<{
@@ -326,7 +342,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   ) {
     const next = typeof updater === "function" ? updater(filters) : updater;
     if (
-      ["stage", "intent", "source", "agent_id", "optIn", "staff", "query"].some(
+      ["stage", "intent", "source", "agent_id", "optIn", "staff", "quality", "query"].some(
         (key) => next[key as keyof LeadFilters] !== filters[key as keyof LeadFilters],
       )
     )
@@ -878,6 +894,46 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     label: string;
   } | null>(null);
 
+  // 標為垃圾／測試: "mark" opens the choice, "clear" the 取消標記 confirmation.
+  const [qualityDialog, setQualityDialog] = useState<"mark" | "clear" | null>(null);
+  const [qualityChoice, setQualityChoice] = useState<LeadQuality>("spam");
+  const [qualityError, setQualityError] = useState<string | null>(null);
+
+  async function saveLeadQuality(quality: LeadQuality | null) {
+    if (!detail || draftVersion === null || !isWorkspaceCurrent()) return;
+    const lifetime = workspaceLifetimeRef.current;
+    const targetLeadId = detail.id;
+    setMutatingAction("quality");
+    setQualityError(null);
+    try {
+      const result = await markAdminLeadQuality({
+        data: { id: targetLeadId, quality, expected_version: draftVersion },
+      });
+      if (!isWorkspaceCurrent(lifetime)) return;
+      assertNoMutationError(result);
+      if (!result.ok) throw new Error("更新失敗");
+      setQualityDialog(null);
+      await refreshLeads();
+      if (!isWorkspaceCurrent(lifetime) || !canApplyLeadDetail(targetLeadId)) return;
+      await loadLeadDetail(targetLeadId);
+      if (isWorkspaceCurrent(lifetime) && canApplyLeadDetail(targetLeadId))
+        toast.success(
+          quality
+            ? `已標為${leadQualityLabels[quality]}；查詢已結束，並從預設名單隱藏`
+            : "已取消標記，查詢已恢復",
+        );
+    } catch (err) {
+      if (!isWorkspaceCurrent(lifetime) || !canApplyLeadDetail(targetLeadId)) return;
+      if (isLeadChangedError(err)) {
+        setQualityDialog(null);
+        setConflictLeadId(targetLeadId);
+        toast.error(LEAD_CHANGED_MESSAGE);
+      } else setQualityError(leadSaveErrorMessage(err));
+    } finally {
+      if (isWorkspaceCurrent(lifetime)) setMutatingAction(null);
+    }
+  }
+
   function requestMarkStage(stage: LeadStage, label: string) {
     if (isLeadDetailDirty) {
       setPendingStageAction({ stage, label });
@@ -1112,7 +1168,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
             {filters.intent !== "all" ||
             filters.source !== "all" ||
             filters.optIn !== "all" ||
-            filters.staff !== "hide"
+            filters.staff !== "hide" ||
+            filters.quality !== "hide"
               ? "（已套用）"
               : ""}
           </summary>
@@ -1148,9 +1205,16 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
               options={staffPhoneFilterOptions}
               onChange={(value) => setFilter("staff", value as StaffPhoneFilter)}
             />
+            <AdminStatusSelect
+              ariaLabel="垃圾／測試篩選"
+              value={filters.quality}
+              options={leadQualityFilterOptions}
+              onChange={(value) => setFilter("quality", value as LeadQualityFilter)}
+            />
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            同事及通知號碼（例如經理收通知的 WhatsApp）預設不計入客戶查詢。
+            同事及通知號碼（例如經理收通知的
+            WhatsApp），以及已標為垃圾／測試的查詢，預設不計入客戶查詢。
           </p>
         </details>
       )}
@@ -1331,6 +1395,22 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
                 <Trophy className="h-4 w-4" />
                 標記已成交
               </Button>
+              {canMarkQuality ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isMutating || isLeadDetailDirty}
+                  title={isLeadDetailDirty ? "請先儲存或還原未儲存的修改" : undefined}
+                  onClick={() => {
+                    setQualityError(null);
+                    setQualityChoice("spam");
+                    setQualityDialog(detail.quality ? "clear" : "mark");
+                  }}
+                >
+                  <Ban className="h-4 w-4" />
+                  {detail.quality ? "取消垃圾／測試標記" : "標為垃圾／測試"}
+                </Button>
+              ) : null}
               <p role="status" className="w-full text-sm text-muted-foreground">
                 {isMutating
                   ? "儲存中…"
@@ -1462,6 +1542,48 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
           setPendingStageAction(null);
         }}
       />
+
+      <AdminConfirmDialog
+        open={qualityDialog === "mark"}
+        title="標為垃圾／測試"
+        description="查詢會結束（改為未成交），並從客戶查詢預設名單及跟進工作台隱藏。不會刪除任何資料，之後可以取消標記。"
+        confirmLabel={`標為${leadQualityLabels[qualityChoice]}`}
+        confirmVariant="destructive"
+        isPending={mutatingAction === "quality"}
+        error={qualityError}
+        onOpenChange={(open) => {
+          if (!open && mutatingAction !== "quality") setQualityDialog(null);
+        }}
+        onConfirm={() => void saveLeadQuality(qualityChoice)}
+      >
+        <div role="radiogroup" aria-label="標記類別" className="flex flex-wrap gap-2">
+          {(["spam", "test"] as const).map((value) => (
+            <Button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={qualityChoice === value}
+              variant={qualityChoice === value ? "default" : "outline"}
+              onClick={() => setQualityChoice(value)}
+            >
+              {value === "spam" ? "垃圾（機械人／滋擾）" : "測試（同事測試）"}
+            </Button>
+          ))}
+        </div>
+      </AdminConfirmDialog>
+
+      <AdminConfirmDialog
+        open={qualityDialog === "clear"}
+        title="取消垃圾／測試標記"
+        description="查詢會重新出現在客戶查詢名單；如果標記後階段未有改動，會恢復為標記前的階段。"
+        confirmLabel="取消標記"
+        isPending={mutatingAction === "quality"}
+        error={qualityError}
+        onOpenChange={(open) => {
+          if (!open && mutatingAction !== "quality") setQualityDialog(null);
+        }}
+        onConfirm={() => void saveLeadQuality(null)}
+      />
     </AdminShell>
   );
 }
@@ -1502,7 +1624,11 @@ function LeadRow({
           {lead.name ?? "未命名"}
         </button>
         <p className="text-xs text-muted-foreground">{lead.phone ?? lead.email ?? "—"}</p>
-        {lead.staff_phone ? (
+        {lead.quality ? (
+          <Badge variant="outline" className="mt-1" title="已由同事標記；查詢已結束">
+            已標為{leadQualityLabels[lead.quality]}
+          </Badge>
+        ) : lead.staff_phone ? (
           <Badge variant="secondary" className="mt-1" title="此號碼屬於在職同事或通知收件人">
             同事號碼
           </Badge>
@@ -1614,6 +1740,13 @@ function LeadDetailEditor({
 
   return (
     <div className="space-y-6">
+      {lead.quality ? (
+        <p role="status" className="rounded-lg border border-dashed p-3 text-sm">
+          此查詢已標為<strong>{leadQualityLabels[lead.quality]}</strong>
+          {lead.quality_marked_by_name ? `（${lead.quality_marked_by_name}）` : ""}
+          ，查詢已結束，不計入客戶查詢預設名單及跟進工作台。
+        </p>
+      ) : null}
       <section className="rounded-lg border p-4">
         <h3 className="text-sm font-semibold">聯絡資料</h3>
         <dl className="mt-3 grid gap-3 text-sm">

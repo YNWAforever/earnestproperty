@@ -33,6 +33,7 @@ import {
   adminRowIdSchema,
   adminTransactionSchema,
   bulkUpdateAdminLeadsSchema,
+  markAdminLeadQualitySchema,
   campaignIdSchema,
   clearContactWhatsappOptOutSchema,
   completeAdminLeadActivitySchema,
@@ -1281,6 +1282,27 @@ export async function updateAdminLead(options: {
   data: AdminLeadUpdateInput;
 }): Promise<import("./admin-data.types").AdminLeadUpdateResult> {
   return callStaffServerFn(async () => updateAdminLeadServer(await withStaffAuthHeaders(options)));
+}
+
+// Marking a lead as spam/test hides it from 客戶查詢 and closes it, so it is limited to the
+// roles that see every lead; an agent could otherwise hide their own backlog.
+const markAdminLeadQualityServer = createServerFn({ method: "POST" })
+  .inputValidator(
+    (data: { id: string; quality: "spam" | "test" | null; expected_version: string }) =>
+      markAdminLeadQualitySchema.parse(data),
+  )
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.markAdminLeadQuality(data, staff);
+  });
+
+export async function markAdminLeadQuality(options: {
+  data: { id: string; quality: "spam" | "test" | null; expected_version: string };
+}) {
+  return callStaffServerFn(async () =>
+    markAdminLeadQualityServer(await withStaffAuthHeaders(options)),
+  );
 }
 
 const createAdminLeadActivityServer = createServerFn({ method: "POST" })

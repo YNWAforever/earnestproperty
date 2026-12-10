@@ -695,6 +695,7 @@ export const rejectAdminAiTag = () => noMutation("rejectTag");
 export const createAdminLeadActivity = () => noMutation("leadActivity");
 export const bulkUpdateAdminLeads = () => noMutation("bulkLeads");
 export const updateAdminLead = () => noMutation("updateLead");
+export const markAdminLeadQuality = () => noMutation("markLeadQuality");
 export async function fetchAdminOverview() {
   call("overview", {});
   if (fixture().failOverviewDenied) throw new Response("Forbidden", { status: 403 });
