@@ -15,6 +15,18 @@ const BASE = [
 // migration's SQL functions are validated at CREATE time; nothing here reads inquiries.
 const SHIM =
   "ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS conversation_id uuid REFERENCES whatsapp_conversations(id);";
+// The counts hide staff/notification numbers (staff-phone-sql.ts). The normaliser is verbatim from
+// 20261116000000_enquiry_forwarding.sql:47-51; the recipients table carries only the two columns
+// the filter reads (full table: same migration, lines 3-29). Real-schema coverage of the filter
+// lives in crm-staff-noise.db.test.mjs.
+const STAFF_PHONE_SHIM = `
+CREATE OR REPLACE FUNCTION enquiry_notification_phone(value text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+ WITH cleaned AS (SELECT regexp_replace(value,'[[:space:]()+.-]','','g') AS p)
+ SELECT CASE WHEN p ~ '^852[456789][0-9]{7}$' THEN p
+   WHEN p ~ '^[456789][0-9]{7}$' THEN '852'||p
+   WHEN p ~ '^00852[456789][0-9]{7}$' THEN substr(p,3) ELSE NULL END FROM cleaned
+$$;
+CREATE TABLE IF NOT EXISTS enquiry_notification_recipients (phone text, retired_at timestamptz);`;
 const ACCESS = sql("20260929104000_whatsapp_enquiry_access.sql");
 // FX-12: the 可能重複客戶 count reads the review table (real migration).
 const REVIEWS = sql("20261013100000_contact_identity_review.sql");
@@ -37,7 +49,7 @@ const adminData = await import("./admin-data.server.ts");
 
 async function freshDb() {
   db = new PGlite({ extensions: { pgcrypto } });
-  for (const statement of [...BASE, SHIM, ACCESS, REVIEWS]) await db.exec(statement);
+  for (const statement of [...BASE, SHIM, STAFF_PHONE_SHIM, ACCESS, REVIEWS]) await db.exec(statement);
   queryCount = 0;
 }
 
