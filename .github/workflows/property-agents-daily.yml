@@ -48,6 +48,8 @@ jobs:
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           FIRECRAWL_API_KEY_2: ${{ secrets.FIRECRAWL_API_KEY_2 }}
           FIRECRAWL_API_KEY_3: ${{ secrets.FIRECRAWL_API_KEY_3 }}
+          FIRECRAWL_API_KEY_4: ${{ secrets.FIRECRAWL_API_KEY_4 }}
+          FIRECRAWL_API_KEY_5: ${{ secrets.FIRECRAWL_API_KEY_5 }}
           WITHDRAW_ACTOR: ${{ vars.PROPERTY_AGENTS_WITHDRAW_ACTOR }}
         run: |
           set -euo pipefail
@@ -68,6 +70,8 @@ jobs:
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           FIRECRAWL_API_KEY_2: ${{ secrets.FIRECRAWL_API_KEY_2 }}
           FIRECRAWL_API_KEY_3: ${{ secrets.FIRECRAWL_API_KEY_3 }}
+          FIRECRAWL_API_KEY_4: ${{ secrets.FIRECRAWL_API_KEY_4 }}
+          FIRECRAWL_API_KEY_5: ${{ secrets.FIRECRAWL_API_KEY_5 }}
           WITHDRAW_ACTOR: ${{ vars.PROPERTY_AGENTS_WITHDRAW_ACTOR }}
         run: |
           set -euo pipefail
