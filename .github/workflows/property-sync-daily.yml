@@ -235,6 +235,8 @@ jobs:
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           FIRECRAWL_API_KEY_2: ${{ secrets.FIRECRAWL_API_KEY_2 }}
           FIRECRAWL_API_KEY_3: ${{ secrets.FIRECRAWL_API_KEY_3 }}
+          FIRECRAWL_API_KEY_4: ${{ secrets.FIRECRAWL_API_KEY_4 }}
+          FIRECRAWL_API_KEY_5: ${{ secrets.FIRECRAWL_API_KEY_5 }}
         if: ${{ !startsWith(env.MODE, 'replay-') && env.MODE != 'publication-only' }}
       - name: Freeze and pin immutable request and raw before database access
         shell: bash
@@ -836,6 +838,8 @@ jobs:
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           FIRECRAWL_API_KEY_2: ${{ secrets.FIRECRAWL_API_KEY_2 }}
           FIRECRAWL_API_KEY_3: ${{ secrets.FIRECRAWL_API_KEY_3 }}
+          FIRECRAWL_API_KEY_4: ${{ secrets.FIRECRAWL_API_KEY_4 }}
+          FIRECRAWL_API_KEY_5: ${{ secrets.FIRECRAWL_API_KEY_5 }}
         run: node scripts/property-sync/incremental-daily.mjs collect
       - name: Validate or apply exact incremental request
         id: incremental-ingest

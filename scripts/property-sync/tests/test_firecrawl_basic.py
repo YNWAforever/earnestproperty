@@ -349,11 +349,11 @@ def test_key_pool_reads_comma_list_then_numbered_backups(monkeypatch):
     assert pool.firecrawl_tokens() == ["primary", "backup"]
     three = pool_module(
         monkeypatch,
-        {"FIRECRAWL_API_KEY": "primary", "FIRECRAWL_API_KEY_2": "backup", "FIRECRAWL_API_KEY_3": "third"},
+        {"FIRECRAWL_API_KEY": "primary", "FIRECRAWL_API_KEY_2": "backup", "FIRECRAWL_API_KEY_3": "third", "FIRECRAWL_API_KEY_4": "fourth"},
     )
-    assert three.firecrawl_tokens() == ["primary", "backup", "third"]
+    assert three.firecrawl_tokens() == ["primary", "backup", "third", "fourth"]
     monkeypatch.setenv("FIRECRAWL_API_KEYS", "pool-a, pool-b")
-    assert three.firecrawl_tokens() == ["pool-a", "pool-b", "primary", "backup", "third"]
+    assert three.firecrawl_tokens() == ["pool-a", "pool-b", "primary", "backup", "third", "fourth"]
 
 
 def test_exhausted_key_rotates_to_the_next_pooled_key(monkeypatch):
