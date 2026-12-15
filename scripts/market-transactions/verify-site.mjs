@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
-import { load } from "cheerio";
+import { inspect } from "./verify-page.mjs";
 import {
   buildMarketSnapshot,
   getEstateMarketTransactions,
@@ -8,24 +8,7 @@ import {
 
 const [input, output] = process.argv.slice(2);
 const snapshot = buildMarketSnapshot(JSON.parse(await readFile(input, "utf8")));
-const base = "https://www.earnestproperty.com";
 const receipt = [];
-async function inspect(path, validate) {
-  let last;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    try {
-      const url = new URL(path, base);
-      if (attempt) url.searchParams.set("marketCheck", String(Date.now()));
-      const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
-      assert.equal(response.status, 200);
-      return validate(load(await response.text()));
-    } catch (error) {
-      last = error;
-      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, (attempt + 1) * 15000));
-    }
-  }
-  throw new Error(`Public verification failed for ${path}: ${last?.message}`);
-}
 function checkTable(section, market) {
   assert.equal(section.length, 1);
   if (!market.total) {

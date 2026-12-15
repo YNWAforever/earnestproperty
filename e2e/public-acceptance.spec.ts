@@ -78,6 +78,56 @@ test("valuation consent and required fields prevent empty submission", async ({ 
   );
   expect(writes).toBe(0);
 });
+test("mobile homepage search submits the rent selection and trimmed keyword with Enter", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await noOverflow(page);
+  const search = page.getByRole("search", { name: "搜尋放盤" });
+  await search.getByRole("radio", { name: "租樓" }).check();
+  const keyword = search.getByRole("searchbox");
+  await keyword.fill("  碧堤半島  ");
+  await keyword.press("Enter");
+  await expect(page).toHaveURL((url) => {
+    return (
+      url.pathname === "/listings" &&
+      url.searchParams.get("deal") === "rent" &&
+      url.searchParams.get("keyword") === "碧堤半島"
+    );
+  });
+});
+
+test("homepage search button browses sale listings without an empty keyword", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  const search = page.getByRole("search", { name: "搜尋放盤" });
+  await search.getByRole("searchbox").fill("  ");
+  await search.getByRole("button", { name: "搜尋" }).click();
+  await expect(page).toHaveURL((url) => {
+    return (
+      url.pathname === "/listings" &&
+      url.searchParams.get("deal") === "sale" &&
+      !url.searchParams.has("keyword")
+    );
+  });
+});
+
+test("mobile filters expose a title and close after keyboard search", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/listings");
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "篩選", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect.soft(dialog).toHaveAccessibleName("篩選條件");
+  const keyword = dialog.getByRole("searchbox");
+  await keyword.fill("碧堤半島");
+  await keyword.press("Enter");
+  await expect(page).toHaveURL((url) => url.searchParams.get("keyword") === "碧堤半島");
+  await expect(dialog).toBeHidden();
+});
+
 test("listing filters persist through pagination/back and can be saved locally", async ({
   page,
 }) => {

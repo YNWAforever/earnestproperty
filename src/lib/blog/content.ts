@@ -50,55 +50,52 @@ const marks = z
   .max(6)
   .refine((value) => new Set(value.map((mark) => mark.type)).size === value.length, "重複格式");
 // Dispatch by type before visiting children; ordinary recursive unions amplify malformed input.
-const nodeSchema: z.ZodType<EditorNode> = z.lazy(() =>
-  z.discriminatedUnion("type", [
-    z
-      .object({
-        type: z.enum(["doc", "paragraph", "blockquote", "bulletList", "listItem"]),
-        content: z.array(nodeSchema).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        type: z.literal("heading"),
-        attrs: z.object({ level: z.union([z.literal(2), z.literal(3), z.literal(4)]) }).strict(),
-        content: z.array(nodeSchema).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        type: z.literal("orderedList"),
-        attrs: z
-          .object({
-            start: z.number().int().min(1).max(1_000_000).optional(),
-            type: z.null().optional(),
-          })
-          .strict()
-          .optional(),
-        content: z.array(nodeSchema).optional(),
-      })
-      .strict(),
-    z
-      .object({ type: z.literal("text"), text: z.string().min(1), marks: marks.optional() })
-      .strict(),
-    z.object({ type: z.literal("hardBreak"), marks: marks.optional() }).strict(),
-    z.object({ type: z.literal("horizontalRule") }).strict(),
-    z
-      .object({
-        type: z.literal("image"),
-        attrs: z
-          .object({
-            src: imageUrl,
-            alt: nullableText.optional(),
-            title: nullableText.optional(),
-            width: z.number().int().positive().max(10000).nullable().optional(),
-            height: z.number().int().positive().max(10000).nullable().optional(),
-          })
-          .strict(),
-      })
-      .strict(),
-  ]),
-);
+const childNodes = z.array(z.lazy((): z.ZodType<EditorNode> => nodeSchema)).optional();
+const nodeSchema: z.ZodType<EditorNode> = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.enum(["doc", "paragraph", "blockquote", "bulletList", "listItem"]),
+      content: childNodes,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("heading"),
+      attrs: z.object({ level: z.union([z.literal(2), z.literal(3), z.literal(4)]) }).strict(),
+      content: childNodes,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("orderedList"),
+      attrs: z
+        .object({
+          start: z.number().int().min(1).max(1_000_000).optional(),
+          type: z.null().optional(),
+        })
+        .strict()
+        .optional(),
+      content: childNodes,
+    })
+    .strict(),
+  z.object({ type: z.literal("text"), text: z.string().min(1), marks: marks.optional() }).strict(),
+  z.object({ type: z.literal("hardBreak"), marks: marks.optional() }).strict(),
+  z.object({ type: z.literal("horizontalRule") }).strict(),
+  z
+    .object({
+      type: z.literal("image"),
+      attrs: z
+        .object({
+          src: imageUrl,
+          alt: nullableText.optional(),
+          title: nullableText.optional(),
+          width: z.number().int().positive().max(10000).nullable().optional(),
+          height: z.number().int().positive().max(10000).nullable().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+]);
 
 /** Bound recursion and work before recursive parsing, including hostile cyclic JS input. */
 function assertBoundedJson(input: unknown): void {

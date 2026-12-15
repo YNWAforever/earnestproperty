@@ -28,13 +28,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { FaqList } from "@/components/site/FaqList";
 import { IntentWhatsAppCTA } from "@/components/site/IntentWhatsAppCTA";
 import { OwnerValuationPanel } from "@/components/site/OwnerValuationPanel";
@@ -243,15 +236,16 @@ function HomePage() {
   // single URL declare two competing FAQ entities for the same document.
   const allFaqs = [...faqs, ...corridorFaqs];
   const navigate = useNavigate({ from: "/" });
-  const [searchType, setSearchType] = useState("sale");
   const [searchKeyword, setSearchKeyword] = useState("");
 
-  function submitHeroSearch() {
+  function submitHeroSearch(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
     navigate({
       to: "/listings",
       search: {
-        deal: searchType as "sale" | "rent",
-        keyword: searchKeyword.trim() || undefined,
+        deal: fields.get("deal") === "rent" ? "rent" : "sale",
+        keyword: fields.get("keyword")?.toString().trim() || undefined,
         page: 1,
       },
     });
@@ -259,7 +253,6 @@ function HomePage() {
 
   return (
     <div className="bg-background">
-      {/* HERO — brand-led, search demoted to a small optional entry point */}
       <section className="relative isolate overflow-hidden">
         <div className="absolute inset-0 -z-10">
           <AppImage
@@ -274,7 +267,7 @@ function HomePage() {
             loading="eager"
             fetchPriority="high"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-black/60 via-black/30 to-transparent" />
+          <div className="absolute inset-0 bg-black/55 sm:bg-transparent sm:bg-gradient-to-r sm:from-black/70 sm:via-black/50 sm:to-transparent" />
         </div>
 
         <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-24 lg:px-8 lg:py-28">
@@ -285,21 +278,64 @@ function HomePage() {
               <MapPin className="h-3.5 w-3.5" />
               深井 · 青山公路 · 汀九
             </span>
-            <h1 className="mt-5 break-keep text-balance text-4xl font-bold leading-tight sm:text-5xl lg:text-6xl">
+            <h1 className="mt-5 break-keep text-balance text-[clamp(1.75rem,8.5vw,2.25rem)] font-bold leading-tight sm:text-5xl lg:text-[3.25rem]">
               深井 青山公路 汀九買樓租樓{" "}
               <span className="whitespace-nowrap text-brand-bright">晉誠地產</span> ‧ 全部真盤
             </h1>
-            <p className="mt-5 text-base leading-relaxed opacity-90 sm:text-lg">
+            <p className="mt-4 text-base leading-relaxed sm:text-lg">
               由熟悉深井、青山公路及汀九嘅持牌代理，為你提供買樓、租樓及放盤貼身服務。
               <br />
               碧堤半島．浪翠園．豪景花園．海韻花園．麗都花園 — 我哋逐個屋苑都熟。
             </p>
 
-            <div className="mt-8 flex flex-wrap gap-3">
+            <form
+              role="search"
+              aria-label="搜尋放盤"
+              action="/listings"
+              method="get"
+              onSubmit={submitHeroSearch}
+              className="mt-6 flex max-w-xl flex-col gap-2 rounded-xl bg-card p-2 text-card-foreground shadow-card sm:flex-row sm:items-center"
+            >
+              <fieldset className="flex shrink-0 gap-1 rounded-lg bg-muted p-1">
+                <legend className="sr-only">買樓或租樓</legend>
+                {(["sale", "rent"] as const).map((deal) => (
+                  <label key={deal} className="relative flex-1 cursor-pointer">
+                    <input
+                      className="peer absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                      type="radio"
+                      name="deal"
+                      value={deal}
+                      defaultChecked={deal === "sale"}
+                    />
+                    <span className="flex h-11 items-center justify-center whitespace-nowrap rounded-md px-4 text-sm font-semibold peer-checked:bg-card peer-checked:text-primary peer-checked:shadow-sm peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
+                      {deal === "sale" ? "買樓" : "租樓"}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <div className="flex min-w-0 flex-1 gap-2">
+                <Input
+                  type="search"
+                  name="keyword"
+                  enterKeyHint="search"
+                  className="min-w-0 flex-1"
+                  aria-label="屋苑、街道或樓盤編號"
+                  placeholder="屋苑、街道或盤號"
+                  value={searchKeyword}
+                  onChange={(event) => setSearchKeyword(event.target.value)}
+                />
+                <Button type="submit" variant="brand" className="shrink-0 px-3 sm:px-5">
+                  <Search aria-hidden="true" />
+                  搜尋
+                </Button>
+              </div>
+            </form>
+
+            <div className="mt-5 flex flex-wrap gap-2 sm:gap-3">
               <Button
                 asChild
                 size="lg"
-                className="bg-background text-foreground hover:bg-background/90"
+                className="bg-background px-3 text-foreground hover:bg-background/90 sm:px-6"
               >
                 <Link to="/agents">
                   <Users className="h-4 w-4" />
@@ -310,39 +346,12 @@ function HomePage() {
                 asChild
                 size="lg"
                 variant="outline"
-                className="border-primary-foreground/40 bg-transparent text-primary-foreground hover:bg-primary-foreground/10"
+                className="border-primary-foreground/60 bg-black/20 px-3 text-primary-foreground hover:bg-primary-foreground/10 sm:px-6"
               >
                 <Link to="/blog">
                   睇最新市場資訊
                   <ArrowRight className="h-4 w-4" />
                 </Link>
-              </Button>
-            </div>
-          </div>
-
-          {/* Small, optional search entry point — full filters live on /listings */}
-          <div className="mt-10 max-w-md rounded-lg border border-border bg-card/95 p-3 shadow-card backdrop-blur">
-            <p className="px-1 text-xs font-medium text-muted-foreground">或直接搜尋放盤</p>
-            <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-              <Select value={searchType} onValueChange={setSearchType}>
-                <SelectTrigger className="h-10 sm:w-32" aria-label="買樓或租樓">
-                  <SelectValue placeholder="買 / 租" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="sale">買樓 Sale</SelectItem>
-                  <SelectItem value="rent">租樓 Rent</SelectItem>
-                </SelectContent>
-              </Select>
-              <Input
-                className="h-10"
-                aria-label="預算、房數或關鍵字"
-                placeholder="預算 / 房數 / 關鍵字"
-                value={searchKeyword}
-                onChange={(event) => setSearchKeyword(event.target.value)}
-              />
-              <Button type="button" onClick={submitHeroSearch} className="h-10">
-                <Search className="h-4 w-4" />
-                搜尋
               </Button>
             </div>
           </div>
