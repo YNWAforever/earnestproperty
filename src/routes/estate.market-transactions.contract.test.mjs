@@ -6,6 +6,33 @@ const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "
 const route = read("src/routes/estate.$slug.tsx");
 const propertyRoute = read("src/routes/property.$listingNo.tsx");
 
+test("publication checks allow both one-minute caches to expire and reject persistent mismatches", async () => {
+  const { inspect } = await import("../../scripts/market-transactions/verify-page.mjs");
+  for (const refreshAt of [0, 120_000, Infinity]) {
+    let elapsed = 0;
+    const verify = inspect(
+      "/estate/chun-wong-kui?mtPage=2",
+      (page) => assert.equal(page("p").text(), "114"),
+      {
+        wait: async (delay) => {
+          elapsed += delay;
+        },
+        request: async (url) => {
+          assert.equal(url.searchParams.get("mtPage"), "2");
+          assert.equal(url.searchParams.has("marketCheck"), elapsed > 0);
+          return new Response(`<p>${elapsed >= refreshAt ? 114 : 113}</p>`);
+        },
+      },
+    );
+    if (refreshAt === Infinity) {
+      await assert.rejects(verify, /Public verification failed for \/estate\/chun-wong-kui/);
+    } else {
+      await verify;
+    }
+    assert.equal(elapsed, refreshAt === 0 ? 0 : 150_000);
+  }
+});
+
 test("estate route renders 市場註冊成交 from the static snapshot, on its own search schema", () => {
   // The snapshot is ~5.7 MB and database-free: it is read through a server
   // function so the client bundle only ever receives the current page of rows.
