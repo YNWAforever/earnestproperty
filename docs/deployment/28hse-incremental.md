@@ -2,6 +2,8 @@
 
 公司範圍為 `agent:540` 的售盤及租盤。每天讀完整列表及終頁證據，只抓新 ID、列表有效資料有變、重試項目及到期的定期校驗詳情。來源沒有可驗證的更新時間時，記錄為 unknown；不以相對時間、瀏覽數或列表位置判斷更新。
 
+2026-12-16 起，增量收集會把完整 sale index（保留來源卡片次序及原始推廣徽章）與新抓／已接受快取的 `agent_listing_ref` 合併為 `meta.incremental.homepage_inventory`；增量 receipt、公開頁驗證及 cache acceptance 成功後，工作流執行 `incremental-daily.mjs homepage-inventory` 更新首頁黃金必走盤。任何 sale card 欠有效物業編號、徽章無效或數量不符時，該輪不會發布不完整首頁 snapshot，該 step 會失敗並保留上一版。詳見 [daily homepage inventory](../implementation/2026-12-16-daily-homepage-inventory.md)。
+
 ## 排程及開關
 
 沿用 [Daily property sync workflow](../../.github/workflows/property-sync-daily.yml) 的香港 09:00 排程（UTC `0 1 * * *`，Actions 可以延遲）。增量與舊有 owner publication 使用獨立 gates；舊的手動 full collector 仍保留。

@@ -75,6 +75,13 @@ def test_unchanged_skips_all_detail_network_and_preserves_historical_raw_cache()
     assert report["success"] is True
     assert report["unchanged_count"] == 2
     assert payload["listings"] == selected(payload) == []
+    assert payload["meta"]["incremental"]["homepage_inventory"]["entries"] == [
+        {"source_id": "1001", "agent_listing_ref": "A123456", "promotion_tier_raw": "置頂"}
+    ]
+    assert (
+        payload["meta"]["incremental"]["homepage_inventory"]["captured_at"]
+        == payload["meta"]["incremental"]["index_finished_at"]
+    )
     assert all("/property-" not in entry["url"] for entry in evidence["requests"])
     assert cache == original  # collection cannot advance an accepted cache
     for key, before in cache["entries"].items():
@@ -149,6 +156,10 @@ def test_duplicate_listing_across_distinct_pages_fetches_detail_once():
     detail_urls = [entry["url"] for entry in evidence["requests"] if "/property-" in entry["url"]]
     assert len(detail_urls) == len(set(detail_urls)) == 3
     assert len(next(row for row in payload["listings"] if row["property_id"] == "1001")["occurrences"]) == 2
+    assert [
+        entry["source_id"]
+        for entry in payload["meta"]["incremental"]["homepage_inventory"]["entries"]
+    ] == ["1001", "1002"]
 
 
 def test_failed_fetch_retains_known_raw_detail_and_retries_unchanged_next_run():
@@ -367,3 +378,53 @@ def test_archive_reader_uses_bounded_members_without_extraction(tmp_path):
     with pytest.raises(worker.WorkerError, match="unsafe_bootstrap_archive_member"):
         inc.read_json_input(archive_path, archive_member="../outside.json")
     assert not (tmp_path / "outside.json").exists()
+
+
+def test_homepage_inventory_uses_ordered_sale_index_and_verified_company_ref():
+    payload, report, _, _ = inc.collect_incremental(fixtures=fixtures(), now=BEFORE)
+    inventory = payload["meta"]["incremental"]["homepage_inventory"]
+    assert report["homepage_inventory_complete"] is True
+    assert report["homepage_inventory_count"] == 1
+    assert report["homepage_inventory_error"] is None
+    assert inventory == {
+        "schema_version": 1,
+        "source": "28hse_agent_540",
+        "scope": "agent:540",
+        "deal_type": "sale",
+        "complete": True,
+        "captured_at": payload["meta"]["incremental"]["index_finished_at"],
+        "advertised_count": 1,
+        "entries": [
+            {
+                "source_id": "1001",
+                "agent_listing_ref": "A123456",
+                "promotion_tier_raw": "置頂",
+            }
+        ],
+    }
+
+
+def test_empty_complete_sale_index_produces_a_verified_empty_homepage_inventory():
+    source = fixtures()
+    source[inc.index_url("sale", 1)]["html"] = index(terminal=True, total=0)
+    source[inc.index_url("sale", 2)] = {"html": index(terminal=True, total=0)}
+    source.pop(inc.ORIGIN + "/buy/apartment/property-1001")
+    payload, report, _, _ = inc.collect_incremental(fixtures=source, now=BEFORE)
+    inventory = payload["meta"]["incremental"]["homepage_inventory"]
+    assert report["success"] is True
+    assert report["homepage_inventory_complete"] is True
+    assert inventory["advertised_count"] == 0
+    assert inventory["entries"] == []
+
+
+def test_missing_company_reference_keeps_listing_collection_but_omits_homepage_inventory():
+    source = fixtures()
+    source[inc.ORIGIN + "/buy/apartment/property-1001"]["html"] = detail().replace(
+        "<tr><td>物業編號</td><td>A123456 (代理提供)</td></tr>", ""
+    )
+    payload, report, _, _ = inc.collect_incremental(fixtures=source, now=BEFORE)
+    assert report["success"] is True
+    assert report["homepage_inventory_complete"] is False
+    assert report["homepage_inventory_count"] == 0
+    assert report["homepage_inventory_error"] == "homepage_inventory_agent_ref_missing"
+    assert payload["meta"]["incremental"]["homepage_inventory"] is None

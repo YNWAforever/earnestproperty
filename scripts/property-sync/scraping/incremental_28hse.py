@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import tarfile
 import uuid
 
@@ -117,6 +118,45 @@ def candidate_reasons(row, prior, now, ttl_days, previous_index_at=None):
     if expired:
         reasons.append("cache_expired")
     return reasons
+
+
+def homepage_sale_inventory(members, proposed_entries, pages, index_finished_at):
+    """Complete sale-index evidence in source card order, or None with a reason."""
+    sale_rows = [row for row in members.values() if row["deal_type"] == "sale"]
+    sale_pages = [page for page in pages if page.get("scope") == "sale"]
+    totals = {
+        page.get("advertised_total")
+        for page in sale_pages
+        if isinstance(page.get("advertised_total"), int)
+    }
+    if len(totals) != 1 or next(iter(totals)) != len(sale_rows):
+        return None, "homepage_inventory_sale_count_mismatch"
+    entries = []
+    for row in sale_rows:
+        record = (proposed_entries.get(key_for(row)) or {}).get("detail_record") or {}
+        ref = record.get("agency_property_no")
+        if not isinstance(ref, str) or not re.fullmatch(r"[A-Z][0-9]{6}", ref):
+            return None, "homepage_inventory_agent_ref_missing"
+        raw = row.get("promotion_tier_raw", "")
+        if raw is None:
+            raw = ""
+        if not isinstance(raw, str) or len(raw) > 64:
+            return None, "homepage_inventory_badge_invalid"
+        entries.append({
+            "source_id": str(row["property_id"]),
+            "agent_listing_ref": ref,
+            "promotion_tier_raw": raw,
+        })
+    return {
+        "schema_version": 1,
+        "source": "28hse_agent_540",
+        "scope": "agent:540",
+        "deal_type": "sale",
+        "complete": True,
+        "captured_at": index_finished_at,
+        "advertised_count": len(entries),
+        "entries": entries,
+    }, None
 
 
 class RequestBudget:
@@ -323,11 +363,21 @@ def collect_incremental(cache=None, *, fixtures=None, now=None, run_id=None,
                             "source_url": prior["source_url"], "status": "withdrawal_candidate",
                             "last_index_seen_at": prior.get("index_seen_at")})
     complete = index_complete and not pending and not errors
+    if complete:
+        homepage_inventory, homepage_inventory_error = homepage_sale_inventory(
+            members, proposed["entries"], pages, index_finished_at
+        )
+    else:
+        homepage_inventory, homepage_inventory_error = (
+            None,
+            "incremental_collection_incomplete",
+        )
     incremental = {
         "mode": MODE, "fingerprint_version": FINGERPRINT_VERSION,
         "index_complete": index_complete, "index_seen_at": now,
         "index_started_at": now, "index_finished_at": index_finished_at,
         "deferred_refresh": deferred_refresh,
+        "homepage_inventory": homepage_inventory,
         "index_membership": [deepcopy(row) for _, row in sorted(members.items())],
         "selected_candidates": candidates, "pending_candidates": pending,
         "withdrawal_candidates": missing, "unchanged_count": len(unchanged),
@@ -365,6 +415,10 @@ def collect_incremental(cache=None, *, fixtures=None, now=None, run_id=None,
               "deferred_refresh_count": len(deferred_refresh),
               "withdrawal_candidate_count": len(missing), "eligible_for_absence": False,
               "full_snapshot": False, "errors": errors,
+              "homepage_inventory_complete": homepage_inventory is not None,
+              "homepage_inventory_count": len(homepage_inventory["entries"]) if homepage_inventory else 0,
+              "homepage_inventory_captured_at": homepage_inventory["captured_at"] if homepage_inventory else None,
+              "homepage_inventory_error": homepage_inventory_error,
               "requests_used": incremental["requests_used"],
               "cache_status": "proposed_only_requires_acceptance"}
     proposed.update(proposed_at=now, run_id=payload["meta"]["run_id"],

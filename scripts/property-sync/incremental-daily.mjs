@@ -6,6 +6,10 @@ import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Client } from "@neondatabase/serverless";
 import { hashPayload, decodeSnapshot } from "../../src/lib/mls/ingestion-contract.mjs";
+import {
+  normalizeHomepageInventory,
+  saveHomepageInventory,
+} from "../../src/lib/mls/homepage-inventory.mjs";
 import { readSyncAuthority, verifyAuthorityPayload } from "../mls/read-sync-authority.mjs";
 import { CURRENT_PUBLIC_OFFERING_ORDER } from "../../src/lib/neon/public-listing-query.js";
 import { HSE_PUBLICATION_SOURCE } from "../../src/lib/mls/publication-source-policy.mjs";
@@ -39,7 +43,7 @@ export function normalizeIncrementalPayload(original) {
   const reason = (row) =>
     row.reasons.includes("new") ? "new" : row.reasons.includes("changed") ? "changed" : "refresh";
   const start = delta.index_started_at ?? delta.index_seen_at;
-  payload.meta.incremental = {
+  const normalizedDelta = {
     mode: "index-delta-v1",
     index_membership: delta.index_membership.map((row) => ({
       property_id: row.property_id,
@@ -55,6 +59,9 @@ export function normalizeIncrementalPayload(original) {
     index_started_at: start,
     index_finished_at: delta.index_finished_at ?? delta.index_seen_at,
   };
+  if (Object.hasOwn(delta, "homepage_inventory"))
+    normalizedDelta.homepage_inventory = delta.homepage_inventory;
+  payload.meta.incremental = normalizedDelta;
   for (const row of payload.listings) {
     row.captured_at = row.detail_fetched_at;
   }
@@ -785,6 +792,70 @@ export async function publish(root) {
   }
 }
 
+async function defaultHomepageInventoryClient() {
+  verifyDailyTarget(
+    process.env.DATABASE_URL_UNPOOLED,
+    process.env.PROPERTY_SYNC_EXPECTED_DATABASE_HOST,
+  );
+  const client = new Client({ connectionString: process.env.DATABASE_URL_UNPOOLED });
+  client.neonConfig.webSocketConstructor = globalThis.WebSocket;
+  return client;
+}
+
+export async function publishHomepageInventory(
+  root,
+  { createClient = defaultHomepageInventoryClient } = {},
+) {
+  const raw = await readFile(join(root, "bundle/request.json"));
+  const payload = JSON.parse(raw.toString("utf8"));
+  decodeSnapshot(payload, { incremental: true });
+  const receiptPath = join(root, "receipt.json");
+  const receipt = existsSync(receiptPath) ? await json(receiptPath) : null;
+  if (receipt?.success !== true || receipt.incremental !== true || receipt.full_snapshot !== false)
+    throw Error("INCREMENTAL_RECEIPT_REQUIRED");
+  const delta = payload.meta?.incremental;
+  if (!delta || !Object.hasOwn(delta, "homepage_inventory")) {
+    const result = { state: "not-supplied" };
+    await save(join(root, "homepage-inventory.json"), result);
+    return result;
+  }
+  if (!delta.homepage_inventory) {
+    const result = { state: "incomplete", error: "HOMEPAGE_INVENTORY_EVIDENCE_INCOMPLETE" };
+    await save(join(root, "homepage-inventory.json"), result);
+    throw Error("HOMEPAGE_INVENTORY_EVIDENCE_INCOMPLETE");
+  }
+  const inventory = normalizeHomepageInventory(delta.homepage_inventory, {
+    now: Date.parse(payload.scraped_at),
+  });
+  const client = await createClient();
+  try {
+    await client.connect();
+    const result = await saveHomepageInventory(client, inventory, {
+      inputSha256: sha256(raw),
+      allowNewerExisting: true,
+    });
+    const record = {
+      state: result.superseded ? "superseded-newer" : result.replayed ? "replayed" : "applied",
+      capturedAt: inventory.capturedAt,
+      advertisedCount: inventory.advertisedCount,
+      fingerprint: inventory.fingerprint,
+      gold: inventory.entries.filter((entry) => entry.promotionTier === "gold").length,
+      pinned: inventory.entries.filter((entry) => entry.promotionTier === "pinned").length,
+      result,
+    };
+    await save(join(root, "homepage-inventory.json"), record);
+    return record;
+  } catch (error) {
+    await save(join(root, "homepage-inventory.json"), {
+      state: "failed",
+      error: /^[A-Z_]+$/.test(error.message ?? "") ? error.message : "HOMEPAGE_INVENTORY_FAILED",
+    });
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
 export function canPreserveNewerCache(publication, receipt, authority, prepared) {
   return (
     prepared?.replay === true &&
@@ -1044,6 +1115,7 @@ export async function safeSummary(root) {
   const publication = await maybe(join(root, "publication.json"));
   const verification = await maybe(join(root, "verification.json"));
   const prepared = await maybe(join(root, "prepared.json"));
+  const homepageInventory = await maybe(join(root, "homepage-inventory.json"));
   const summary = {
     source: "28hse",
     mode: "incremental",
@@ -1081,6 +1153,13 @@ export async function safeSummary(root) {
     publicationRetries: publicationRetryPairs(publication).length,
     eligiblePublicationBacklog: publication?.eligibleBacklog ?? 0,
     verification: verification ?? null,
+    homepageInventoryComplete: report?.homepage_inventory_complete ?? null,
+    homepageInventoryCount:
+      homepageInventory?.advertisedCount ?? report?.homepage_inventory_count ?? 0,
+    homepageInventoryCapturedAt:
+      homepageInventory?.capturedAt ?? report?.homepage_inventory_captured_at ?? null,
+    homepageInventoryState: homepageInventory?.state ?? null,
+    homepageInventoryError: homepageInventory?.error ?? report?.homepage_inventory_error ?? null,
     privateBundle: prepared?.bundle_asset ?? null,
   };
   await save(join(root, "summary.json"), summary);
@@ -1190,6 +1269,7 @@ export async function main(args = process.argv.slice(2)) {
     "publish",
     "verify",
     "accept",
+    "homepage-inventory",
     "record",
     "summary",
   ];
@@ -1210,6 +1290,7 @@ export async function main(args = process.argv.slice(2)) {
     if (phase === "collect") await collect(root);
     if (phase === "ingest") await ingest(root, options["--apply"] === "true");
     if (phase === "publish") await publish(root);
+    if (phase === "homepage-inventory") await publishHomepageInventory(root);
     if (phase === "verify") {
       const { verifyPublicReport } = await import("../mls/verify-sync-publication.mjs");
       const publication = await json(join(root, "publication.json"));

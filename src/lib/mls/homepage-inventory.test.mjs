@@ -401,3 +401,27 @@ test("a missing authorization hash or altered normalized evidence fails before a
     /FINGERPRINT_MISMATCH/,
   );
 });
+
+test("an approved caller may skip a bundle older than the active snapshot without changing it", async () => {
+  const { normalizeHomepageInventory, saveHomepageInventory } =
+    await import("./homepage-inventory.mjs");
+  const db = await database();
+  try {
+    const current = normalizeHomepageInventory(input({ captured_at: "2026-10-27T03:30:00Z" }), {
+      now,
+    });
+    const savedCurrent = await saveHomepageInventory(db, current, { inputSha256 });
+    const older = normalizeHomepageInventory(input(), { now });
+    await assert.rejects(() => saveHomepageInventory(db, older, { inputSha256 }), /STALE/);
+    const superseded = await saveHomepageInventory(db, older, {
+      inputSha256,
+      allowNewerExisting: true,
+    });
+    assert.equal(superseded.replayed, true);
+    assert.equal(superseded.superseded, true);
+    assert.equal(superseded.runId, savedCurrent.runId);
+    assert.equal((await db.query("SELECT count(*)::int n FROM listing_sync_runs")).rows[0].n, 1);
+  } finally {
+    await db.close();
+  }
+});

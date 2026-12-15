@@ -1,5 +1,7 @@
 # Daily 28hse collection operations
 
+> 2026-12-16: the owner approved the complete daily incremental sale index as homepage inventory evidence. The incremental job now publishes the 黃金必走盤 snapshot after its receipt, public verification, and cache acceptance succeed. See [daily homepage inventory](../implementation/2026-12-16-daily-homepage-inventory.md).
+
 > 2026-11-14: the workflow also supports a separately gated **daily incremental** path. It reads fresh sale/rent indexes and fetches only new/changed/retry/periodic-verification details. See [incremental operation and rollout](28hse-incremental.md). The owner-capture schedule descriptions below refer to that existing branch; when the new incremental gate is enabled, the workflow also performs live collection in its isolated incremental job.
 
 T5 Phase 0 adds a separate manual-first `property-price-status-sync.yml` report
@@ -17,8 +19,9 @@ Two crons now split the Firecrawl budget; neither changes the other's gates.
 
 - `.github/workflows/property-sync-daily.yml` `0 1 * * *` (09:00 Asia/Hong_Kong): the
   incremental job reads the sale/rent indexes and fetches only new/changed/retry/
-  periodic-verification details (about 105 requests a day), applies the delta, and the
-  owner-publish job then replays the frozen owner capture without Firecrawl.
+  periodic-verification details (about 105 requests a day), applies the delta, and
+  after acceptance publishes the complete sale-index homepage inventory snapshot.
+  The separate owner-publish job replays the frozen owner capture without Firecrawl.
 - `.github/workflows/property-weekly-capture.yml` `0 1 * * 1` (Monday 09:00
   Asia/Hong_Kong): dispatches the read-only full capture (`mode=shadow`, scope
   `agent:540`; about 265 requests = 19 index pages + every detail). It writes nothing to
@@ -27,18 +30,40 @@ Two crons now split the Firecrawl budget; neither changes the other's gates.
 Expected usage is roughly 3.4k Firecrawl credits a month (weekly 265 + daily 105 × 30),
 which fits the 5k Hobby plan; a daily full capture would need the 100k Standard plan.
 The weekly capture's request asset is the input for the weekly homepage owner-capture
-republish (`owner-publication`), which stays operator-approved because the scheduled
-presentation snapshot must keep its explicit hash.
+republish (`owner-publication`), which remains available for operator-approved full
+captures with an explicit hash.
+
+## Homepage 黃金必走盤 refresh from 2026-12-16
+
+The owner approved using the complete daily incremental sale index as homepage
+inventory evidence. During collection, the full sale index is paired in source card
+order with the validated `agent_listing_ref` from fresh details or the accepted detail
+cache and the observed raw promotion badge. The normalized incremental request carries
+`meta.incremental.homepage_inventory`. After the incremental receipt, public
+verification, and cache acceptance succeed, `incremental-daily.mjs homepage-inventory`
+publishes that complete snapshot through `saveHomepageInventory` (parser
+`owner-homepage-inventory-v1`). The homepage reads the newest healthy snapshot, so no
+deployment is needed for a refresh.
+
+If the sale index is incomplete, the count differs, a company reference is missing or
+invalid, or a badge is unrecognized, the collector emits `homepage_inventory: null` for
+that run. Listing synchronization still completes, but the post-accept homepage step
+fails visibly and the previous snapshot remains active. The daily index publication and
+the approved owner-capture publication share the same strict snapshot writer.
+An owner-capture bundle whose snapshot is older than an already active daily snapshot
+is recorded as `superseded-newer` instead of failing or overwriting the newer snapshot.
+
+The homepage keeps serving the newest healthy snapshot and logs
+`HOMEPAGE_INVENTORY_STALE` after 36 hours. The workflow schedule must therefore keep
+producing fresh complete sale evidence; it does not hide the band or fall back to
+ordinary listings.
+
+See the original [root cause and rollout](../reports/2026-10-27-homepage-gold-inventory.md)
+for the historical design.
 
 ## Scheduled path from 2026-10-25: 09:00 Hong Kong owner-capture publication
 
-Homepage promotion refresh now requires a fresh complete sale index inside the
-hash-approved owner bundle. The scheduled CLI rejects missing or older-than-36-hour
-index evidence; reusing a fixed listing-only bundle cannot refresh promotions.
-See [root cause, envelope and rollout](../reports/2026-10-27-homepage-gold-inventory.md).
-The existing schedule still performs no source collection.
-
-The workflow file is still `.github/workflows/property-sync-daily.yml`. Its cron is `0 1 * * *` (09:00 Asia/Hong_Kong; Actions cron is UTC and can start late). A scheduled run does **not** call `run_28hse_sync.py`, does **not** read `PROPERTY_SYNC_28HSE_TRANSPORT`, and does **not** use Firecrawl. Plain GitHub runners receive `SOURCE_ROBOTS_HTTP_403` from 28hse `robots.txt`. This schedule does not try to unblock that collector.
+The workflow file is still `.github/workflows/property-sync-daily.yml`. Its cron is `0 1 * * *` (09:00 Asia/Hong_Kong; Actions cron is UTC and can start late). The scheduled `owner-publish` job does **not** call `run_28hse_sync.py`, does **not** read `PROPERTY_SYNC_28HSE_TRANSPORT`, and does **not** use Firecrawl; the separate `incremental` job performs the approved daily index collection. Plain GitHub runners receive `SOURCE_ROBOTS_HTTP_403` from 28hse `robots.txt`. This schedule does not try to unblock the old full collector.
 
 The scheduled job downloads one private release asset and runs `scripts/mls/owner-publication.mjs --apply --driver=neon-ws`. That is the same owner-capture writer as `npm run import:28hse-owner`. It creates a missing ref+deal listing and updates a matching draft or inactive row, sets the row active, and stores every validated captured photo on the configured Blob host. It does not install `scripts/mls/sql/prepare-28hse-saved-import-policy.sql` and it does not advance the python-v2.2 full-snapshot receipt. The 08:15 Hong Kong watchdog still reads that full receipt, so it can report the HTTP snapshot as stale; it does not unpublish owner-capture listings.
 

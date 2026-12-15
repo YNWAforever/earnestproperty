@@ -22,6 +22,7 @@ import {
   publicationFromCandidates,
   failureClass,
   failureFrames,
+  publishHomepageInventory,
 } from "./incremental-daily.mjs";
 import { hashPayload } from "../../src/lib/mls/ingestion-contract.mjs";
 import { incrementalBatch } from "../../src/lib/mls/incremental-test-fixtures.mjs";
@@ -122,6 +123,69 @@ function collectorPayload({ empty = false } = {}) {
     row.detail_fetched_at = row.captured_at;
   });
   return payload;
+}
+
+function collectorPayloadWithHomepage({ empty = false, complete = true } = {}) {
+  const payload = collectorPayload({ empty });
+  const sale = payload.meta.incremental.index_membership.filter((row) => row.deal_type === "sale");
+  payload.meta.incremental.homepage_inventory = complete
+    ? {
+        schema_version: 1,
+        source: "28hse_agent_540",
+        scope: "agent:540",
+        deal_type: "sale",
+        complete: true,
+        captured_at: payload.meta.incremental.index_finished_at,
+        advertised_count: sale.length,
+        entries: sale.map((row) => ({
+          source_id: row.property_id,
+          agent_listing_ref: "A123456",
+          promotion_tier_raw: "黃金",
+        })),
+      }
+    : null;
+  return payload;
+}
+
+async function homepageDatabase() {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  await db.exec(`CREATE TYPE deal_type AS ENUM('sale','rent');
+    CREATE TABLE listing_sync_runs (
+      id uuid PRIMARY KEY, scheduled_for date NOT NULL, started_at timestamptz DEFAULT now(),
+      finished_at timestamptz, mode text NOT NULL CHECK(mode IN ('shadow','publish')),
+      status text NOT NULL CHECK(status IN ('running','healthy')), parser_version text NOT NULL,
+      counts jsonb NOT NULL DEFAULT '{}'
+    );
+    CREATE TABLE listing_source_observations (
+      id uuid PRIMARY KEY, run_id uuid NOT NULL REFERENCES listing_sync_runs(id),
+      source text NOT NULL, external_listing_id text NOT NULL, deal_type deal_type NOT NULL,
+      source_url text NOT NULL, property_no_raw text, property_no_normalized text,
+      payload jsonb NOT NULL, media_candidates jsonb DEFAULT '[]', content_hash text NOT NULL,
+      validation_state text NOT NULL CHECK(validation_state IN ('valid','quarantined')),
+      quarantine_reasons text[] DEFAULT '{}', parse_warnings text[] DEFAULT '{}',
+      discovered_at timestamptz NOT NULL, fetched_at timestamptz NOT NULL,
+      UNIQUE(run_id,source,external_listing_id,deal_type)
+    );
+    CREATE TABLE mls_source_promotion_tiers (
+      source text NOT NULL, external_listing_id text NOT NULL, deal_type deal_type NOT NULL,
+      promotion_tier text NOT NULL CHECK(promotion_tier IN ('gold','pinned','normal','unknown')),
+      promotion_tier_raw text, observed_at timestamptz NOT NULL, snapshot_complete boolean NOT NULL,
+      observation_id uuid REFERENCES listing_source_observations(id), updated_at timestamptz DEFAULT now(),
+      PRIMARY KEY(source,external_listing_id,deal_type)
+    );`);
+  return db;
+}
+
+async function homepageRoot(
+  payload,
+  receipt = { success: true, incremental: true, full_snapshot: false },
+) {
+  const root = await mkdtemp(join(tmpdir(), "incremental-homepage-"));
+  await mkdir(join(root, "bundle"));
+  await writeFile(join(root, "bundle/request.json"), JSON.stringify(payload));
+  if (receipt) await writeFile(join(root, "receipt.json"), JSON.stringify(receipt));
+  return root;
 }
 
 test("immutable bundle maps to the schema-compatible exact JSON request reference", () => {
@@ -401,6 +465,98 @@ test("complete unchanged membership produces zero fresh rows rather than copying
   assert.equal(receipt.full_snapshot, false);
 });
 
+test("normalized incremental requests carry complete homepage inventory evidence and reject invalid envelopes", async () => {
+  const original = collectorPayloadWithHomepage();
+  const before = structuredClone(original);
+  const wire = normalizeIncrementalPayload(original);
+  assert.deepEqual(original, before);
+  assert.deepEqual(
+    wire.meta.incremental.homepage_inventory,
+    original.meta.incremental.homepage_inventory,
+  );
+  assert.equal((await ingestSnapshot(wire, { incremental: true })).incremental, true);
+  const missing = normalizeIncrementalPayload(collectorPayloadWithHomepage({ complete: false }));
+  assert.equal(missing.meta.incremental.homepage_inventory, null);
+  const legacy = normalizeIncrementalPayload(collectorPayload());
+  assert.equal(Object.hasOwn(legacy.meta.incremental, "homepage_inventory"), false);
+  const invalid = collectorPayloadWithHomepage();
+  invalid.meta.incremental.homepage_inventory.entries[0].agent_listing_ref = "bad";
+  assert.throws(() => normalizeIncrementalPayload(invalid), /invalid_incremental_envelope/);
+});
+
+test("homepage inventory phase publishes once, replays idempotently, and reports safe summary values", async () => {
+  const wire = normalizeIncrementalPayload(collectorPayloadWithHomepage());
+  const root = await homepageRoot(wire);
+  const db = await homepageDatabase();
+  try {
+    const client = {
+      connect: async () => {},
+      end: async () => {},
+      query: (sql, params) => db.query(sql, params),
+    };
+    const first = await publishHomepageInventory(root, { createClient: async () => client });
+    assert.equal(first.state, "applied");
+    assert.equal(first.capturedAt, "2026-09-07T01:00:05Z");
+    assert.equal(first.advertisedCount, 1);
+    assert.equal(first.gold, 1);
+    assert.equal(first.pinned, 0);
+    assert.equal(first.result.replayed, false);
+    const runs = await db.query(
+      "SELECT parser_version, status, counts->>'homepage_inventory' AS inventory FROM listing_sync_runs",
+    );
+    assert.deepEqual(runs.rows, [
+      { parser_version: "owner-homepage-inventory-v1", status: "healthy", inventory: "true" },
+    ]);
+    const tiers = await db.query(
+      "SELECT promotion_tier, snapshot_complete FROM mls_source_promotion_tiers",
+    );
+    assert.deepEqual(tiers.rows, [{ promotion_tier: "gold", snapshot_complete: true }]);
+    const second = await publishHomepageInventory(root, { createClient: async () => client });
+    assert.equal(second.state, "replayed");
+    assert.equal((await db.query("SELECT count(*)::int n FROM listing_sync_runs")).rows[0].n, 1);
+    await safeSummary(root);
+    const summary = JSON.parse(await readFile(join(root, "summary.json"), "utf8"));
+    assert.equal(summary.homepageInventoryState, "replayed");
+    assert.equal(summary.homepageInventoryCapturedAt, "2026-09-07T01:00:05Z");
+    assert.equal(summary.homepageInventoryCount, 1);
+  } finally {
+    await db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("homepage inventory phase skips legacy payloads and rejects missing evidence before database access", async () => {
+  const legacy = await homepageRoot(normalizeIncrementalPayload(collectorPayload()));
+  const incomplete = await homepageRoot(
+    normalizeIncrementalPayload(collectorPayloadWithHomepage({ complete: false })),
+  );
+  const noReceipt = await homepageRoot(
+    normalizeIncrementalPayload(collectorPayloadWithHomepage()),
+    null,
+  );
+  let clients = 0;
+  const createClient = async () => {
+    clients++;
+    throw Error("NO_DATABASE_CLIENT");
+  };
+  try {
+    assert.equal((await publishHomepageInventory(legacy, { createClient })).state, "not-supplied");
+    await assert.rejects(
+      () => publishHomepageInventory(incomplete, { createClient }),
+      /HOMEPAGE_INVENTORY_EVIDENCE_INCOMPLETE/,
+    );
+    await assert.rejects(
+      () => publishHomepageInventory(noReceipt, { createClient }),
+      /INCREMENTAL_RECEIPT_REQUIRED/,
+    );
+    assert.equal(clients, 0);
+  } finally {
+    await Promise.all(
+      [legacy, incomplete, noReceipt].map((root) => rm(root, { recursive: true, force: true })),
+    );
+  }
+});
+
 test("partial index, failed candidates, pending required details, and stale reused captures are rejected", () => {
   for (const edit of [
     (payload) => {
@@ -590,6 +746,16 @@ test("incremental scheduling isolates paid collection from DB credentials and le
   assert.equal(job.steps.find((step) => step.id === "incremental-verify").if, publication.if);
   const accept = job.steps.find((step) => step.id === "incremental-accept");
   assert.equal(accept.if, "env.INCREMENTAL_APPLY == 'true'");
+  const homepage = job.steps.find((step) => step.id === "incremental-homepage-inventory");
+  assert.ok(homepage);
+  assert.equal(homepage.if, "env.INCREMENTAL_APPLY == 'true'");
+  assert.ok(homepage.env.DATABASE_URL_UNPOOLED);
+  assert.ok(homepage.env.PROPERTY_SYNC_EXPECTED_DATABASE_HOST);
+  assert.match(String(homepage.run), /incremental-daily\.mjs homepage-inventory/);
+  assert.ok(
+    job.steps.findIndex((step) => step.id === "incremental-homepage-inventory") >
+      job.steps.findIndex((step) => step.id === "incremental-accept"),
+  );
   assert.ok(job.env.PROPERTY_SYNC_28HSE_INCREMENTAL_AUTO_RECOVERY_ENABLED);
   const source = await readFile(
     new URL("../../.github/workflows/property-sync-daily.yml", import.meta.url),

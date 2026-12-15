@@ -186,3 +186,81 @@ test("incremental replay returns the exact receipt and conflict before locking",
     (error) => error.code === "receipt_conflict",
   );
 });
+
+function withHomepageInventory(payload) {
+  const sale = payload.meta.incremental.index_membership.filter(
+    (entry) => entry.deal_type === "sale",
+  );
+  payload.meta.incremental.homepage_inventory = {
+    schema_version: 1,
+    source: "28hse_agent_540",
+    scope: "agent:540",
+    deal_type: "sale",
+    complete: true,
+    captured_at: payload.meta.incremental.index_finished_at,
+    advertised_count: sale.length,
+    entries: sale.map((entry) => ({
+      source_id: entry.property_id,
+      agent_listing_ref: "A123456",
+      promotion_tier_raw: "黃金",
+    })),
+  };
+  return payload;
+}
+
+test("complete daily sale index evidence can carry a homepage inventory envelope", async () => {
+  const payload = withHomepageInventory(
+    incrementalBatch({
+      members: [member("123"), member("124", "rent")],
+      candidates: [],
+    }),
+  );
+  const receipt = await ingestSnapshot(payload, { incremental: true });
+  assert.equal(receipt.incremental, true);
+  assert.equal(receipt.full_snapshot, false);
+  const nullPayload = incrementalBatch({ candidates: [] });
+  nullPayload.meta.incremental.homepage_inventory = null;
+  assert.equal(decodeSnapshot(nullPayload, { incremental: true }).records.length, 0);
+});
+
+test("homepage inventory must match the complete indexed sale set and observed badges", async () => {
+  const base = () =>
+    withHomepageInventory(
+      incrementalBatch({
+        members: [member("123"), member("124", "rent")],
+        candidates: [],
+      }),
+    );
+  for (const mutate of [
+    (p) => {
+      p.meta.incremental.homepage_inventory.entries[0].agent_listing_ref = "bad";
+    },
+    (p) => {
+      p.meta.incremental.homepage_inventory.entries[0].promotion_tier_raw = "鑽石";
+    },
+    (p) => {
+      p.meta.incremental.homepage_inventory.entries = [];
+    },
+    (p) => {
+      p.meta.incremental.homepage_inventory.advertised_count = 2;
+    },
+    (p) => {
+      p.meta.incremental.homepage_inventory.captured_at = "2026-09-07T01:00:04Z";
+    },
+    (p) => {
+      p.meta.incremental.homepage_inventory.entries[0].source_id = "999";
+    },
+    (p) => {
+      p.meta.incremental.homepage_inventory.complete = false;
+    },
+  ]) {
+    const payload = base();
+    mutate(payload);
+    await assert.rejects(
+      () => ingestSnapshot(payload, { incremental: true }),
+      (error) =>
+        error.code === "invalid_incremental_envelope" &&
+        error.details?.reasons.includes("invalid_homepage_inventory"),
+    );
+  }
+});

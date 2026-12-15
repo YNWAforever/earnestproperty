@@ -1,5 +1,7 @@
 # 黃金必走盤 inventory refresh (27 October 2026 HKT)
 
+> Historical design note: the owner approved daily incremental sale-index evidence for the homepage inventory on 2026-12-16. See [daily homepage inventory](../implementation/2026-12-16-daily-homepage-inventory.md) and [daily property-sync operations](../deployment/property-sync-daily.md) for the current rule.
+
 ## Root cause, confirmed read-only
 
 On `dawn-meadow-79190048` / production `br-polished-sea-aom4i1ct` / `neondb`,
