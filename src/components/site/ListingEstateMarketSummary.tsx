@@ -36,7 +36,12 @@ export function ListingEstateMarketSummary({
         </p>
       </div>
       {latest.length > 0 ? (
-        <div className="mt-3 max-w-full overflow-x-auto rounded-lg border">
+        <div
+          className="mt-3 max-w-full overflow-x-auto rounded-lg border focus-visible:ring-2 focus-visible:ring-ring"
+          tabIndex={0}
+          role="region"
+          aria-label={`${estateNameZh} 市場註冊成交紀錄表，可橫向捲動`}
+        >
           <table className="w-full min-w-[480px] text-left text-sm">
             <caption className="sr-only">
               {estateNameZh} 市場註冊成交最新紀錄。售價以百萬港元顯示，面積從缺時顯示破折號。

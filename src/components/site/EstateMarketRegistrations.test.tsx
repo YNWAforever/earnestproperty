@@ -264,6 +264,28 @@ describe("EstateMarketRegistrations", () => {
     expect(next).toBe("/estate/demo-estate?mtPage=3#market-registrations-heading");
   });
 
+  test("pagination identifies the unavailable direction at each end", () => {
+    for (const [page, label] of [
+      [1, "上一頁"],
+      [3, "下一頁"],
+    ] as const) {
+      const $ = render({ market: market({ page, pageCount: 3, total: 60 }) });
+      expect($("button:disabled").text()).toBe(label);
+      expect($("a").text()).not.toContain(label);
+    }
+  });
+
+  test("the expanded monthly chart can be scrolled with a keyboard", () => {
+    const $ = render({
+      market: market(),
+      chart: [{ month: "2025-02", count: 0, avgPsf: null }],
+    });
+    const region = $("details table").parent();
+    expect(region.attr("role")).toBe("region");
+    expect(region.attr("tabindex")).toBe("0");
+    expect(region.attr("aria-label")).toContain("圖表");
+  });
+
   test("a filtered-empty source shows an honest empty state, not a demand or a zero row", () => {
     const $ = render({
       market: market({

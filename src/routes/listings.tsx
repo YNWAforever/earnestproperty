@@ -44,7 +44,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SkeletonBlock } from "@/components/layout/SkeletonBlock";
 import { Container } from "@/components/layout/Container";
@@ -88,7 +88,10 @@ const searchSchema = z.object({
   maxArea: fallback(z.number().int().min(0).optional(), undefined),
   bedrooms: fallback(z.number().int().min(0).max(4).optional(), undefined),
   estate: fallback(z.string().optional(), undefined),
-  keyword: fallback(z.string().optional(), undefined),
+  keyword: fallback(
+    z.union([z.string(), z.number().int().nonnegative().safe().transform(String)]).optional(),
+    undefined,
+  ),
   // Threads to the ALREADY-WORKING agentId filter at the query layer
   // (listingWhere in public-data.server.ts already adds `p.agent_id = ...`
   // when NeonListingFiltersInput.agentId is set -- see
@@ -600,7 +603,6 @@ function FilterFields({
     estate,
     setEstate,
     isAllDeals,
-    apply,
   } = filters;
 
   const isRent = deal === "rent";
@@ -630,9 +632,7 @@ function FilterFields({
           placeholder="屋苑、街道或樓盤編號"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") apply();
-          }}
+          enterKeyHint="search"
           className="h-11"
         />
       </div>
@@ -768,17 +768,29 @@ function DesktopFiltersPanel({
   return (
     <div className="rounded-lg border bg-card p-5">
       <h2 className="mb-4 text-sm font-semibold">篩選條件</h2>
-      <div className="space-y-4">
+      <form
+        className="space-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          filters.apply();
+        }}
+      >
         <FilterFields estates={estates} filters={filters} idPrefix="desktop" />
         <div className="flex flex-col gap-2 pt-2">
-          <Button onClick={filters.apply} className="w-full">
+          <Button type="submit" className="w-full">
             套用篩選
           </Button>
-          <Button onClick={filters.reset} variant="ghost" size="sm" className="w-full">
+          <Button
+            type="button"
+            onClick={filters.reset}
+            variant="ghost"
+            size="sm"
+            className="w-full"
+          >
             清除全部
           </Button>
         </div>
-      </div>
+      </form>
     </div>
   );
 }
@@ -807,23 +819,29 @@ function MobileFiltersSheet({
           )}
         </Button>
       </SheetTrigger>
-      <SheetContent side="right" className="flex w-80 max-w-[calc(100vw-2rem)] flex-col">
-        <div className="flex h-full flex-col">
-          <h2 className="mt-2 text-sm font-semibold">篩選條件</h2>
-          <div className="mt-4 flex-1 space-y-4 overflow-y-auto pr-1">
+      <SheetContent
+        side="right"
+        aria-describedby={undefined}
+        className="flex w-80 max-w-[calc(100vw-2rem)] flex-col"
+      >
+        <form
+          className="flex h-full min-h-0 flex-col"
+          onSubmit={(event) => {
+            event.preventDefault();
+            filters.apply();
+            setOpen(false);
+          }}
+        >
+          <SheetTitle className="mt-2 text-sm font-semibold">篩選條件</SheetTitle>
+          <div className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
             <FilterFields estates={estates} filters={filters} idPrefix="mobile" />
           </div>
           <div className="mt-6 flex flex-col gap-2 border-t pt-4">
-            <Button
-              onClick={() => {
-                filters.apply();
-                setOpen(false);
-              }}
-              className="w-full"
-            >
+            <Button type="submit" className="w-full">
               套用
             </Button>
             <Button
+              type="button"
               onClick={() => {
                 filters.reset();
                 setOpen(false);
@@ -835,7 +853,7 @@ function MobileFiltersSheet({
               清除
             </Button>
           </div>
-        </div>
+        </form>
       </SheetContent>
     </Sheet>
   );

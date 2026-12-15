@@ -112,7 +112,7 @@ export function EstateMarketRegistrations({
       {rows.length > 0 ? (
         <>
           <div
-            className="mt-4 max-w-full overflow-x-auto rounded-md border"
+            className="mt-4 max-w-full overflow-x-auto rounded-md border focus-visible:ring-2 focus-visible:ring-ring"
             tabIndex={0}
             role="region"
             aria-label="市場註冊成交紀錄表，可橫向捲動"
@@ -164,9 +164,13 @@ export function EstateMarketRegistrations({
                     上一頁
                   </Link>
                 ) : (
-                  <span className="rounded-md border px-3 py-1.5 text-xs font-medium opacity-40">
+                  <button
+                    type="button"
+                    disabled
+                    className="rounded-md border bg-muted px-3 py-1.5 text-xs font-medium text-muted-foreground"
+                  >
                     上一頁
-                  </span>
+                  </button>
                 )}
                 <span aria-live="polite">
                   第 {page} / {pageCount} 頁
@@ -183,9 +187,13 @@ export function EstateMarketRegistrations({
                     下一頁
                   </Link>
                 ) : (
-                  <span className="rounded-md border px-3 py-1.5 text-xs font-medium opacity-40">
+                  <button
+                    type="button"
+                    disabled
+                    className="rounded-md border bg-muted px-3 py-1.5 text-xs font-medium text-muted-foreground"
+                  >
                     下一頁
-                  </span>
+                  </button>
                 )}
               </div>
             )}
@@ -344,11 +352,16 @@ function ChartTranscription({ chart }: { chart: readonly MarketChartMonth[] }) {
         來源圖表轉錄（{chart.length} 個月
         {periodStart && periodEnd ? `，${periodStart} 至 ${periodEnd}` : ""}）
       </summary>
-      <p className="mt-2 text-xs leading-6 text-muted-foreground">
+      <p className="mt-2 text-sm leading-6 text-muted-foreground">
         以下數字由來源頁面圖表人手核對轉錄，屬圖表轉錄而非官方原始數據；日期基準未公開，
         不可與上表來源列數或成交宗數直接比較。零成交月份的宗數為 0，呎價留空。
       </p>
-      <div className="mt-2 overflow-x-auto">
+      <div
+        className="mt-2 overflow-x-auto rounded-md focus-visible:ring-2 focus-visible:ring-ring"
+        tabIndex={0}
+        role="region"
+        aria-label="每月成交圖表轉錄，可橫向捲動"
+      >
         <table className="w-full min-w-[320px] text-left text-sm">
           <thead className="text-xs text-muted-foreground">
             <tr>

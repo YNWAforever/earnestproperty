@@ -105,6 +105,14 @@ const render = (props: Record<string, unknown>) =>
   );
 
 describe("ListingEstateMarketSummary", () => {
+  test("the scrollable table is keyboard accessible and labelled", () => {
+    const $ = render({});
+    const region = $("table").parent();
+    expect(region.attr("role")).toBe("region");
+    expect(region.attr("tabindex")).toBe("0");
+    expect(region.attr("aria-label")).toContain("市場註冊成交");
+  });
+
   test("shows at most three estate-level registrations and links to the estate page", () => {
     const $ = render({});
     const section = $("section[aria-labelledby='listing-estate-market-heading']");

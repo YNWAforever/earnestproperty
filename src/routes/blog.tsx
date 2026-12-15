@@ -113,7 +113,7 @@ function BlogPage() {
       )}
       <h2 className="mt-3 text-2xl font-semibold group-hover:text-primary">{article.title}</h2>
       <p className="mt-3 text-sm leading-7 text-muted-foreground">{article.excerpt}</p>
-      <p className="mt-3 text-xs text-muted-foreground">
+      <p className="mt-3 text-sm text-muted-foreground">
         {article.author ?? "晉誠地產編輯團隊"} · {article.readingMinutes ?? 5} 分鐘閱讀
       </p>
       {article.publishedAt && (

@@ -30,7 +30,7 @@ const source = (await readFile(new URL("./listings.tsx", import.meta.url), "utf8
   "\n",
 );
 
-test("rendered pagination marks only the current numbered page and preserves listing filters", async () => {
+function listingSearchSchema() {
   const schemaStart = source.indexOf("const searchSchema = z.object({");
   const schemaEnd = source.indexOf("});", schemaStart) + 3;
   const sort = source.match(/^const SORT_OPTIONS = .*;$/m)[0];
@@ -38,7 +38,21 @@ test("rendered pagination marks only the current numbered page and preserves lis
     `${sort}\n${source.slice(schemaStart, schemaEnd)}\nreturn searchSchema;`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText;
-  const schema = new Function("z", "fallback", schemaJs)(z, fallback);
+  return new Function("z", "fallback", schemaJs)(z, fallback);
+}
+
+test("numeric search terms survive direct links without coercing invalid keywords", () => {
+  const schema = listingSearchSchema();
+  assert.equal(schema.parse({ keyword: 12345 }).keyword, "12345");
+  assert.equal(schema.parse({ keyword: "000123" }).keyword, "000123");
+  assert.equal(schema.parse({ keyword: "碧堤半島" }).keyword, "碧堤半島");
+  for (const keyword of [null, false, {}, ["12345"], undefined]) {
+    assert.equal(schema.parse({ keyword }).keyword, undefined);
+  }
+});
+
+test("rendered pagination marks only the current numbered page and preserves listing filters", async () => {
+  const schema = listingSearchSchema();
   const markup = source.slice(source.indexOf("function Pagination("));
   const js = ts.transpileModule(markup + "\nexports.Pagination = Pagination;", {
     compilerOptions: {
@@ -159,20 +173,21 @@ test("mobile filters sheet trigger only shows below the lg breakpoint", () => {
 });
 
 test("mobile sheet's apply/reset call the SAME filters.apply()/filters.reset() the desktop panel uses -- no parallel handler", () => {
-  // DesktopFiltersPanel wires its buttons straight to filters.apply /
-  // filters.reset from the shared useListingFiltersState() hook.
-  assert.match(source, /<Button onClick={filters\.apply} className="w-full">/);
-  assert.match(source, /onClick={filters\.reset}/);
-
-  // MobileFiltersSheet's 套用/清除 buttons call filters.apply()/filters.reset()
-  // (the very same functions, passed down as props) rather than defining
-  // their own separate apply/reset logic.
+  const desktopPanelBody = source.slice(
+    source.indexOf("function DesktopFiltersPanel"),
+    source.indexOf("function MobileFiltersSheet"),
+  );
   const mobileSheetBody = source.slice(
     source.indexOf("function MobileFiltersSheet"),
     source.indexOf("function ViewModeToggle"),
   );
-  assert.match(mobileSheetBody, /filters\.apply\(\);/);
-  assert.match(mobileSheetBody, /filters\.reset\(\);/);
+  for (const panel of [desktopPanelBody, mobileSheetBody]) {
+    assert.match(panel, /<form[\s\S]*?onSubmit=[\s\S]*?filters\.apply\(\);/);
+    assert.match(panel, /<Button type="submit"/);
+    assert.match(panel, /<Button\s+type="button"\s+onClick=[\s\S]*?filters\.reset/);
+  }
+  assert.match(mobileSheetBody, /filters\.apply\(\);\s+setOpen\(false\);/);
+  assert.match(mobileSheetBody, /filters\.reset\(\);\s+setOpen\(false\);/);
   // There is exactly one `apply()`/`reset()` implementation in the whole
   // file, inside useListingFiltersState -- not one per surface.
   assert.equal((source.match(/function apply\(\)/g) ?? []).length, 1);
