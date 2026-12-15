@@ -72,7 +72,11 @@ export function normalizeHomepageInventory(input, { now = Date.now() } = {}) {
  * healthy run as its membership boundary, including a verified empty snapshot.
  * No canonical row, source link, ingestion receipt or source state is changed.
  */
-export async function saveHomepageInventory(client, inventory, { inputSha256 } = {}) {
+export async function saveHomepageInventory(
+  client,
+  inventory,
+  { inputSha256, allowNewerExisting = false } = {},
+) {
   if (!/^[a-f0-9]{64}$/.test(inputSha256 ?? ""))
     throw Error("HOMEPAGE_INVENTORY_INPUT_HASH_REQUIRED");
   // Recheck the normalized boundary without pretending a replay was freshly captured.
@@ -123,8 +127,22 @@ export async function saveHomepageInventory(client, inventory, { inputSha256 } =
       await q("COMMIT");
       return { runId: latest.id, replayed: true, count: inventory.advertisedCount };
     }
-    if (latest && stampOrder(inventory.capturedAt) <= stampOrder(latest.counts.captured_at))
+    if (latest && stampOrder(inventory.capturedAt) <= stampOrder(latest.counts.captured_at)) {
+      if (
+        allowNewerExisting &&
+        stampOrder(inventory.capturedAt) < stampOrder(latest.counts.captured_at)
+      ) {
+        commitSent = true;
+        await q("COMMIT");
+        return {
+          runId: latest.id,
+          replayed: true,
+          superseded: true,
+          count: Number(latest.counts.advertised_count ?? inventory.advertisedCount),
+        };
+      }
       throw Error("HOMEPAGE_INVENTORY_STALE");
+    }
 
     const runId = randomUUID();
     await q(

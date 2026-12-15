@@ -331,8 +331,11 @@ The property workflow runs at 09:00 Asia/Hong_Kong (`0 1 * * *` UTC), subject to
 From 2026-12-11 the Firecrawl budget is split by cadence: the daily schedule runs only
 the incremental job (about 105 requests), and `.github/workflows/property-weekly-capture.yml`
 (Monday 09:00 HKT) dispatches the read-only full capture (`mode=shadow`; about 265
-requests). The weekly request is the input for the operator-approved homepage capture
-republish; see the deployment doc above for the monthly credit estimate.
+requests). From 2026-12-16 the owner approved the complete daily incremental sale index
+as homepage inventory evidence: after incremental acceptance the job publishes the
+complete 黃金必走盤 snapshot, and the homepage picks it up without a code deploy. The
+weekly request remains available for the operator-approved owner-capture republish; see
+the deployment doc above for the monthly credit estimate.
 
 The paragraphs below describe the manual HTTP collector, its private baseline, and the 20-draft publication cap. They are not the steps for the 09:00 owner-capture write.
 

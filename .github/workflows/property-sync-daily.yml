@@ -879,6 +879,13 @@ jobs:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
           PROPERTY_SYNC_EXPECTED_DATABASE_HOST: ${{ vars.PROPERTY_SYNC_EXPECTED_DATABASE_HOST }}
         run: node scripts/property-sync/incremental-daily.mjs accept
+      - name: Publish homepage inventory snapshot from daily sale index
+        id: incremental-homepage-inventory
+        if: env.INCREMENTAL_APPLY == 'true'
+        env:
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+          PROPERTY_SYNC_EXPECTED_DATABASE_HOST: ${{ vars.PROPERTY_SYNC_EXPECTED_DATABASE_HOST }}
+        run: node scripts/property-sync/incremental-daily.mjs homepage-inventory
       - name: Record measured incremental stages
         if: always()
         env:

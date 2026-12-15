@@ -1,3 +1,5 @@
+import { normalize28HsePromotionTier } from "./promotion-tier.mjs";
+
 const SCOPES = ["sale", "rent"];
 const DIGEST = /^[a-f0-9]{64}$/;
 const key = (entry) => JSON.stringify([entry?.property_id, entry?.deal_type]);
@@ -12,6 +14,54 @@ export function validIncrementalTimestamp(value) {
 }
 const order = (value) =>
   value.slice(0, 19) + "." + (value.match(/\.(\d+)Z$/)?.[1] ?? "").padEnd(6, "0");
+
+function validHomepageInventory(delta, membership) {
+  const value = delta.homepage_inventory;
+  if (value === null) return true;
+  if (
+    !object(value) ||
+    value.schema_version !== 1 ||
+    value.source !== "28hse_agent_540" ||
+    value.scope !== "agent:540" ||
+    value.deal_type !== "sale" ||
+    value.complete !== true ||
+    !validIncrementalTimestamp(value.captured_at) ||
+    order(value.captured_at) !== order(delta.index_finished_at) ||
+    !Number.isSafeInteger(value.advertised_count) ||
+    value.advertised_count < 0 ||
+    !Array.isArray(value.entries) ||
+    value.entries.length > 10000
+  )
+    return false;
+  const saleIds = membership
+    .filter((entry) => entry.deal_type === "sale")
+    .map((entry) => entry.property_id);
+  if (new Set(saleIds).size !== saleIds.length || value.entries.length !== saleIds.length)
+    return false;
+  if (value.advertised_count !== value.entries.length) return false;
+  const expected = new Set(saleIds);
+  const seen = new Set();
+  for (const entry of value.entries) {
+    if (
+      !object(entry) ||
+      typeof entry.source_id !== "string" ||
+      !/^\d{1,160}$/.test(entry.source_id) ||
+      !expected.has(entry.source_id) ||
+      seen.has(entry.source_id) ||
+      typeof entry.agent_listing_ref !== "string" ||
+      !/^[A-Z][0-9]{6}$/.test(entry.agent_listing_ref) ||
+      !Object.hasOwn(entry, "promotion_tier_raw") ||
+      (entry.promotion_tier_raw !== null &&
+        (typeof entry.promotion_tier_raw !== "string" || entry.promotion_tier_raw.length > 64)) ||
+      normalize28HsePromotionTier(entry.promotion_tier_raw, { badgeObserved: true }).tier ===
+        "unknown"
+    )
+      return false;
+    seen.add(entry.source_id);
+  }
+  return seen.size === expected.size;
+}
+
 export function validIncrementalCapture(record, payload) {
   const stamp = record.captured_at;
   const start = payload.meta.incremental.index_started_at;
@@ -47,6 +97,7 @@ export function incrementalEnvelopeReasons(payload) {
           "candidates",
           "index_started_at",
           "index_finished_at",
+          "homepage_inventory",
         ].includes(field),
     ) ||
     m.controlled_patch !== undefined ||
@@ -93,6 +144,8 @@ export function incrementalEnvelopeReasons(payload) {
   const members = new Map(membership.map((entry) => [key(entry), entry.fingerprint]));
   if (candidates.some((entry) => members.get(key(entry)) !== entry.fingerprint))
     reasons.push("incremental_candidate_membership_mismatch");
+  if (Object.hasOwn(delta, "homepage_inventory") && !validHomepageInventory(delta, membership))
+    reasons.push("invalid_homepage_inventory");
   const detailKeys = payload.listings.map((entry) =>
     key({
       property_id:

@@ -302,10 +302,13 @@ export async function runOwnerPublication(args, { env = process.env, ports = {} 
       if (homepageInventory) {
         report.homepageInventory.result = await saveHomepageInventory(client, homepageInventory, {
           inputSha256: frozen.inputSha256,
+          allowNewerExisting: true,
         });
-        report.homepageInventory.state = report.homepageInventory.result.replayed
-          ? "replayed"
-          : "applied";
+        report.homepageInventory.state = report.homepageInventory.result.superseded
+          ? "superseded-newer"
+          : report.homepageInventory.result.replayed
+            ? "replayed"
+            : "applied";
         await persist();
       }
       const store = (ports.createBlobStore ?? createVercelBlobStore)({
