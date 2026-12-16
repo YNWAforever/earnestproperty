@@ -92,47 +92,40 @@ test("the table names every sidebar entry exactly once", () => {
   assert.deepEqual([...shellTargets].sort(), NAV_ENTRIES.map((e) => e.to).sort());
 });
 
-test("an agent sees exactly the entries whose first read accepts agent, and none is locked", () => {
-  const expected = NAV_ENTRIES.filter((e) =>
-    rolesAcceptedByServer(FIRST_READ[e.to]).includes("agent"),
-  ).map((e) => e.to);
+test("an agent sees five daily destinations and no locked entries", () => {
   assert.deepEqual(
-    visibleNavEntries(["agent"]).map((e) => e.to),
-    expected,
+    visibleNavEntries(["agent"]).map((entry) => entry.to),
+    ["/admin", "/admin/leads", "/admin/whatsapp", "/admin/listings", "/admin/transactions"],
   );
-  assert.deepEqual(expected, [
-    "/admin",
-    "/admin/leads",
-    "/admin/whatsapp",
-    "/admin/listings",
-    "/admin/transactions",
-    "/admin/operations",
-  ]);
   // Hidden, not greyed: the shell no longer has a locked rendering at all.
   const shell = read("src/components/admin/AdminNavigation.tsx");
   for (const gone of ["navDisabledClassName", "requiredRoleLabel", "aria-disabled", "Lock"]) {
     assert.ok(!shell.includes(gone), `AdminShell still mentions ${gone}`);
   }
   assert.match(shell, /visibleNavEntries\(roles\)/);
+  assert.match(shell, /border-primary bg-primary\/10 font-semibold text-foreground/);
 });
 
-test("every hidden entry's first server read rejects that role", () => {
+test("navigation matches server reads except the agent operations shortcut", () => {
   for (const role of ROLES) {
     const visible = new Set(visibleNavEntries([role]).map((e) => e.to));
     for (const entry of NAV_ENTRIES) {
       const accepted = rolesAcceptedByServer(FIRST_READ[entry.to]);
-      if (visible.has(entry.to)) {
-        assert.ok(
-          accepted.includes(role),
-          `${entry.to} is shown to ${role} but the server rejects it`,
-        );
-      } else {
-        assert.ok(
-          !accepted.includes(role),
-          `${entry.to} is hidden from ${role} but the server accepts it`,
-        );
-      }
+      assert.equal(roleCanOpen([role], entry.roles), accepted.includes(role), entry.to);
+      const dailyOnly = role === "agent" && entry.to === "/admin/operations";
+      assert.equal(
+        visible.has(entry.to),
+        accepted.includes(role) && !dailyOnly,
+        `${role} ${entry.to}`,
+      );
     }
+  }
+});
+
+test("operations remains accessible to agents and visible for mixed roles", () => {
+  assert.ok(rolesAcceptedByServer(FIRST_READ["/admin/operations"]).includes("agent"));
+  for (const role of ["admin", "manager", "viewer"]) {
+    assert.ok(visibleNavEntries(["agent", role]).some((entry) => entry.to === "/admin/operations"));
   }
 });
 

@@ -250,7 +250,7 @@ test("code-keyed screens still read the raw code", () => {
   const blasts = read("src/routes/admin.blasts.tsx");
   expect(blasts).toContain("campaignErrorText(errorCode(err))");
   expect(blasts).toContain(
-    'if (code === "Not found") return "找不到此 campaign，請重新整理後再試";',
+    'if (code === "Not found") return "找不到此推廣活動，請重新整理後再試";',
   );
   const leads = read("src/routes/admin.leads.tsx");
   expect(leads).toContain("hasOwnProperty.call(bulkErrorLabels, raw))");

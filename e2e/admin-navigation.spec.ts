@@ -31,7 +31,7 @@ test("NAV-01 desktop collapse persists only the preference and keeps named links
   expect((await sidebar.boundingBox())!.width).toBe(256);
 });
 
-test("NAV-02/03 role-filtered groups retain seventeen, six and one destinations", async ({
+test("NAV-02/03 role-filtered groups retain seventeen, five and one destinations", async ({
   page,
 }) => {
   await fixture.open(page);
@@ -43,7 +43,8 @@ test("NAV-02/03 role-filtered groups retain seventeen, six and one destinations"
     "設定與處理問題",
   ]);
   await page.evaluate(() => window.dailyWorkFixture.changeContext("actor-a", "agent"));
-  await expect(nav.getByRole("link")).toHaveCount(6);
+  await expect(nav.getByRole("link")).toHaveCount(5);
+  await expect(nav.locator("[data-admin-nav-group-label]")).toHaveText(["日常工作"]);
   expect(
     await nav
       .getByRole("link")
@@ -54,7 +55,6 @@ test("NAV-02/03 role-filtered groups retain seventeen, six and one destinations"
     "/admin/whatsapp",
     "/admin/listings",
     "/admin/transactions",
-    "/admin/operations",
   ]);
   await page.evaluate(() => window.dailyWorkFixture.changeContext("actor-a", "viewer"));
   await expect(nav.getByRole("link")).toHaveCount(1);

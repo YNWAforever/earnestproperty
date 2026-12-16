@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { formatHkDateTime } from "@/lib/format";
-import { AgentShareLinkButton } from "@/components/admin/AgentShareLinkButton";
+import {
+  AgentShareLinkButton,
+  AgentShareTableNotice,
+} from "@/components/admin/AgentShareLinkButton";
 import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
 import type { AgentShareLinkContext } from "@/lib/neon/admin-data.types";
 import { Link } from "@tanstack/react-router";
@@ -35,7 +38,7 @@ function Offer({ offer }: { offer: ManagedOffering | null }) {
 }
 function Identity({ row }: { row: ManagedPropertySummary }) {
   return (
-    <div className="flex min-w-52 gap-3">
+    <div className="flex min-w-0 gap-3 lg:min-w-52">
       {row.image ? (
         <img
           src={row.image}
@@ -48,7 +51,7 @@ function Identity({ row }: { row: ManagedPropertySummary }) {
           暫無相片
         </div>
       )}
-      <div>
+      <div className="min-w-0 [overflow-wrap:anywhere]">
         <Link
           className="font-semibold hover:underline"
           to="/admin/listings/$id"
@@ -73,13 +76,9 @@ function Identity({ row }: { row: ManagedPropertySummary }) {
 function Actions({
   row,
   context,
-  contextLoading,
-  contextError,
 }: {
   row: ManagedPropertySummary;
   context: AgentShareLinkContext | null;
-  contextLoading: boolean;
-  contextError: boolean;
 }) {
   const sale = row.offerings.sale;
   const rent = row.offerings.rent;
@@ -87,35 +86,36 @@ function Actions({
   const rentActive = rent?.status === "active";
   const publicOffer = saleActive || rentActive;
   return (
-    <div className="flex flex-wrap items-start gap-1 lg:flex-col">
-      <Button asChild variant="outline">
+    <div className="flex flex-wrap items-start gap-2 lg:flex-col lg:gap-1">
+      <Button asChild size="sm" variant="outline">
         <Link to="/admin/listings/$id" params={{ id: row.propertyNo }}>
           管理
         </Link>
       </Button>
-      <AgentShareLinkButton
-        context={context}
-        contextLoading={contextLoading}
-        contextError={contextError}
-        listingNo={row.propertyNo}
-        listingTitle={neutralPropertyTitle(row.title)}
-        estateName={row.estateName}
-        saleableArea={row.saleableArea}
-        salePrice={saleActive ? sale.price : null}
-        rentPrice={rentActive ? rent.rent : null}
-        saleActive={saleActive}
-        rentActive={rentActive}
-        status={publicOffer ? "active" : "offline"}
-        size="sm"
-        compact
-      />
       {publicOffer && (
-        <Button asChild variant="ghost">
+        <Button asChild size="sm" variant="ghost">
           <Link to="/property/$listingNo" params={{ listingNo: row.propertyNo }}>
             公開預覽
           </Link>
         </Button>
       )}
+      {publicOffer && context ? (
+        <AgentShareLinkButton
+          context={context}
+          listingNo={row.propertyNo}
+          listingTitle={neutralPropertyTitle(row.title)}
+          estateName={row.estateName}
+          saleableArea={row.saleableArea}
+          salePrice={saleActive ? sale.price : null}
+          rentPrice={rentActive ? rent.rent : null}
+          saleActive={saleActive}
+          rentActive={rentActive}
+          status="active"
+          size="sm"
+          className="max-lg:gap-1 max-lg:px-2"
+          compact
+        />
+      ) : null}
     </div>
   );
 }
@@ -143,6 +143,10 @@ export function AdminPropertyTable({
   const { context, loading: contextLoading, error: shareContextError } = useAgentShareContext();
   const desktop = useSyncExternalStore(subscribeToLayout, isDesktop, serverLayout);
   const selectable = rows.filter(canSelectProperty);
+  const hasPublicOffer = rows.some(
+    (row) => row.offerings.sale?.status === "active" || row.offerings.rent?.status === "active",
+  );
+  const shareContext = contextLoading ? null : context;
   const checked = selectable.length > 0 && selectable.every((row) => selected.has(row.propertyNo));
   const any = selectable.some((row) => selected.has(row.propertyNo));
   const check = (row: ManagedPropertySummary) => (
@@ -157,6 +161,13 @@ export function AdminPropertyTable({
   );
   return (
     <div aria-busy={disabled}>
+      {hasPublicOffer ? (
+        <AgentShareTableNotice
+          context={context}
+          contextLoading={contextLoading}
+          contextError={Boolean(shareContextError)}
+        />
+      ) : null}
       <label className="mb-3 flex w-fit items-center gap-2 text-sm">
         <input
           type="checkbox"
@@ -213,12 +224,7 @@ export function AdminPropertyTable({
                     {formatHkDateTime(row.updatedAt) ?? "—"}
                   </td>
                   <td className="p-3">
-                    <Actions
-                      row={row}
-                      context={context}
-                      contextLoading={contextLoading}
-                      contextError={Boolean(shareContextError)}
-                    />
+                    <Actions row={row} context={shareContext} />
                   </td>
                 </tr>
               ))}
@@ -228,7 +234,7 @@ export function AdminPropertyTable({
       ) : (
         <div className="space-y-3">
           {rows.map((row) => (
-            <article key={row.propertyNo} className="space-y-3 rounded-xl border p-4">
+            <article key={row.propertyNo} className="space-y-2 rounded-xl border p-3">
               <div className="flex items-start gap-3">
                 {check(row)}
                 <Identity row={row} />
@@ -247,12 +253,7 @@ export function AdminPropertyTable({
                 {row.saleableArea === null ? "面積未填" : `${row.saleableArea} 實呎`} · 更新{" "}
                 {formatHkDateTime(row.updatedAt) ?? "—"}
               </p>
-              <Actions
-                row={row}
-                context={context}
-                contextLoading={contextLoading}
-                contextError={Boolean(shareContextError)}
-              />
+              <Actions row={row} context={shareContext} />
             </article>
           ))}
         </div>

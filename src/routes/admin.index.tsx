@@ -129,11 +129,15 @@ function AdminHome() {
   const roles = session?.status === "ok" ? session.roles : [];
   const canSeeTeam = roles.some((role) => role === "admin" || role === "manager");
   const canSeeActivity = hasPermission(roles, "audit.read");
+  const showHealth = hasPermission(roles, "system.health.read");
   const [team, refreshTeam] = useOverviewRead<AdminTeamList>(
     canSeeTeam ? identity : undefined,
     readTeam,
   );
-  const [health, refreshHealth] = useOverviewRead<HealthData>(identity, readHealth);
+  const [health, refreshHealth] = useOverviewRead<HealthData>(
+    showHealth ? identity : undefined,
+    readHealth,
+  );
   const [activity, refreshActivity] = useOverviewRead<AuditPage>(
     canSeeActivity ? identity : undefined,
     readActivity,
@@ -157,7 +161,9 @@ function AdminHome() {
     <AdminShell
       contentWidth="standard"
       title="總覽"
-      description="團隊、客戶查詢與系統狀態的即時工作起點。"
+      description={
+        showHealth ? "團隊、客戶查詢與系統狀態的即時工作起點。" : "查看今日待辦、客戶查詢與對話。"
+      }
       actions={
         <Button onClick={refreshAll} size="sm" type="button" variant="outline">
           <RefreshCw aria-hidden="true" />
@@ -185,7 +191,9 @@ function AdminHome() {
             </p>
           </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div
+          className={`grid gap-3 sm:grid-cols-2 ${showHealth ? "xl:grid-cols-3" : "xl:grid-cols-4"}`}
+        >
           {canSeeTeam ? (
             <>
               <OverviewMetricCard
@@ -218,15 +226,17 @@ function AdminHome() {
             search={{ stage: "open" }}
             value={overview.data?.openLeads}
           />
-          <OverviewMetricCard
-            icon={HeartPulse}
-            label="系統健康"
-            loading={health.loading}
-            error={health.error}
-            checkedAt={health.checkedAt}
-            to="/admin/operations"
-            value={health.data ? healthLabel(health.data.status) : undefined}
-          />
+          {showHealth ? (
+            <OverviewMetricCard
+              icon={HeartPulse}
+              label="系統健康"
+              loading={health.loading}
+              error={health.error}
+              checkedAt={health.checkedAt}
+              to="/admin/operations"
+              value={health.data ? healthLabel(health.data.status) : undefined}
+            />
+          ) : null}
           <OverviewMetricCard
             icon={Building2}
             label="目前公開物業"

@@ -80,12 +80,14 @@ export function AdminNavigation({
                   }}
                   aria-label={item.label}
                   aria-describedby={descriptionId}
-                  className={`relative flex min-h-11 min-w-0 items-center gap-2 rounded-md border-l-2 text-sm font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${collapsed ? "justify-center px-1" : "px-3 py-2"}`}
+                  className={`relative flex min-h-11 min-w-0 items-center gap-2 rounded-md border-l-2 text-sm transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${collapsed ? "justify-center px-1" : "px-3 py-2"}`}
                   activeProps={{
-                    className: "border-primary bg-primary/10 font-semibold text-primary",
+                    className: "border-primary bg-primary/10 font-semibold text-foreground",
                     "aria-current": "page",
                   }}
-                  inactiveProps={{ className: "border-transparent" }}
+                  inactiveProps={{
+                    className: "border-transparent font-medium text-muted-foreground",
+                  }}
                   onClick={onNavigate}
                 >
                   <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />

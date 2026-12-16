@@ -507,9 +507,9 @@ test("admin routes expose functional workflows, not only read-only tables", () =
     "savedCampaignDraft",
     "hasUnsavedCampaignChanges",
     "請先儲存變更才可發送",
-    'aria-label="Campaign template"',
-    'aria-label="Campaign audience"',
-    'aria-label="Campaign status"',
+    'aria-label="推廣活動範本"',
+    'aria-label="推廣活動收件群組"',
+    'aria-label="推廣活動狀態"',
     // Sending is irreversible, so it must stay behind a confirmation that names
     // the campaign, the template and the recipient count.
     "AdminConfirmDialog",
@@ -517,7 +517,7 @@ test("admin routes expose functional workflows, not only read-only tables", () =
     "SendConfirmationDetails",
     // Cancelling a campaign is destructive and must not read like dismissing a
     // dialog.
-    "取消整個 Campaign",
+    "取消整個推廣活動",
     // A count the operator saw minutes ago must not gate a send.
     "PREVIEW_FRESHNESS_MS",
     "clearRowPreviews: true",

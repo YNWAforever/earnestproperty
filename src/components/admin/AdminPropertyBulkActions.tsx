@@ -56,6 +56,7 @@ export function AdminPropertyBulkActions({
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<BulkClientResult[]>([]);
   const [needsReload, setNeedsReload] = useState(false);
+  if (!rows.length && !pending && !busy && !results.length && !needsReload) return null;
   const action: BulkPropertyManagementInput["action"] =
     actionType === "agent"
       ? { type: "agent", agentId: agentId || null }
@@ -127,11 +128,11 @@ export function AdminPropertyBulkActions({
   }
   return (
     <section aria-label="批量管理" className="mb-4 rounded-xl border bg-card p-4">
-      <div className="flex flex-wrap items-center gap-3">
+      <div className={rows.length ? "flex flex-wrap items-center gap-3" : "hidden"}>
         <strong className="text-sm">已選 {rows.length} 個物業</strong>
         <fieldset
           disabled={disabled || busy || needsReload}
-          className="flex flex-wrap items-center gap-2"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
         >
           <select
             aria-label="批量修改範圍"
@@ -203,8 +204,12 @@ export function AdminPropertyBulkActions({
             核對修改（{ready.length}）
           </Button>
           {onWhatsappLinks ? (
-            <Button variant="outline" disabled={!rows.length} onClick={() => onWhatsappLinks(rows)}>
-              建立 WhatsApp 連結（本頁已選 {rows.length} 個）
+            <Button
+              variant="outline"
+              className="h-auto min-h-11 whitespace-normal"
+              onClick={() => onWhatsappLinks(rows)}
+            >
+              預覽 WhatsApp 來源連結（本頁已選 {rows.length} 個）
             </Button>
           ) : null}
           <Button variant="ghost" disabled={!rows.length} onClick={onClear}>
@@ -212,7 +217,7 @@ export function AdminPropertyBulkActions({
           </Button>
         </fieldset>
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">
+      <p hidden={!rows.length} className="mt-2 text-xs text-muted-foreground">
         只處理本頁勾選項目。沒有相應放盤不會自動新增，售價及租金不會被此操作修改。
       </p>
       {previews.some((p) => p.reason) && (

@@ -153,8 +153,20 @@ async function open(page: Page, path = "/admin/listings/A000001") {
 const saveCalls = (page: Page) =>
   page.evaluate(() => window.propertyFixture.calls.filter((call) => call.name === "save").length);
 
+async function expectNoSelection(page: Page) {
+  const selectAll = page.getByRole("checkbox", { name: "選擇本頁全部可管理物業" });
+  await expect(selectAll).toBeVisible();
+  await expect(selectAll).not.toBeChecked();
+  await expect(page.locator('input[aria-label^="選擇物業 "]:checked')).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "批量操作", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /本頁已選/ })).toHaveCount(0);
+}
+
 test("listing rows mount once and selection survives resizing", async ({ page }) => {
   await open(page, "/admin/listings?pageSize=30&status=all");
+  await expectNoSelection(page);
+  const allMatches = page.getByRole("button", { name: /預覽 WhatsApp 來源連結（全部符合篩選/ });
+  await expect(allMatches).toBeEnabled();
   const first = page.locator('input[aria-label="選擇物業 A000001"]');
   await expect(first).toHaveCount(1);
   await first.check();
@@ -165,8 +177,29 @@ test("listing rows mount once and selection survives resizing", async ({ page })
     );
     await expect(first).toBeVisible();
     await expect(first).toBeChecked();
-    await expect(page.locator("[data-agent-share-link]")).toHaveCount(30);
+    await expect(page.locator('input[aria-label^="選擇物業 "]')).toHaveCount(30);
+    await expect(page.locator("[data-share-activation]")).toHaveCount(1);
+    await expect(page.locator("[data-agent-share-link]")).toHaveCount(0);
+    await expect(allMatches).toBeEnabled();
+    await expect(
+      page.getByRole("button", { name: /預覽 WhatsApp 來源連結（本頁已選 1 個/ }),
+    ).toBeEnabled();
+    await expect(page.getByRole("button", { name: /分享已選清單/ })).toBeVisible();
   }
+  await first.uncheck();
+  await expectNoSelection(page);
+  await expect(allMatches).toBeEnabled();
+});
+
+test("a successful bulk edit keeps the outcome after the last checkbox clears", async ({
+  page,
+}) => {
+  await open(page, "/admin/listings?status=all");
+  await page.getByRole("checkbox", { name: "選擇物業 A000001" }).check();
+  await page.getByRole("button", { name: "核對修改（1）" }).click();
+  await page.getByRole("button", { name: "確認修改 1 個物業" }).click();
+  await expect(page.getByText("已成功 1 個；未成功或未提交 0 個")).toBeVisible();
+  await expectNoSelection(page);
 });
 
 test("listing reads survive same-user renewal", async ({ page }) => {
@@ -214,15 +247,16 @@ for (const width of [1440, 1280, 768, 390]) {
       await open(page, "/admin/listings?pageSize=50&status=all");
       await expect(page.getByRole("link", { name: "#A000001", exact: true })).toBeVisible();
       await expect(page.locator('a[href="/admin/property-sync"]')).toHaveCount(0);
-      await expect(page.getByText(/連結建立範圍/)).toHaveCount(0);
-      await expect(page.getByRole("button", { name: /WhatsApp 連結/ })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /WhatsApp 來源連結/ })).toHaveCount(0);
       await page.getByRole("checkbox", { name: "選擇本頁全部可管理物業", exact: true }).check();
       await expect(page.getByRole("button", { name: /核對修改/ })).toBeVisible();
-      await expect(page.getByRole("button", { name: /WhatsApp 連結/ })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /WhatsApp 來源連結/ })).toHaveCount(0);
       await page.evaluate(() => window.propertyFixture.changeContext("manager", "manager"));
       await expect(page.getByRole("link", { name: "查看盤源同步及待處理紀錄" })).toBeVisible();
-      await expect(page.getByText(/連結建立範圍/)).toBeVisible();
-      await expect(page.getByRole("button", { name: /WhatsApp 連結/ }).first()).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: /預覽 WhatsApp 來源連結（全部符合篩選/ }),
+      ).toBeVisible();
+      await expectNoSelection(page);
     });
     test("scope role change clears stale selected properties", async ({ page }) => {
       await open(page, "/admin/listings?pageSize=50&status=all");
@@ -231,7 +265,7 @@ for (const width of [1440, 1280, 768, 390]) {
       await expect(
         page.getByText("共 5 個物業 · 同一物業的租售只計一次", { exact: true }),
       ).toBeVisible();
-      await expect(page.getByText("已選 0 個物業", { exact: true })).toBeVisible();
+      await expectNoSelection(page);
       await expect(page.getByRole("link", { name: "#A000006", exact: true })).toHaveCount(0);
       await page.screenshot({
         path: `.audit/remediation-20261003/ep13-20-ep13-scope-role-${width}.png`,
@@ -253,7 +287,7 @@ for (const width of [1440, 1280, 768, 390]) {
         ),
       );
       await expect(page.getByRole("alertdialog")).toHaveCount(0);
-      await expect(page.getByText("已選 0 個物業", { exact: true })).toBeVisible();
+      await expectNoSelection(page);
       await expect(page.getByRole("link", { name: "#A000001", exact: true })).toHaveCount(0);
       await expect(page.getByRole("link", { name: "#A000006", exact: true })).toBeVisible();
       expect(
@@ -421,7 +455,7 @@ for (const width of [1440, 1280, 768, 390]) {
         expect(result.saved).toBe(transition === "same-context" ? 50 : 5);
         expect(result.reads).toBe(transition === "same-context" ? reads + 1 : reads);
         await page.reload();
-        await expect(page.getByText("已選 0 個物業", { exact: true })).toBeVisible();
+        await expectNoSelection(page);
         expect(
           await page.evaluate(
             () => window.propertyFixture.calls.filter((c) => c.name === "bulk").length,
@@ -434,9 +468,7 @@ for (const width of [1440, 1280, 768, 390]) {
       }) => {
         await open(page, "/admin/listings?pageSize=50&status=all");
         await page.evaluate(() => (window.propertyFixture.linkMode = "delayed"));
-        await page
-          .getByRole("button", { name: "下一步：預覽 WhatsApp 連結（全部符合篩選）", exact: true })
-          .click();
+        await page.getByRole("button", { name: /預覽 WhatsApp 來源連結（全部符合篩選/ }).click();
         await expect
           .poll(() =>
             page.evaluate(
@@ -860,7 +892,7 @@ for (const width of [1440, 1280, 768, 390]) {
       ).toBe(1);
       await expect(page.getByRole("button", { name: /^核對修改/ })).toBeDisabled();
       await page.getByRole("button", { name: "重新載入並核對結果", exact: true }).click();
-      await expect(page.getByText("已選 0 個物業", { exact: true })).toBeVisible();
+      await expectNoSelection(page);
       expect(
         await page.evaluate(
           () => window.propertyFixture.calls.filter((call) => call.name === "bulk").length,
