@@ -58,6 +58,23 @@ describe("AgentShareLinkButton", () => {
     expect($('[aria-label="選擇代理"]')).toHaveLength(0);
   });
 
+  test("all channels preserve the role-selected identity", () => {
+    const colleague = agentProfile({ id: COLLEAGUE_ID, public_slug: "kenneth" });
+    for (const role of ["agent", "manager"] as const) {
+      const $ = renderShareButton({
+        roles: [role],
+        me: role === "agent" ? agentProfile() : null,
+        selectableAgents: [colleague],
+      });
+      const slug = role === "agent" ? "andy-hah" : "kenneth";
+      for (const via of ["copy", "whatsapp", "native", "poster"]) {
+        expect($("[data-agent-share-link]").attr("data-share-url-" + via)).toBe(
+          SITE + "/property/B059390?agent=" + slug + "&via=" + via,
+        );
+      }
+    }
+  });
+
   test("the copy link prefers the canonical public listing number", () => {
     const $ = renderShareButton(
       { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
@@ -176,7 +193,7 @@ describe("AgentShareLinkButton", () => {
 
     expect(input).toHaveLength(1);
     expect(input.is("[readonly]")).toBe(true);
-    expect(input.attr("value")).toBe(`${SITE}/property/B059390?agent=andy-hah`);
+    expect(input.attr("value")).toBe(`${SITE}/property/B059390?agent=andy-hah&via=copy`);
   });
 
   test("a dual offering appends the deal param only when a caller has one", () => {
@@ -198,7 +215,195 @@ describe("AgentShareLinkButton", () => {
     expect(decodeURIComponent(waLink.attr("href") ?? "")).toContain(
       `${SITE}/property/B059390?agent=andy-hah`,
     );
+    expect(new URL(waLink.attr("href")!).searchParams.get("text")).toContain(
+      "agent=andy-hah&via=whatsapp",
+    );
     expect(waLink.attr("target")).toBe("_blank");
     expect(waLink.attr("rel")).toContain("noopener");
+  });
+
+  test("builds a Cantonese caption from active sale and rent facts only", () => {
+    const context: AgentShareLinkContext = {
+      roles: ["agent"],
+      me: agentProfile(),
+      selectableAgents: [],
+    };
+    const listingProps = {
+      listingTitle: "2房海景",
+      estateName: "碧堤半島",
+      saleableArea: 650,
+      bedrooms: 2,
+      salePrice: 12_680_000,
+      rentPrice: 38_000,
+    };
+
+    const both = renderShareButton(context, {
+      ...listingProps,
+      saleActive: true,
+      rentActive: true,
+    });
+    const bothCaption = decodeURIComponent(
+      both('a[href^="https://wa.me/?text="]').attr("href") ?? "",
+    );
+    expect(bothCaption).toContain("你好！我係晉誠地產 夏安迪，想介紹呢個樓盤俾你：");
+    expect(bothCaption).toContain("碧堤半島 2房海景");
+    expect(bothCaption).toContain("售 HK$1,268萬 · 租 HK$38,000／月");
+    expect(bothCaption).toContain("2 房｜實用 650 呎");
+    expect(bothCaption).toContain("直接 WhatsApp 我：");
+    expect(bothCaption).toContain(`${SITE}/property/B059390?agent=andy-hah`);
+
+    const saleOnly = renderShareButton(context, {
+      ...listingProps,
+      saleActive: true,
+      rentActive: false,
+    });
+    const saleCaption = decodeURIComponent(
+      saleOnly('a[href^="https://wa.me/?text="]').attr("href") ?? "",
+    );
+    expect(saleCaption).toContain("售 HK$1,268萬");
+    expect(saleCaption).not.toContain("HK$38,000");
+  });
+
+  test("manager sharing a colleague uses referral copy instead of first person", () => {
+    const colleague = agentProfile({
+      id: COLLEAGUE_ID,
+      public_slug: "andy-hah",
+      name_zh: "夏安迪",
+      whatsapp: null,
+    });
+    const $ = renderShareButton(
+      { roles: ["manager"], me: null, selectableAgents: [colleague] },
+      {
+        listingTitle: "2房海景",
+        estateName: "碧堤半島",
+        bedrooms: 2,
+        saleableArea: 650,
+        salePrice: 12_680_000,
+        saleActive: true,
+        showPreview: true,
+      },
+    );
+
+    const caption = $("[data-share-message]").attr("data-share-message") ?? "";
+    expect(caption).toContain("你好！晉誠地產 夏安迪 想介紹呢個樓盤俾你：");
+    expect(caption).not.toContain("我係晉誠地產 夏安迪");
+    expect(caption).not.toContain("直接 WhatsApp");
+    expect(caption).toContain("睇樓盤詳情同查詢：");
+    expect($("[data-share-preview]").text()).toContain(
+      "個人 WhatsApp 未設定或未能使用，公開頁會改用公司聯絡方法。",
+    );
+  });
+
+  test("preview links to the real branded page and mirrors its WhatsApp behaviour", () => {
+    const $ = renderShareButton(
+      { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
+      { showPreview: true, listingTitle: "2房海景", estateName: "碧堤半島" },
+    );
+
+    const preview = $("[data-share-preview]");
+    expect(preview).toHaveLength(1);
+    expect(preview.find("a").attr("href")).toBe(`${SITE}/property/B059390?agent=andy-hah`);
+    expect(preview.text()).toContain("樓盤頁負責經紀");
+    expect(preview.text()).toContain("夏安迪");
+    expect(preview.text()).toContain("牌照 E-123456");
+    expect(preview.text()).toContain("客人撳 WhatsApp 會直接搵 夏安迪。");
+    expect(preview.text()).toContain("WhatsApp 訊息");
+  });
+
+  test("manager activation links straight to the agent profile; agents get contact guidance", () => {
+    const draftProfile = agentProfile({
+      id: COLLEAGUE_ID,
+      public_slug: null,
+      name_zh: "夏安迪",
+    });
+    const manager = renderShareButton({
+      roles: ["manager"],
+      me: draftProfile,
+      selectableAgents: [draftProfile],
+    });
+
+    expect(manager("[data-share-activation]").text()).toContain(AGENT_SHARE_MESSAGES.missingSlug);
+    expect(manager("[data-share-activation] a").attr("href")).toBe(`/admin/agents/${COLLEAGUE_ID}`);
+
+    const agent = renderShareButton({
+      roles: ["agent"],
+      me: draftProfile,
+      selectableAgents: [],
+    });
+    expect(agent("[data-share-activation]").text()).toContain("請聯絡經理或管理員");
+    expect(agent("[data-share-activation] a")).toHaveLength(0);
+  });
+
+  test("keeps the disabled reason visible and skips the sticky bar when sharing is unavailable", () => {
+    const $ = renderShareButton(
+      { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
+      { status: "draft", stickyMobile: true },
+    );
+
+    const reason = $("[data-share-disabled-reason]");
+    expect(reason).toHaveLength(1);
+    expect(reason.text()).toContain(AGENT_SHARE_MESSAGES.inactiveListing);
+    expect(reason.attr("class")).not.toContain("sr-only");
+    expect(reason.attr("role")).toBe("status");
+    expect($("button[disabled]").first().attr("aria-describedby")).toBe(reason.attr("id"));
+    expect($("[data-agent-share-sticky]")).toHaveLength(0);
+  });
+
+  test("stickyMobile adds a quick-share bar and supports compact copy", () => {
+    const $ = renderShareButton(
+      { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
+      { stickyMobile: true },
+    );
+    const sticky = $("[data-agent-share-sticky]");
+
+    expect(sticky).toHaveLength(1);
+    expect(sticky.attr("role")).toBe("region");
+    expect(sticky.find('a[href^="https://wa.me/?text="]')).toHaveLength(1);
+    expect(sticky.find('button[aria-label="複製分享連結"]')).toHaveLength(1);
+
+    const compact = renderShareButton(
+      { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
+      { compact: true },
+    );
+    expect(compact("[data-share-attribution]")).toHaveLength(0);
+    expect(compact("[data-agent-share-link]").text()).toContain("複製連結");
+  });
+
+  test("loading share context does not flash the missing-profile CTA", () => {
+    const $ = renderShareButton(null, { contextLoading: true, stickyMobile: true });
+    const wrapper = $("[data-agent-share-link]");
+
+    expect(wrapper.attr("data-share-disabled")).toBe("true");
+    expect(wrapper.text()).toContain("正在載入分享設定…");
+    expect($("[data-share-activation]")).toHaveLength(0);
+    expect($("[data-share-disabled-reason]")).toHaveLength(0);
+    expect($("[data-agent-share-sticky]")).toHaveLength(0);
+  });
+
+  test("a failed share-context lookup is not reported as an unlinked profile", () => {
+    const $ = renderShareButton(null, { contextError: true });
+    const reason = $("[data-share-disabled-reason]");
+
+    expect(reason).toHaveLength(1);
+    expect(reason.text()).toBe("未能載入分享設定，請重新整理。");
+    expect($("[data-share-activation]")).toHaveLength(0);
+  });
+
+  test("preview exposes the agent hub and poster controls when enabled", () => {
+    const $ = renderShareButton(
+      { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
+      { showPreview: true, showPoster: true },
+    );
+    expect($("[data-share-agent-hub] a").first().attr("href")).toBe(`${SITE}/agents/andy-hah`);
+    expect($("[data-agent-share-link]").attr("data-agent-hub-url")).toBe(`${SITE}/agents/andy-hah`);
+    expect($("[data-agent-share-poster]")).toHaveLength(1);
+
+    const sticky = renderShareButton(
+      { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
+      { stickyMobile: true, showPoster: true },
+    );
+    expect(
+      sticky('[data-agent-share-sticky] button[aria-label="分享海報與 QR Code"]'),
+    ).toHaveLength(1);
   });
 });

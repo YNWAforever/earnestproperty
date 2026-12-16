@@ -73,15 +73,21 @@ function Identity({ row }: { row: ManagedPropertySummary }) {
 function Actions({
   row,
   context,
+  contextLoading,
+  contextError,
 }: {
   row: ManagedPropertySummary;
   context: AgentShareLinkContext | null;
+  contextLoading: boolean;
+  contextError: boolean;
 }) {
-  const publicOffer = existingOfferingDeals(row.offerings).some(
-    (deal) => row.offerings[deal]?.status === "active",
-  );
+  const sale = row.offerings.sale;
+  const rent = row.offerings.rent;
+  const saleActive = sale?.status === "active";
+  const rentActive = rent?.status === "active";
+  const publicOffer = saleActive || rentActive;
   return (
-    <div className="flex gap-1 lg:flex-col">
+    <div className="flex flex-wrap items-start gap-1 lg:flex-col">
       <Button asChild variant="outline">
         <Link to="/admin/listings/$id" params={{ id: row.propertyNo }}>
           管理
@@ -89,8 +95,19 @@ function Actions({
       </Button>
       <AgentShareLinkButton
         context={context}
+        contextLoading={contextLoading}
+        contextError={contextError}
         listingNo={row.propertyNo}
+        listingTitle={neutralPropertyTitle(row.title)}
+        estateName={row.estateName}
+        saleableArea={row.saleableArea}
+        salePrice={saleActive ? sale.price : null}
+        rentPrice={rentActive ? rent.rent : null}
+        saleActive={saleActive}
+        rentActive={rentActive}
         status={publicOffer ? "active" : "offline"}
+        size="sm"
+        compact
       />
       {publicOffer && (
         <Button asChild variant="ghost">
@@ -123,7 +140,7 @@ export function AdminPropertyTable({
   onToggle: (no: string) => void;
   onToggleAll: () => void;
 }) {
-  const { context } = useAgentShareContext();
+  const { context, loading: contextLoading, error: shareContextError } = useAgentShareContext();
   const desktop = useSyncExternalStore(subscribeToLayout, isDesktop, serverLayout);
   const selectable = rows.filter(canSelectProperty);
   const checked = selectable.length > 0 && selectable.every((row) => selected.has(row.propertyNo));
@@ -196,7 +213,12 @@ export function AdminPropertyTable({
                     {formatHkDateTime(row.updatedAt) ?? "—"}
                   </td>
                   <td className="p-3">
-                    <Actions row={row} context={context} />
+                    <Actions
+                      row={row}
+                      context={context}
+                      contextLoading={contextLoading}
+                      contextError={Boolean(shareContextError)}
+                    />
                   </td>
                 </tr>
               ))}
@@ -225,7 +247,12 @@ export function AdminPropertyTable({
                 {row.saleableArea === null ? "面積未填" : `${row.saleableArea} 實呎`} · 更新{" "}
                 {formatHkDateTime(row.updatedAt) ?? "—"}
               </p>
-              <Actions row={row} context={context} />
+              <Actions
+                row={row}
+                context={context}
+                contextLoading={contextLoading}
+                contextError={Boolean(shareContextError)}
+              />
             </article>
           ))}
         </div>

@@ -132,18 +132,21 @@ test("the share button builds the branded URL from the shared helper", () => {
   for (const name of [
     "AGENT_SHARE_MESSAGES",
     "agentShareUnavailableReason",
+    "buildAgentShareMessage",
     "buildPropertyShareUrl",
     "normalizeAgentShareParam",
   ]) {
     assert.match(button, new RegExp(`\\b${name}\\b`), `share button should use ${name}`);
   }
 
-  // Both the async Clipboard API and the legacy fallback, because the admin
-  // panel is used from tablets/embedded browsers where `navigator.clipboard`
-  // is missing or permission-blocked.
-  assert.match(button, /navigator\.clipboard\?\.writeText/);
-  assert.match(button, /document\.execCommand\("copy"\)/);
-  assert.match(button, /typeof navigator !== "undefined"/);
+  // Clipboard writes use the shared helper with both the async Clipboard API
+  // and the legacy execCommand fallback for tablets/embedded browsers.
+  assert.match(button, /from "@\/lib\/clipboard"/);
+  const clipboard = read("src/lib/clipboard.ts");
+  assert.match(clipboard, /navigator\.clipboard\?\.writeText/);
+  assert.match(clipboard, /document\.execCommand\("copy"\)/);
+  assert.match(clipboard, /typeof navigator !== "undefined"/);
+  assert.match(clipboard, /typeof document === "undefined"/);
   assert.match(button, /const COPIED_LABEL_MS = 2_000;/);
   assert.match(button, /toast\.success\(AGENT_SHARE_MESSAGES\.copied\)/);
   assert.match(button, /"複製失敗，請手動選取連結。"|複製失敗，請手動選取連結。/);
@@ -152,12 +155,19 @@ test("the share button builds the branded URL from the shared helper", () => {
   assert.match(button, /deal\?: "sale" \| "rent" \| null/);
   assert.match(
     button,
-    /buildPropertyShareUrl\(\{ siteUrl: SITE_URL, listingNo: shareListingNo, agentSlug, deal \}\)/,
+    /buildPropertyShareUrl\([\s\S]*?siteUrl: SITE_URL,[\s\S]*?listingNo: shareListingNo,[\s\S]*?agentSlug,[\s\S]*?deal[\s\S]*?\)/,
   );
 
   // Native share and WhatsApp are conditional triggers, not always-on buttons.
   assert.match(button, /typeof navigator\.share === "function"/);
-  assert.match(button, /navigator\.share\(\{ title: shareListingNo, url: shareUrl \}\)/);
+  const nativeShareBlock = sliceBetween(button, "async function handleNativeShare", "return (");
+  assert.match(
+    nativeShareBlock,
+    /navigator\.share\(\{ title: shareTitle, text: messageForUrl\(nativeUrl\) \}\)/,
+  );
+  assert.match(button, /writeToClipboard\(copyUrl\)/);
+  assert.match(button, /shareUrl=\{posterUrl\}/);
+  assert.doesNotMatch(nativeShareBlock, /url: shareUrl/);
   assert.match(button, /https:\/\/wa\.me\/\?text=\$\{encodeURIComponent\(/);
 
   // Accessibility: labelled picker, labelled URL field, and the disabled reason
@@ -165,6 +175,11 @@ test("the share button builds the branded URL from the shared helper", () => {
   assert.match(button, /aria-label="選擇代理"/);
   assert.match(button, /aria-label="分享連結"/);
   assert.match(button, /className="sr-only"/);
+  assert.match(button, /aria-describedby=\{disabledReason \? reasonId : undefined\}/);
+  assert.match(button, /data-share-disabled-reason/);
+  assert.match(button, /data-share-preview/);
+  assert.match(button, /data-agent-share-sticky/);
+  assert.match(button, /data-agent-share-native/g);
   assert.match(button, /data-agent-share-link/);
   assert.match(button, /data-share-url=/);
   assert.match(button, /data-share-disabled=/);
@@ -184,13 +199,39 @@ test("the share button enforces agent / admin / manager role behaviour", () => {
 
 test("both listing table layouts and the property workspace expose branded links", () => {
   const table = read(tableFile);
-  assert.equal(table.split("<Actions row={row} context={context} />").length - 1, 2);
+  assert.equal(table.split("<Actions").length - 1, 2);
   assert.match(table, /useAgentShareContext\(\)/);
   assert.match(table, /<AgentShareLinkButton[\s\S]*?listingNo=\{row.propertyNo\}/);
+  assert.match(table, /listingTitle=\{neutralPropertyTitle\(row\.title\)\}/);
+  assert.match(table, /salePrice=\{saleActive \? sale\.price : null\}/);
+  assert.match(table, /rentPrice=\{rentActive \? rent\.rent : null\}/);
+  assert.match(table, /\bcompact\b/);
+
   const detail = read("src/routes/admin.listings_.$id.tsx");
   assert.match(
     detail,
     /<AgentShareLinkButton[\s\S]*?listingNo=\{property.propertyNo\}[\s\S]*?<AdminPropertyWorkspace/,
+  );
+  assert.match(
+    detail,
+    /listingTitle=\{neutralPropertyTitle\(property\.shared\.title_zh \|\| property\.title\)\}/,
+  );
+  assert.match(
+    detail,
+    /saleableArea=\{property\.shared\.saleable_area \?\? property\.saleableArea\}/,
+  );
+  assert.match(detail, /bedrooms=\{property\.shared\.bedrooms\}/);
+  assert.match(detail, /\bshowPreview\b/);
+  assert.match(detail, /\bshowUrl\b/);
+  assert.match(detail, /\bstickyMobile\b/);
+  assert.match(detail, /className="pb-28 lg:pb-0"/);
+  assert.match(detail, /onPropertyUpdated=\{setProperty\}/);
+
+  const workspace = read("src/components/admin/AdminPropertyWorkspace.tsx");
+  assert.match(workspace, /onPropertyUpdated\?: \(property: ManagedPropertyDetail\) => void/);
+  assert.match(
+    sliceBetween(workspace, "async function reload", "async function save"),
+    /onPropertyUpdated\?\.\(fresh\)/,
   );
 });
 
@@ -202,8 +243,20 @@ test("share context hook loads for signed-in staff without throwing", () => {
   assert.match(hook, /let cancelled = false/);
   assert.match(hook, /if \(cancelled\) return/);
   assert.match(hook, /cancelled = true/);
-  assert.match(hook, /return \{ context, error \}/);
+  assert.match(hook, /setLoading\(true\)/);
+  assert.match(hook, /setLoading\(false\)/);
+  assert.match(hook, /return \{ context, error, loading \}/);
   assert.doesNotMatch(hook, /throw /);
+});
+
+test("agent profile form exposes an explicit public-slug suggestion control", () => {
+  const form = read("src/components/admin/AgentProfileForm.tsx");
+  assert.match(form, /import \{ suggestAgentPublicSlug \} from "@\/lib\/property-share\.js"/);
+  assert.match(form, /const suggestedSlug = suggestAgentPublicSlug\(\{/);
+  assert.match(form, /nameEn: form\.name_en/);
+  assert.match(form, /staffId: profile\?\.id/);
+  assert.match(form, /set\("public_slug", suggestedSlug\)/);
+  assert.match(form, /套用建議/);
 });
 
 test("the admin leads list labels share-attributed leads and survives a pre-migration deploy", () => {

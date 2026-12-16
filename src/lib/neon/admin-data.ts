@@ -627,6 +627,10 @@ const websiteInquirySchema = z
     // property_agents in SQL; a bad value can never fail the enquiry.
     agentId: z.string().max(80).optional().catch(undefined),
     shared_agent_id: z.string().uuid().optional().catch(undefined),
+    share_channel: z
+      .enum(["copy", "whatsapp", "native", "poster", "shortlist", "hub"])
+      .optional()
+      .catch(undefined),
     // Optional estate context: a form or link that names an estate but no unit is an
     // estate enquiry (Willy's 只講屋苑 case). Checked against estate-registry in the
     // handler; an unknown slug is dropped, so it can never fail the enquiry.

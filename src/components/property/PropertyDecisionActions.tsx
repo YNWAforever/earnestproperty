@@ -48,6 +48,14 @@ type PropertyDecisionActionsProps = {
 
 type PropertyMobileContactSummaryProps = PropertyDecisionActionsProps;
 
+function contactTitle(
+  agent: PublicAgent | null,
+  sharedAgent: PropertyDecisionActionsProps["sharedAgent"],
+) {
+  if (sharedAgent) return `由 ${sharedAgent.name_zh ?? sharedAgent.name_en ?? "晉誠地產"} 負責`;
+  return agent ? "負責經紀" : "負責分行";
+}
+
 function formatMoney(value: number) {
   return `$${Math.round(value).toLocaleString("zh-HK")}`;
 }
@@ -66,6 +74,7 @@ export function PropertyMobileContactSummary({
   onInquiry,
 }: PropertyMobileContactSummaryProps) {
   const decision = getPropertyDecision({ dealType, price });
+  const titleLabel = contactTitle(agent, sharedAgent);
   // agentBranchName prefers a branch_id match against `branches` over the
   // agent's free-text `branch` string, and null if neither resolves --
   // never a guessed default (see agents.tsx for the documented history).
@@ -104,11 +113,15 @@ export function PropertyMobileContactSummary({
 
   return (
     <Card
+      role={sharedAgent ? "group" : undefined}
+      aria-label={sharedAgent ? titleLabel : undefined}
       data-listing-no={listingNo}
       data-shared-agent-slug={sharedAgent?.public_slug ?? undefined}
     >
       <CardHeader className="pb-3">
-        <CardTitle className="text-base">{agent ? "負責經紀" : "負責分行"}</CardTitle>
+        <CardTitle as="h2" className="text-base">
+          {titleLabel}
+        </CardTitle>
       </CardHeader>
       <CardContent>
         {agent ? (
@@ -182,6 +195,7 @@ export function PropertyDecisionActions({
   onInquiry,
 }: PropertyDecisionActionsProps) {
   const decision = getPropertyDecision({ dealType, price });
+  const titleLabel = contactTitle(agent, sharedAgent);
   // agentBranchName prefers a branch_id match against `branches` over the
   // agent's free-text `branch` string, and null if neither resolves --
   // never a guessed default (see agents.tsx for the documented history).
@@ -227,12 +241,16 @@ export function PropertyDecisionActions({
     <>
       <div
         className="hidden lg:block"
+        role={sharedAgent ? "group" : undefined}
+        aria-label={sharedAgent ? titleLabel : undefined}
         data-listing-no={listingNo}
         data-shared-agent-slug={sharedAgent?.public_slug ?? undefined}
       >
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">{agent ? "負責經紀" : "負責分行"}</CardTitle>
+            <CardTitle as="h2" className="text-base">
+              {titleLabel}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             {agent ? (

@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useRouteLeaveGuard } from "@/hooks/use-unsaved-changes-guard";
 import { saveAdminAgentProfile } from "@/lib/neon/admin-data";
 import type { AdminAgentProfileInput, AdminBranchOption } from "@/lib/neon/admin-data.types";
+import { suggestAgentPublicSlug } from "@/lib/property-share.js";
 import { agentProfileSchema, buildAgentProfilePayload } from "./agent-profile-form-utils";
 
 type AgentProfile = Partial<AdminAgentProfileInput> & { id?: string };
@@ -69,6 +70,10 @@ export function AgentProfileForm({
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState(() => createInitialForm(profile));
   const [saved, setSaved] = useState(false);
+  const suggestedSlug = suggestAgentPublicSlug({
+    nameEn: form.name_en,
+    staffId: profile?.id,
+  });
 
   // 17 fields including a long bio, and no guard at all: clicking 經紀管理 in the
   // always-visible sidebar, the 返回 button, or 登出 unmounted the form and lost
@@ -359,19 +364,50 @@ export function AgentProfileForm({
 
       <FormSection title="發布設定">
         <Field label="公開網址 slug" htmlFor="public_slug" error={fieldErrors.public_slug} full>
-          <Input
-            id="public_slug"
-            {...fieldProps("public_slug")}
-            autoComplete="off"
-            value={form.public_slug}
-            onChange={(event) => set("public_slug", event.target.value.toLowerCase())}
-            maxLength={120}
-            placeholder="chan-tai-man"
-          />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              id="public_slug"
+              {...fieldProps("public_slug")}
+              aria-describedby={[
+                fieldErrors.public_slug ? "public_slug-error" : null,
+                "public_slug-hint",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              className="font-mono"
+              autoComplete="off"
+              value={form.public_slug}
+              onChange={(event) => set("public_slug", event.target.value.toLowerCase())}
+              maxLength={120}
+              placeholder="chan-tai-man"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              className="shrink-0"
+              disabled={!suggestedSlug || submitting || form.public_slug === suggestedSlug}
+              onClick={() => {
+                if (suggestedSlug) set("public_slug", suggestedSlug);
+              }}
+            >
+              套用建議
+            </Button>
+          </div>
+          <p id="public_slug-hint" className="mt-1.5 text-xs text-muted-foreground">
+            {suggestedSlug ? (
+              <>
+                小寫英文、數字及連字號；建議：{" "}
+                <span className="font-mono text-foreground">{suggestedSlug}</span>
+                。儲存後可用嚟建立個人分享連結。
+              </>
+            ) : (
+              "小寫英文、數字及連字號。先填英文名稱，就可以自動產生建議；儲存後可用嚟建立個人分享連結。"
+            )}
+          </p>
         </Field>
         <ToggleField
           label="顯示於網站"
-          description="只會在帳戶啟用時出現在公開代理目錄。"
+          description="開啟後先會出現在公開代理目錄，並可使用個人分享連結。"
           checked={form.show_on_website}
           onCheckedChange={(value) => set("show_on_website", value)}
           inputProps={fieldProps("show_on_website")}

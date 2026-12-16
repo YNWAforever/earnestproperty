@@ -214,3 +214,52 @@ test("profile form delegates all role and account lifecycle operations to Team",
   expect(profileFormSource).not.toContain("activeStaffOptions");
   expect(profileFormSource).not.toContain("onAccessChanged");
 });
+
+test("profile form offers an explicit public-slug suggestion without changing visibility", () => {
+  const $ = load(
+    renderToStaticMarkup(
+      createElement(AgentProfileForm, {
+        profile: {
+          id: "da388a39-c87e-47b2-bd64-97a3e5f41420",
+          ...profileData,
+          name_en: "Tai-Man Chan",
+          public_slug: null,
+          show_on_website: false,
+        },
+        canManageIdentity: false,
+        onSaved: () => undefined,
+      }),
+    ),
+  );
+
+  expect($("#public_slug").attr("value") ?? "").toBe("");
+  expect($("#public_slug-hint").text()).toContain("tai-man-chan");
+  const apply = $("button").filter((_, element) => $(element).text().includes("套用建議"));
+  expect(apply).toHaveLength(1);
+  expect(apply.is("[disabled]")).toBe(false);
+  expect($('[role="switch"]').attr("aria-checked")).toBe("false");
+  expect(profileFormSource).toContain("suggestAgentPublicSlug({");
+  expect(profileFormSource).toContain('set("public_slug", suggestedSlug)');
+});
+
+test("slug suggestion falls back to the staff id and disables when already applied", () => {
+  const $ = load(
+    renderToStaticMarkup(
+      createElement(AgentProfileForm, {
+        profile: {
+          id: "da388a39-c87e-47b2-bd64-97a3e5f41420",
+          ...profileData,
+          name_zh: "陳大文",
+          name_en: "",
+          public_slug: "agent-da388a39",
+        },
+        canManageIdentity: true,
+        onSaved: () => undefined,
+      }),
+    ),
+  );
+
+  expect($("#public_slug-hint").text()).toContain("agent-da388a39");
+  const apply = $("button").filter((_, element) => $(element).text().includes("套用建議"));
+  expect(apply.is("[disabled]")).toBe(true);
+});

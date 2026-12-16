@@ -1,4 +1,5 @@
 import { isValidWebsiteListingNo } from "../../lib/neon/website-inquiry.js";
+import { normalizeShareVia } from "../../lib/property-share.js";
 
 export function getPropertyDecision({ dealType, price }) {
   const isRent = dealType === "rent";
@@ -26,7 +27,9 @@ export function buildPropertyInquiryPayload({
   consentWhatsapp,
   agentId,
   sharedAgentId,
+  shareChannel,
 }) {
+  const via = sharedAgentId ? normalizeShareVia(shareChannel) : null;
   return {
     name: form.name,
     phone: form.phone,
@@ -39,6 +42,7 @@ export function buildPropertyInquiryPayload({
     // property_agents lists for this property.
     ...(typeof agentId === "string" && agentId ? { agentId } : {}),
     ...(sharedAgentId ? { shared_agent_id: sharedAgentId } : {}),
+    ...(via ? { share_channel: via } : {}),
     consentWhatsapp,
   };
 }

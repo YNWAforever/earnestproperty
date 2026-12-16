@@ -13,7 +13,14 @@ import {
   verifiedVrTourUrl,
 } from "@/lib/property-public";
 import { useState } from "react";
-import { createFileRoute, Link, notFound, redirect, useRouter } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  deepEqual,
+  Link,
+  notFound,
+  redirect,
+  useRouter,
+} from "@tanstack/react-router";
 import {
   MapPin,
   Bed,
@@ -75,9 +82,12 @@ import {
   PropertyMobileContactSummary,
 } from "@/components/property/PropertyDecisionActions";
 import { PropertyInquiryForm } from "@/components/property/PropertyInquiryForm";
+import { PropertyShareIntro } from "@/components/property/PropertyShareIntro";
 import { PropertyMediaContactLayout } from "@/components/property/property-media-contact-layout.js";
 import { getPropertyDecision } from "@/components/property/property-decision.js";
-import { SITE_CONTACT, resolvePropertyBranchContact } from "@/config/site";
+import { SITE_CONTACT, propertyEnquiryMessage, resolvePropertyBranchContact } from "@/config/site";
+import { agentBranchName } from "@/lib/agent-directory";
+import { toWhatsAppHref } from "@/lib/contact-links";
 import { resolveEstateTransport } from "@/content/estate-pages";
 import { estatePath } from "@/lib/estate-links";
 import { listingSeo } from "@/lib/listing-seo";
@@ -140,6 +150,13 @@ function formatDealPrice(isRent: boolean, rent: number | null, price: number | n
 
 export const Route = createFileRoute("/property/$listingNo")({
   validateSearch: buildPropertyShareSearch,
+  beforeLoad: ({ location, params }) => {
+    // TanStack merges validated fields into the raw query, retaining rejected keys.
+    const search = buildPropertyShareSearch(location.search);
+    if (!deepEqual(location.search, search)) {
+      throw redirect({ to: "/property/$listingNo", params, search, hash: true, replace: true });
+    }
+  },
   loaderDeps: ({ search }) => ({ agent: search.agent }),
   loader: async ({ params, deps }) => {
     const property = await fetchPropertyByListingNo(params.listingNo);
@@ -160,15 +177,13 @@ export const Route = createFileRoute("/property/$listingNo")({
         to: "/property/$listingNo",
         params: { listingNo: property.public_listing_no },
         statusCode: 301,
-        search: (previous) => ({
-          ...previous,
-          deal:
-            previous.deal === "sale" || previous.deal === "rent"
-              ? previous.deal
-              : params.listingNo.endsWith("-R")
-                ? "rent"
-                : "sale",
-        }),
+        search: (previous) => {
+          const search = buildPropertyShareSearch(previous);
+          return {
+            ...search,
+            deal: search.deal ?? (params.listingNo.endsWith("-R") ? "rent" : "sale"),
+          };
+        },
       });
     }
     const offers = activePropertyOfferings(property)
@@ -400,6 +415,7 @@ function PropertyPage() {
   // contact card and the enquiry routing; the primary agent is the fallback profile.
   const correspondentAgents = property.agents ?? [];
   const agent = sharedAgent ?? correspondentAgents[0] ?? property.profiles;
+  const sharedAgentName = sharedAgent?.name_zh ?? sharedAgent?.name_en ?? null;
   const estate = property.estates;
   // Only a usable slug yields estate links (FX-13 L-05: /estate/null hits).
   const estateHref = estatePath(estate?.slug);
@@ -592,6 +608,20 @@ function PropertyPage() {
             {safeAddress}
           </p>
         ) : null}
+        {sharedAgent && !isUnavailable ? (
+          <PropertyShareIntro
+            agent={{ ...sharedAgent, branch: agentBranchName(sharedAgent, branches) }}
+            whatsappHref={toWhatsAppHref(
+              sharedAgent.whatsapp || SITE_CONTACT.whatsappPhone,
+              propertyEnquiryMessage({
+                title: safeTitle,
+                dealType: property.deal_type,
+                price: dealPrice,
+              }),
+            )}
+            onInquiry={focusInquiry}
+          />
+        ) : null}
         {offerings.length > 1 && (
           <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="選擇買樓或租樓查詢">
             {offerings.map((offer) => (
@@ -602,7 +632,10 @@ function PropertyPage() {
                 aria-pressed={property.id === offer.id}
                 onClick={() =>
                   void navigate({
-                    search: (previous) => ({ ...previous, deal: offer.deal_type }),
+                    search: (previous) => ({
+                      ...buildPropertyShareSearch(previous),
+                      deal: offer.deal_type,
+                    }),
                     replace: true,
                   })
                 }
@@ -1019,6 +1052,8 @@ function PropertyPage() {
                     propertyId={property.id}
                     listingNo={publicListingNo}
                     sharedAgentId={sharedAgent?.id}
+                    shareChannel={search.via}
+                    sharedAgentName={sharedAgentName}
                     agents={sharedAgent ? [] : correspondentAgents}
                   />
                 </CardContent>

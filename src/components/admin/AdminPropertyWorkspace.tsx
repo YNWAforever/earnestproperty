@@ -68,11 +68,13 @@ export function AdminPropertyWorkspace({
   sourceId,
   isWorkspaceCurrent,
   onUnavailable,
+  onPropertyUpdated,
 }: {
   initial: ManagedPropertyDetail;
   sourceId: string;
   isWorkspaceCurrent: () => boolean;
   onUnavailable: () => void;
+  onPropertyUpdated?: (property: ManagedPropertyDetail) => void;
 }) {
   const active = useRef(false);
   const lifetime = useRef(0);
@@ -176,6 +178,7 @@ export function AdminPropertyWorkspace({
       return false;
     }
     setDetail(fresh);
+    onPropertyUpdated?.(fresh);
     setShared(fresh.shared);
     setConfirmedFields([]);
     setOffer(offeringDraft(tab === "shared" ? null : fresh.offerings[tab]));

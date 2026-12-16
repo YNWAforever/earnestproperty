@@ -198,6 +198,7 @@ export type AdminLeadRow = {
    */
   share_agent_id: string | null;
   share_agent_name: string | null;
+  share_channel: string | null;
   listing_no: string | null;
   property_title: string | null;
 };

@@ -1,3 +1,5 @@
+import { shareChannelLabel } from "@/lib/property-share.js";
+import { buildLeadFollowUpMessage } from "@/lib/admin/lead-followup";
 import type { CursorPage } from "@/lib/neon/admin-pagination";
 import { adminErrorMessage } from "@/components/admin/admin-error-text";
 import {
@@ -1605,6 +1607,7 @@ function LeadRow({
   // screen reader announced only "開啟 X 詳情, button" and never the 意向/來源/
   // 預算/階段/opt-in cells. A real focusable control inside the Lead cell keeps
   // every column reachable by keyboard while still announcing per-column.
+  const channelLabel = shareChannelLabel(lead.share_channel);
   const listing = leadListingDisplay(lead);
   return (
     <TableRow className="hover:bg-muted/40" data-state={selected ? "selected" : undefined}>
@@ -1655,6 +1658,7 @@ function LeadRow({
           >
             <Share2 aria-hidden="true" className="h-3 w-3" />
             分享：{lead.share_agent_name ?? "代理"}
+            {channelLabel ? ` · ${channelLabel}` : ""}
           </Badge>
         ) : null}
       </TableCell>
@@ -1732,6 +1736,17 @@ function LeadDetailEditor({
   onRefreshAiProfile: () => void;
   onAiTagDecision: (tagId: string, approve: boolean) => void;
 }) {
+  const channelLabel = shareChannelLabel(lead.share_channel);
+  const followUpHref =
+    lead.phone && !lead.staff_phone
+      ? `https://wa.me/?text=${encodeURIComponent(
+          buildLeadFollowUpMessage({
+            agentName: agents.find((agent) => agent.id === lead.assigned_agent_id)?.name,
+            listingNo: lead.listing_no,
+            listingTitle: lead.property_title,
+          }),
+        )}`
+      : null;
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const budgetError = leadBudgetError(draft.budget_min, draft.budget_max);
   useEffect(() => {
@@ -1750,6 +1765,12 @@ function LeadDetailEditor({
       <section className="rounded-lg border p-4">
         <h3 className="text-sm font-semibold">聯絡資料</h3>
         <dl className="mt-3 grid gap-3 text-sm">
+          {lead.share_agent_id ? (
+            <DetailItem
+              label="分享來源"
+              value={[lead.share_agent_name ?? "代理", channelLabel].filter(Boolean).join(" · ")}
+            />
+          ) : null}
           <DetailItem label="姓名" value={lead.name ?? "未命名"} />
           <DetailItem label="電話" value={lead.phone ?? "—"} />
           <DetailItem label="電郵" value={lead.email ?? "—"} />
@@ -1764,6 +1785,13 @@ function LeadDetailEditor({
             </dd>
           </div>
         </dl>
+        {followUpHref ? (
+          <Button asChild variant="outline" className="mt-3">
+            <a href={followUpHref} target="_blank" rel="noreferrer">
+              WhatsApp 跟進
+            </a>
+          </Button>
+        ) : null}
         {lead.contact_id ? (
           <LeadContactEditor
             key={`${lead.id}:${lead.contact_id}`}

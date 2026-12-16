@@ -38,6 +38,8 @@ export function PropertyInquiryForm({
   propertyId,
   listingNo,
   sharedAgentId,
+  shareChannel,
+  sharedAgentName,
   agents = [],
 }: {
   propertyId: string;
@@ -45,6 +47,8 @@ export function PropertyInquiryForm({
   /** The listing's correspondent agents; the visitor picks which colleague gets the lead. */
   agents?: NeonPublicAgentProfile[];
   sharedAgentId?: string;
+  shareChannel?: string | null;
+  sharedAgentName?: string | null;
 }) {
   const [submitting, setSubmitting] = useState(false);
   const [consentWhatsapp, setConsentWhatsapp] = useState(false);
@@ -84,6 +88,7 @@ export function PropertyInquiryForm({
             propertyId,
             listingNo,
             sharedAgentId,
+            shareChannel,
             agentId: selectedAgentId || undefined,
             consentWhatsapp,
           }),
@@ -104,6 +109,11 @@ export function PropertyInquiryForm({
 
   return (
     <form onSubmit={handleSubmit} className="relative space-y-3">
+      {sharedAgentName ? (
+        <p className="text-sm text-muted-foreground">
+          你正在向 {sharedAgentName} 查詢，回覆會直接交俾佢。
+        </p>
+      ) : null}
       {agents.length > 0 ? (
         <fieldset>
           <legend className="mb-2 text-sm font-medium">聯絡代理</legend>
