@@ -557,6 +557,45 @@ for (const [path, target] of [
     await expect(active).toHaveAttribute("href", target);
   });
 
+for (const width of [390, 1440]) {
+  test(`listing share lookup failures appear once and keep management available (${width})`, async ({
+    page,
+  }) => {
+    await fixture.open(page, { path: "/admin/listings", width, state: "error:share-context" });
+    await expect(page.getByText("未能載入分享設定，請重新整理。")).toHaveCount(1);
+    await expect(page.locator("[data-share-activation], [data-agent-share-link]")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "管理", exact: true }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "公開預覽", exact: true }).first()).toBeVisible();
+  });
+
+  for (const role of ["agent", "manager"]) {
+    test(`listing personal share actions use the chosen profile for ${role} (${width})`, async ({
+      page,
+    }) => {
+      await fixture.open(page, { path: "/admin/listings", role, width, state: "share-ready" });
+      const share = page.locator("[data-agent-share-link]").first();
+      await expect(share.getByRole("button", { name: "複製連結" })).toBeEnabled();
+      await expect(share).toHaveAttribute("data-share-url-copy", /agent=alice&via=copy/);
+      await expect(page.locator("[data-share-activation]")).toHaveCount(0);
+      const picker = share.getByRole("combobox", { name: "選擇代理" });
+      if (role === "manager") {
+        await picker.click();
+        await page.getByRole("option", { name: "Betty" }).click();
+        await expect(share).toHaveAttribute("data-share-url-copy", /agent=betty&via=copy/);
+      } else {
+        await expect(picker).toHaveCount(0);
+      }
+      const whatsapp = share.getByRole("link", { name: "WhatsApp 分享" });
+      await expect(whatsapp).toBeVisible();
+      const message = new URL((await whatsapp.getAttribute("href"))!).searchParams.get("text");
+      expect(message).toContain(`agent=${role === "manager" ? "betty" : "alice"}&via=whatsapp`);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      ).toBe(true);
+    });
+  }
+}
+
 test("mobile navigation has a 44px touch target", async ({ page }) => {
   await fixture.open(page, { width: 390 });
   const trigger = page.getByRole("button", { name: "開啟後台選單" });
@@ -565,8 +604,36 @@ test("mobile navigation has a 44px touch target", async ({ page }) => {
   expect(box!.height).toBeGreaterThanOrEqual(44);
 });
 
+for (const width of [320, 390, 768]) {
+  test(`mobile lead search and customer details fit without horizontal scrolling (${width})`, async ({
+    page,
+  }) => {
+    await fixture.open(page, { path: "/admin/leads", width });
+    const search = page.getByRole("textbox", { name: "搜尋客戶查詢" });
+    const stage = page.getByRole("combobox", { name: "階段", exact: true });
+    const table = page.getByRole("region", { name: "客戶查詢列表" });
+    await expect(table).toBeVisible();
+    const field = (await search.boundingBox())!;
+    const filter = (await stage.boundingBox())!;
+    expect(field.width).toBeGreaterThanOrEqual(224);
+    expect(field.y + field.height <= filter.y || field.x + field.width <= filter.x).toBe(true);
+    if (width < 640) {
+      const fields = (await page.locator(".admin-toolbar-fields").boundingBox())!;
+      expect(field.width).toBeCloseTo(fields.width, 0);
+    }
+    const row = table.locator("tbody tr").first();
+    await expect(row.getByText("負責代理：合成同事甲")).toBeVisible();
+    await expect(row.getByText("已聯絡", { exact: true }).filter({ visible: true })).toHaveCount(1);
+    await expect(row.getByText("未有推廣同意").filter({ visible: true })).toHaveCount(1);
+    expect(await table.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await row.getByRole("checkbox").check();
+    await expect(page.getByText("已選 1 筆客戶查詢")).toBeVisible();
+    await row.getByRole("button", { name: "每日工作合成查詢0" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+  });
+}
+
 for (const [path, label] of [
-  ["/admin/leads", "客戶查詢列表"],
   ["/admin/transactions", "成交列表"],
   ["/admin/estates", "屋苑清單"],
   ["/admin/blasts", "推廣活動清單"],
@@ -708,6 +775,34 @@ for (const role of ["agent", "viewer"])
       ),
     ).not.toContain("fetchWhatsappServiceHealth");
   });
+
+test("WhatsApp service health shows actionable status while technical details stay folded", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/operations", role: "manager", width: 390 });
+  const card = page.getByRole("region", { name: "WhatsApp 服務健康" });
+  await expect(card).toBeVisible();
+  await expect(card.getByText("自動回覆政策尚未獲批准；請管理員批核後再啟用。")).toBeVisible();
+  await expect(card.getByText("未開啟", { exact: true })).toBeVisible();
+  await expect(card.getByText("客戶來訊：待核實（未確認接收）")).toBeVisible();
+  await expect(
+    card.getByText("未知發送／分派先核對供應商證據，不直接重試；供應商接受不等於手機送達。"),
+  ).toBeVisible();
+  expect(await card.innerText()).not.toContain("SERVICE_POLICY_UNAPPROVED");
+  expect(await card.innerText()).not.toContain("untracked");
+  const technical = card.locator("details[data-wa-service-details]");
+  await expect(technical).not.toHaveAttribute("open", "");
+  await expect(technical.getByText(/簽名 webhook/)).toBeHidden();
+  await technical.locator("summary").click();
+  await expect(technical.getByText(/簽名 webhook/)).toBeVisible();
+  await expect(technical.getByText(/untracked/)).toBeVisible();
+  await expect(
+    card.getByText("未知發送／分派先核對供應商證據，不直接重試；供應商接受不等於手機送達。"),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  );
+});
 
 const reviewedPaths = routeCases.filter(
   ({ route }) =>

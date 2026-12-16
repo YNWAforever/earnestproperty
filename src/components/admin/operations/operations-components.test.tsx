@@ -31,6 +31,7 @@ import {
   mergeOperationsJobRows,
   shouldRefreshOperationsJobs,
 } from "./operations-jobs-utils";
+import { whatsappHealthReasonLabel, whatsappHealthStateLabel } from "./whatsapp-health-copy";
 import { canConfirmMigrationApply, migrationPlanShouldClear } from "./operations-migrations-utils";
 import type {
   InboundReceiptProblem,
@@ -352,6 +353,22 @@ test("the WhatsApp card uses the same 未有記錄 copy for a missing heartbeat"
   expect(card).toContain('工作程序最後回報：{health.heartbeatAt ?? "未有記錄"}');
   // FX-19c-1: owner-approved note, names only, rendered outside the reasons list.
   expect(card).toContain('舊設定名稱仍在使用：{health.legacyNames.join("、")}');
+  expect(card).toContain("data-wa-service-details");
+  expect(card.indexOf("data-wa-service-details")).toBeLessThan(card.indexOf("簽名 webhook"));
+  expect(card.indexOf("data-wa-service-details")).toBeLessThan(card.indexOf("追蹤連結限流"));
+  expect(card).toContain("未知發送／分派先核對供應商證據，不直接重試；供應商接受不等於手機送達。");
+});
+
+test("WhatsApp health maps approval and safety reasons to plain actionable Chinese", () => {
+  expect(whatsappHealthReasonLabel("SERVICE_POLICY_UNAPPROVED")).toBe(
+    "自動回覆政策尚未獲批准；請管理員批核後再啟用。",
+  );
+  expect(whatsappHealthReasonLabel("SEND_RECONCILIATION_REQUIRED")).toContain("不要直接重發");
+  expect(whatsappHealthReasonLabel("SERVICE_WORKER_STALE")).toContain("背景服務");
+  expect(whatsappHealthReasonLabel("UNKNOWN_CODE")).toContain("代碼：UNKNOWN_CODE");
+  expect(whatsappHealthStateLabel("ready")).toBe("就緒");
+  expect(whatsappHealthStateLabel("blocked")).toBe("受阻");
+  expect(whatsappHealthStateLabel("other")).toBe("未核實");
 });
 
 const receiptRow = (overrides: Partial<InboundReceiptProblem>): InboundReceiptProblem => ({

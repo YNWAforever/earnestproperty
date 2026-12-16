@@ -4,6 +4,8 @@
 // `roles` is the set of roles the destination's FIRST server read accepts. Hiding an entry is a
 // courtesy to the signed-in role and nothing more: every server read still checks the role
 // itself (admin-data.ts, admin-team.ts, permissions.ts), and none of those checks changes here.
+// The operations shortcut is intentionally hidden from agent-only daily navigation; agents keep
+// access to the destination and authenticated deep links still work.
 import { STAFF_ROLES, type StaffRole } from "../../lib/control-plane/role-permissions.ts";
 
 export type NavRole = StaffRole;
@@ -41,8 +43,16 @@ export function roleCanOpen(roles: readonly string[] | null, allowed: readonly s
   return roles.some((role) => allowed.includes(role));
 }
 
+export function showOperationsShortcut(roles: readonly string[] | null) {
+  return roleCanOpen(roles, ["admin", "manager", "viewer"]);
+}
+
 export function visibleNavEntries(roles: readonly string[] | null) {
-  return NAV_ENTRIES.filter((entry) => roleCanOpen(roles, entry.roles));
+  return NAV_ENTRIES.filter(
+    (entry) =>
+      roleCanOpen(roles, entry.roles) &&
+      (entry.to !== "/admin/operations" || showOperationsShortcut(roles)),
+  );
 }
 
 export function navRolesFor(to: string): readonly NavRole[] {

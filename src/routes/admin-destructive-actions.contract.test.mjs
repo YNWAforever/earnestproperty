@@ -102,9 +102,9 @@ const confirms = [
   ["Template send", "src/routes/admin.whatsapp.tsx", 'title="確認傳送範本？"'],
   ["不是退訂", "src/components/admin/whatsapp/OptOutEvidenceNotice.tsx", 'title="不是退訂要求？"'],
   ["Campaign send", "src/routes/admin.blasts.tsx", "確認發送 WhatsApp 群發？"],
-  ["Campaign cancel", "src/routes/admin.blasts.tsx", "取消整個 Campaign？"],
+  ["Campaign cancel", "src/routes/admin.blasts.tsx", "取消整個推廣活動？"],
   ["Campaign retry", "src/routes/admin.blasts.tsx", "重新發送失敗收件人？"],
-  ["Campaign finish", "src/routes/admin.blasts.tsx", "結束 Campaign（沒有尚待發送收件人）"],
+  ["Campaign finish", "src/routes/admin.blasts.tsx", "結束推廣活動（沒有尚待發送收件人）"],
   ["Audience delete", "src/routes/admin.blasts.tsx", "確認刪除收件群組？"],
   ["Link 停用", "src/components/admin/whatsapp/WhatsappLinksTable.tsx", 'title="停用此來源連結？"'],
   [

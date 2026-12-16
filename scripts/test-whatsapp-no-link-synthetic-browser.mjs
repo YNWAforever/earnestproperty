@@ -1488,7 +1488,7 @@ try {
       await page.evaluate(() => {
         window.noLinkBlastFixture.readFailure = true;
       });
-      await dialog.getByRole("button", { name: "重新載入 Campaign 狀態", exact: true }).click();
+      await dialog.getByRole("button", { name: "重新載入推廣活動狀態", exact: true }).click();
       await expect(dialog.getByRole("alert")).toContainText("未能讀回");
       await expect(
         dialog.getByRole("button", { name: "確認發送給 2 人", exact: true }),
@@ -1496,7 +1496,7 @@ try {
       await page.evaluate(() => {
         window.noLinkBlastFixture.readFailure = false;
       });
-      await dialog.getByRole("button", { name: "重新載入 Campaign 狀態", exact: true }).click();
+      await dialog.getByRole("button", { name: "重新載入推廣活動狀態", exact: true }).click();
       await expect(dialog).not.toBeVisible();
       const row = page.getByRole("row").filter({ hasText: "合成租務推廣" });
       await expect(row).toContainText("已排隊");
@@ -1519,11 +1519,11 @@ try {
     1280,
     async (page) => {
       await open(page, `${origin}/admin/blasts`);
-      await page.getByRole("button", { name: "新增 Campaign", exact: true }).click();
-      const edit = page.getByRole("dialog", { name: "新增 Campaign", exact: true });
+      await page.getByRole("button", { name: "新增推廣活動", exact: true }).click();
+      const edit = page.getByRole("dialog", { name: "新增推廣活動", exact: true });
       // FX-17a D-13: the schedule field is gone; campaigns go out only through 發送….
       await expect(edit.getByText("計劃發送時間", { exact: false })).toHaveCount(0);
-      await edit.getByLabel("Campaign audience", { exact: true }).click();
+      await edit.getByLabel("推廣活動收件群組", { exact: true }).click();
       await expect(page.getByRole("option").filter({ hasText: "深井租客" })).toBeVisible();
       await expect(page.getByRole("option").filter({ hasText: "荃灣買家" })).toBeVisible();
       await page.keyboard.press("Escape");
@@ -1609,7 +1609,7 @@ try {
             ).length,
         ),
       ).toBe(0);
-      await expect(page.getByRole("button", { name: /新增 Campaign/ })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /新增推廣活動/ })).toHaveCount(0);
     },
     "agent-b",
   );
@@ -1628,7 +1628,7 @@ try {
       await expect(recovery).toBeVisible();
       await page.getByRole("button", { name: "重新整理", exact: true }).click();
       await expect(recovery).toBeVisible();
-      await recovery.getByRole("button", { name: "重新載入 Campaign 狀態", exact: true }).click();
+      await recovery.getByRole("button", { name: "重新載入推廣活動狀態", exact: true }).click();
       await expect(recovery).toHaveCount(0);
       expect(
         await page.evaluate(
@@ -1651,7 +1651,7 @@ try {
       await expect(
         dialog.getByRole("button", { name: "確認發送給 2 人", exact: true }),
       ).toBeDisabled();
-      await dialog.getByRole("button", { name: "重新載入 Campaign 狀態", exact: true }).click();
+      await dialog.getByRole("button", { name: "重新載入推廣活動狀態", exact: true }).click();
       const row = page.getByRole("row").filter({ hasText: "合成租務推廣" });
       await expect(row.getByRole("button", { name: "發送…", exact: true })).toBeDisabled();
       expect(
@@ -1681,13 +1681,13 @@ try {
     1280,
     async (page) => {
       await open(page, `${origin}/admin/blasts`);
-      await page.getByRole("button", { name: "新增 Campaign", exact: true }).click();
-      let edit = page.getByRole("dialog", { name: "新增 Campaign", exact: true });
-      await edit.getByLabel("Campaign 名稱", { exact: true }).fill("合成新推廣");
-      await edit.getByLabel("Campaign status", { exact: true }).click();
+      await page.getByRole("button", { name: "新增推廣活動", exact: true }).click();
+      let edit = page.getByRole("dialog", { name: "新增推廣活動", exact: true });
+      await edit.getByLabel("推廣活動名稱", { exact: true }).fill("合成新推廣");
+      await edit.getByLabel("推廣活動狀態", { exact: true }).click();
       await page.getByRole("option", { name: "待審核", exact: true }).click();
       await edit.getByRole("button", { name: "儲存", exact: true }).click();
-      edit = page.getByRole("dialog", { name: "編輯 Campaign", exact: true });
+      edit = page.getByRole("dialog", { name: "編輯推廣活動", exact: true });
       await expect(edit.getByRole("button", { name: "發送…", exact: true })).toBeEnabled();
       await edit.getByRole("button", { name: "發送…", exact: true }).click();
       const dialog = page.getByRole("alertdialog", { name: "確認發送 WhatsApp 群發？" });
@@ -1696,10 +1696,10 @@ try {
         window.noLinkBlastFixture.queueMode = "timeout";
       });
       await dialog.getByRole("button", { name: "確認發送給 2 人", exact: true }).click();
-      await dialog.getByRole("button", { name: "重新載入 Campaign 狀態", exact: true }).click();
+      await dialog.getByRole("button", { name: "重新載入推廣活動狀態", exact: true }).click();
       await expect(dialog).not.toBeVisible();
       await expect(edit.getByRole("button", { name: "發送…", exact: true })).toBeDisabled();
-      await expect(edit).toContainText("目前 Campaign 狀態不能加入發送佇列");
+      await expect(edit).toContainText("目前推廣活動狀態不能加入發送佇列");
       expect(
         await page.evaluate(
           () =>
@@ -1718,11 +1718,11 @@ try {
         window.noLinkBlastFixture.noTemplates = true;
       });
       await page.getByRole("button", { name: "重新整理", exact: true }).click();
-      await page.getByRole("button", { name: "新增 Campaign", exact: true }).click();
-      const edit = page.getByRole("dialog", { name: "新增 Campaign", exact: true });
+      await page.getByRole("button", { name: "新增推廣活動", exact: true }).click();
+      const edit = page.getByRole("dialog", { name: "新增推廣活動", exact: true });
       await expect(edit).toContainText("未選擇範本");
       await expect(edit.getByRole("button", { name: "發送…", exact: true })).toBeDisabled();
-      await edit.getByLabel("Campaign 名稱", { exact: true }).fill("缺範本推廣");
+      await edit.getByLabel("推廣活動名稱", { exact: true }).fill("缺範本推廣");
       await edit.getByRole("button", { name: "儲存", exact: true }).click();
       expect(
         await page.evaluate(

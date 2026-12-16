@@ -1051,7 +1051,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
         filters={
           reviewMode ? null : (
             <>
-              <div className="relative min-w-[14rem] flex-1 sm:flex-none">
+              <div className="relative w-full flex-none sm:w-64">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 {/* Bound to local state, not to the router. It used to be
                   controlled by `filters.query`, so every character round-tripped
@@ -1328,27 +1328,28 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
             <Card>
               <CardContent className="p-0">
                 <div className="min-w-0">
-                  <Table containerLabel="客戶查詢列表" className="min-w-[920px]">
+                  <Table
+                    containerLabel="客戶查詢列表"
+                    className="table-fixed lg:min-w-[920px] lg:table-auto"
+                  >
                     <TableHeader>
                       <TableRow>
                         <TableHead className="w-10">
                           <Checkbox
+                            className="max-lg:size-5"
                             aria-label="全選本頁客戶查詢"
                             checked={allVisibleSelected}
                             onCheckedChange={(checked) => toggleSelectAll(checked === true)}
                           />
                         </TableHead>
-                        <TableHead className="w-[28%]">客戶</TableHead>
-                        <TableHead>意圖</TableHead>
-                        <TableHead>來源</TableHead>
-                        <TableHead>相關放盤</TableHead>
-                        <TableHead className="text-right">預算</TableHead>
-                        <TableHead>階段</TableHead>
-                        {/* The 負責代理 filter existed with no matching column, so an
-                        agent could filter by assignment but never see or verify
-                        it. */}
-                        <TableHead>負責代理</TableHead>
-                        <TableHead>WhatsApp</TableHead>
+                        <TableHead className="lg:w-[28%]">客戶</TableHead>
+                        <TableHead className="max-lg:hidden">意圖</TableHead>
+                        <TableHead className="max-lg:hidden">來源</TableHead>
+                        <TableHead className="max-lg:hidden">相關放盤</TableHead>
+                        <TableHead className="text-right max-lg:hidden">預算</TableHead>
+                        <TableHead className="max-lg:hidden">階段</TableHead>
+                        <TableHead className="max-lg:hidden">負責代理</TableHead>
+                        <TableHead className="max-lg:hidden">WhatsApp</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1609,24 +1610,55 @@ function LeadRow({
   // every column reachable by keyboard while still announcing per-column.
   const channelLabel = shareChannelLabel(lead.share_channel);
   const listing = leadListingDisplay(lead);
+  const stage = (
+    <Badge variant={lead.stage === "new" ? "default" : "outline"}>
+      {stageLabels[lead.stage] ?? lead.stage}
+    </Badge>
+  );
+  const assignedAgent = lead.assigned_agent_id
+    ? (agents.find((agent) => agent.id === lead.assigned_agent_id)?.name ?? "未知代理")
+    : "未指派";
+  const consent = lead.opt_in_whatsapp ? (
+    <Badge variant="secondary">
+      <CheckCircle2 className="h-3.5 w-3.5" />
+      已同意推廣
+    </Badge>
+  ) : (
+    <Badge variant="outline">未有推廣同意</Badge>
+  );
   return (
     <TableRow className="hover:bg-muted/40" data-state={selected ? "selected" : undefined}>
       <TableCell>
         <Checkbox
+          className="max-lg:size-5"
           checked={selected}
           aria-label={`選擇 ${lead.name ?? "未命名"}`}
           onCheckedChange={(checked) => onToggleSelected(lead.id, checked === true)}
         />
       </TableCell>
-      <TableCell>
+      <TableCell className="max-lg:[overflow-wrap:anywhere]">
         <button
           type="button"
           onClick={() => onOpen(lead.id)}
-          className="rounded-sm text-left font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded-sm text-left font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11 max-lg:w-full"
         >
           {lead.name ?? "未命名"}
         </button>
         <p className="text-xs text-muted-foreground">{lead.phone ?? lead.email ?? "—"}</p>
+        <div className="mt-2 space-y-1.5 text-sm lg:hidden">
+          <div className="flex flex-wrap items-center gap-2">
+            {stage}
+            <span>負責代理：{assignedAgent}</span>
+          </div>
+          {lead.listing_no || lead.property_title ? (
+            <p className="line-clamp-2">{listing.primary}</p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>{formatIntent(lead.intent)}</span>
+            <span>WhatsApp</span>
+            {consent}
+          </div>
+        </div>
         {lead.quality ? (
           <Badge variant="outline" className="mt-1" title="已由同事標記；查詢已結束">
             已標為{leadQualityLabels[lead.quality]}
@@ -1645,8 +1677,8 @@ function LeadRow({
           </Badge>
         ) : null}
       </TableCell>
-      <TableCell>{formatIntent(lead.intent)}</TableCell>
-      <TableCell>
+      <TableCell className="max-lg:hidden">{formatIntent(lead.intent)}</TableCell>
+      <TableCell className="max-lg:hidden">
         <p>{formatSource(lead.source)}</p>
         {lead.share_agent_id ? (
           // Branded-link attribution: distinct from 負責代理, which is the lead's
@@ -1662,7 +1694,7 @@ function LeadRow({
           </Badge>
         ) : null}
       </TableCell>
-      <TableCell>
+      <TableCell className="max-lg:hidden">
         <p className="line-clamp-1" title={lead.property_title ?? undefined}>
           {listing.primary}
         </p>
@@ -1670,31 +1702,16 @@ function LeadRow({
           <p className="text-xs text-muted-foreground">{listing.secondary}</p>
         ) : null}
       </TableCell>
-      <TableCell className="whitespace-nowrap text-right tabular-nums">
+      <TableCell className="whitespace-nowrap text-right tabular-nums max-lg:hidden">
         {formatBudget(lead)}
       </TableCell>
-      <TableCell>
-        <Badge variant={lead.stage === "new" ? "default" : "outline"}>
-          {stageLabels[lead.stage] ?? lead.stage}
-        </Badge>
+      <TableCell className="max-lg:hidden">{stage}</TableCell>
+      <TableCell className="whitespace-nowrap max-lg:hidden">
+        <span className={lead.assigned_agent_id ? undefined : "text-muted-foreground"}>
+          {assignedAgent}
+        </span>
       </TableCell>
-      <TableCell className="whitespace-nowrap">
-        {lead.assigned_agent_id ? (
-          (agents.find((agent) => agent.id === lead.assigned_agent_id)?.name ?? "未知代理")
-        ) : (
-          <span className="text-muted-foreground">未指派</span>
-        )}
-      </TableCell>
-      <TableCell>
-        {lead.opt_in_whatsapp ? (
-          <Badge variant="secondary">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            已同意推廣
-          </Badge>
-        ) : (
-          <Badge variant="outline">未有推廣同意</Badge>
-        )}
-      </TableCell>
+      <TableCell className="max-lg:hidden">{consent}</TableCell>
     </TableRow>
   );
 }

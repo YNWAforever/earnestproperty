@@ -323,6 +323,8 @@ describe("AgentShareLinkButton", () => {
     });
 
     expect(manager("[data-share-activation]").text()).toContain(AGENT_SHARE_MESSAGES.missingSlug);
+    expect(manager("[data-share-activation]").text()).toContain("公開網址");
+    expect(manager("[data-share-activation]").text()).not.toContain("slug");
     expect(manager("[data-share-activation] a").attr("href")).toBe(`/admin/agents/${COLLEAGUE_ID}`);
 
     const agent = renderShareButton({

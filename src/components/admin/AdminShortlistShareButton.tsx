@@ -233,7 +233,7 @@ export function AdminShortlistShareButton({ rows }: { rows: ManagedPropertySumma
               {needsSetup && managerMode ? (
                 <>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    請確認代理檔案已連結帳戶、填妥公開網址 slug，並開啟「顯示於網站」。
+                    請確認經紀檔案已連結帳戶、填妥公開網址，並開啟「顯示於網站」。
                   </p>
                   <a
                     href={
@@ -249,8 +249,7 @@ export function AdminShortlistShareButton({ rows }: { rows: ManagedPropertySumma
               ) : null}
               {needsSetup && !managerMode ? (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  請聯絡經理或管理員，幫你確認代理檔案已連結帳戶、填妥公開網址
-                  slug，並開啟「顯示於網站」。
+                  請聯絡經理或管理員，確認經紀檔案已連結帳戶、填妥公開網址，並開啟「顯示於網站」。
                 </p>
               ) : null}
             </div>

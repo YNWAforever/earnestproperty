@@ -1,7 +1,21 @@
 // These controlled read outcomes are presentation evidence only, never Auth/ACL evidence.
 export * from "./synthetic-api";
 import * as base from "./synthetic-api";
-import { read } from "./read-control";
+import { read, scenario } from "./read-control";
+export const fetchAgentShareLinkContext = read("share-context", async () => {
+  const context = await base.fetchAgentShareLinkContext();
+  if (scenario.mode !== "share-ready") return context;
+  const first = { ...base.agent, name_zh: "Alice", public_slug: "alice" };
+  const second = {
+    ...first,
+    id: "20000000-0000-4000-8000-000000000002",
+    name_zh: "Betty",
+    public_slug: "betty",
+  };
+  return context.roles.includes("agent")
+    ? { ...context, me: first }
+    : { ...context, selectableAgents: [second, first] };
+});
 export const fetchAdminPage = read("page", base.fetchAdminPage, (value) => ({
   ...value,
   rows: [],

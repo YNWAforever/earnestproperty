@@ -134,11 +134,11 @@ const SEND_PREVIEW_ERROR = "未能讀取尚待發送人數，請稍後再試。"
 /** A lost or unreadable re-queue response: the outcome is unknown, never success. */
 const RETRY_OUTCOME_UNKNOWN =
   "重新排入結果未明：未能確認伺服器是否已處理。請先按「重新讀取最新數字」核對，才決定是否再試；重新排入本身不會發送訊息。";
-const LIST_MAY_BE_STALE = "Campaign 列表未能更新，畫面上的數字可能已過時，請按「重新整理」。";
+const LIST_MAY_BE_STALE = "推廣活動列表未能更新，畫面上的數字可能已過時，請按「重新整理」。";
 const READBACK_BLOCKS_RETRY = "請先核對上一個加入佇列或取消操作的結果，才可重新排入。";
 /** A lost or unreadable finish response. Finishing sends nothing and a repeat is harmless. */
 const FINISH_OUTCOME_UNKNOWN =
-  "結束結果未明：未能確認伺服器是否已處理。已重新讀取列表，請核對 Campaign 狀態；結束操作不會發出任何訊息。";
+  "結束結果未明：未能確認伺服器是否已處理。已重新讀取列表，請核對推廣活動狀態；結束操作不會發出任何訊息。";
 
 /** Retry exclusion reasons from fetchCampaignRetryPreview. Counts only: the
  * preview carries no phone or member id, and none is ever shown. */
@@ -337,7 +337,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       const audienceName = audienceLabel(options, campaignDraft.audience_id);
       return {
         data: { audience_id: campaignDraft.audience_id },
-        label: audienceName ? `Campaign 收件群組：${audienceName}` : "Campaign 收件群組",
+        label: audienceName ? `推廣活動收件群組：${audienceName}` : "推廣活動收件群組",
         debounce: false,
       };
     }
@@ -471,7 +471,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
     event.preventDefault();
     if (!campaignDraft) return;
     if (!campaignDraft.name.trim() || !campaignDraft.template_id || !campaignDraft.audience_id) {
-      toast.error("請填寫 campaign 名稱、範本及收件群組");
+      toast.error("請填寫推廣活動名稱、範本及收件群組");
       return;
     }
 
@@ -495,7 +495,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       setSavedCampaignDraft(savedDraft);
       await refreshAdminData({ clearRowPreviews: true });
       if (!isWorkspaceCurrent()) return;
-      toast.success(isUpdate ? "Campaign 已儲存" : "Campaign 已新增");
+      toast.success(isUpdate ? "推廣活動已儲存" : "推廣活動已新增");
     } catch (err) {
       if (!isWorkspaceCurrent()) return;
       toast.error(staffErrorText(err, campaignErrorText(errorCode(err))));
@@ -542,7 +542,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
         // would have been silently stripped of its audience.
         if (result.error === "AUDIENCE_IN_USE") {
           setConfirmError(
-            `此收件群組仍被以下 campaign 使用，請先更改或取消它們：${(result.campaigns ?? []).join("、")}`,
+            `此收件群組仍被以下推廣活動使用，請先更改或取消它們：${(result.campaigns ?? []).join("、")}`,
           );
           return;
         }
@@ -558,7 +558,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       setPendingAudienceDelete(null);
       toast.success(
         result.detachedCampaigns
-          ? `收件群組已刪除，另有 ${result.detachedCampaigns} 個已完成的 campaign 不再連結此群組`
+          ? `收件群組已刪除，另有 ${result.detachedCampaigns} 個已完成的推廣活動不再連結此群組`
           : "收件群組已刪除",
       );
     } catch (err) {
@@ -574,7 +574,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
   async function handlePreviewCampaignAudience(campaign: AdminCampaignRow) {
     if (!isWorkspaceCurrent()) return;
     if (!campaign.audience_id) {
-      toast.error("此 campaign 未設定收件群組");
+      toast.error("此推廣活動未設定收件群組");
       return;
     }
 
@@ -775,9 +775,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       setQueueNeedsReadback(pendingSend.campaignId);
       setRowPreviews({});
       setPreviewCheckedAt(0);
-      setConfirmError(
-        `加入佇列結果未能確認，請先讀回 Campaign 狀態。${knownCampaignErrorText(err)}`,
-      );
+      setConfirmError(`加入佇列結果未能確認，請先讀回推廣活動狀態。${knownCampaignErrorText(err)}`);
     } finally {
       sendingRef.current = false;
       setMutatingAction(null);
@@ -794,7 +792,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       const current = await refreshAdminData({ clearRowPreviews: true });
       if (!isWorkspaceCurrent()) return;
       if (!current?.some((row) => row.id === campaignId)) {
-        setConfirmError("未能讀回此 Campaign，或權限已變更。未有重送加入佇列要求。");
+        setConfirmError("未能讀回此推廣活動，或權限已變更。未有重送加入佇列要求。");
         return;
       }
       if (queueJournalKey) sessionStorage.removeItem(queueJournalKey);
@@ -803,7 +801,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       setPendingSend(null);
       setProviderReviewed(false);
       setPreviewCheckedAt(0);
-      toast.success("已讀回目前 Campaign 狀態。沒有重送；如需繼續，請重新預覽並確認。");
+      toast.success("已讀回目前推廣活動狀態。沒有重送；如需繼續，請重新預覽並確認。");
     } catch {
       if (isWorkspaceCurrent())
         setConfirmError("未能更新本機操作記錄，請聯絡支援；未有重送加入佇列要求。");
@@ -829,7 +827,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
     setSavedCampaignDraft((current) => (current?.id === campaignId ? null : current));
     setPendingCancel(null);
     setConfirmError(null);
-    toast.success("Campaign 已取消；已發出的訊息無法收回。");
+    toast.success("推廣活動已取消；已發出的訊息無法收回。");
     return true;
   }
 
@@ -843,7 +841,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       if (!isWorkspaceCurrent()) return;
       if (!finishCancellationReadback(current))
         setConfirmError(
-          "未能確認取消：原 Campaign 未讀回已取消狀態，或權限已變更。未有重試取消或加入佇列。",
+          "未能確認取消：原推廣活動未讀回已取消狀態，或權限已變更。未有重試取消或加入佇列。",
         );
     } catch {
       if (isWorkspaceCurrent())
@@ -895,12 +893,12 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       const current = await refreshAdminData({ clearRowPreviews: true });
       if (!isWorkspaceCurrent()) return;
       if (!finishCancellationReadback(current))
-        setConfirmError("取消已確認，但未能讀回畫面。請先查回原 Campaign，不要重試取消。");
+        setConfirmError("取消已確認，但未能讀回畫面。請先查回原推廣活動，不要重試取消。");
     } catch (err) {
       if (!isWorkspaceCurrent()) return;
       setConfirmError(
         cancelReadbackRef.current
-          ? `取消結果未能確認，請先查回原 Campaign 狀態。${knownCampaignErrorText(err)}`
+          ? `取消結果未能確認，請先查回原推廣活動狀態。${knownCampaignErrorText(err)}`
           : campaignErrorText(errorCode(err)),
       );
     } finally {
@@ -1114,8 +1112,8 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       if (!isWorkspaceCurrent()) return;
       closeFinish();
       const done = result.alreadyFinished
-        ? "此 Campaign 早前已結束，未有再作更改。"
-        : `已結束 Campaign，狀態為「${CAMPAIGN_STATUS_LABELS[result.status] ?? result.status}」。未有發出任何訊息。`;
+        ? "此推廣活動早前已結束，未有再作更改。"
+        : `已結束推廣活動，狀態為「${CAMPAIGN_STATUS_LABELS[result.status] ?? result.status}」。未有發出任何訊息。`;
       if (fresh) toast.success(done);
       else toast.success(done, { description: LIST_MAY_BE_STALE });
     } finally {
@@ -1137,7 +1135,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
     useDirtyCloseGuard({
       isDirty: hasUnsavedCampaignChanges,
       onClose: closeCampaignDialog,
-      description: "你為此 campaign 輸入的資料尚未儲存，關閉後會遺失。確定要關閉嗎？",
+      description: "你為此推廣活動輸入的資料尚未儲存，關閉後會遺失。確定要關閉嗎？",
     });
 
   const hasUnsavedAudienceChanges = Boolean(
@@ -1163,11 +1161,11 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
   const queueBlockReason = !cancelJournalReady
     ? (cancelJournalError ?? "正在讀取取消操作記錄")
     : cancelNeedsReadback
-      ? "請先核對原 Campaign 取消結果"
+      ? "請先核對原推廣活動取消結果"
       : hasUnsavedCampaignChanges
         ? "請先儲存變更才可發送"
         : campaignDraft?.id && !isQueueableStatus(currentDraftRow?.status ?? "")
-          ? "目前 Campaign 狀態不能加入發送佇列"
+          ? "目前推廣活動狀態不能加入發送佇列"
           : campaignDraft && !isQueueableStatus(campaignDraft.status)
             ? "草稿不可直接發送，請先將狀態改為「待審核」"
             : null;
@@ -1186,7 +1184,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
     if (!campaignDraft?.id) return;
     const row = campaignRows.find((item) => item.id === campaignDraft.id);
     if (!row) {
-      toast.error("找不到此 campaign，請重新整理後再試");
+      toast.error("找不到此推廣活動，請重新整理後再試");
       return;
     }
     requestSendCampaign(row, preview?.eligible ?? 0, previewCheckedAt);
@@ -1213,7 +1211,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
           </Button>
           <Button type="button" onClick={openCampaignDialog}>
             <Plus />
-            新增 Campaign
+            新增推廣活動
           </Button>
         </>
       }
@@ -1223,7 +1221,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       {cancelJournalError ? <AdminError message={cancelJournalError} /> : null}
       {queueNeedsReadback && !pendingSend ? (
         <div role="alert" className="space-y-2 rounded-md border p-3 text-sm">
-          <p>加入佇列結果未能確認。請先讀回 Campaign 狀態；未有重送。</p>
+          <p>加入佇列結果未能確認。請先讀回推廣活動狀態；未有重送。</p>
           {confirmError ? <p>{confirmError}</p> : null}
           <Button
             type="button"
@@ -1231,14 +1229,14 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
             disabled={!!mutatingAction}
             onClick={() => void readCampaignQueueOutcome()}
           >
-            重新載入 Campaign 狀態
+            重新載入推廣活動狀態
           </Button>
         </div>
       ) : null}
 
       {cancelNeedsReadback ? (
         <div role="alert" className="space-y-2 rounded-md border p-3 text-sm">
-          <p>取消結果待核對。請先查回原 Campaign 狀態；未有重試取消，已發出的訊息無法收回。</p>
+          <p>取消結果待核對。請先查回原推廣活動狀態；未有重試取消，已發出的訊息無法收回。</p>
           {confirmError ? <p>{confirmError}</p> : null}
           <Button
             type="button"
@@ -1246,7 +1244,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
             disabled={!!mutatingAction}
             onClick={() => void readCampaignCancellationOutcome()}
           >
-            查回原 Campaign 取消狀態
+            查回原推廣活動取消狀態
           </Button>
         </div>
       ) : null}
@@ -1302,19 +1300,19 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Campaign 一覽</CardTitle>
+            <CardTitle className="text-base">推廣活動一覽</CardTitle>
             <CardDescription>WhatsApp 範本群發及送達狀況。</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
             {/* `rows` is null until the first load answers: rendering the
-                「未有 Campaign」 empty state off `campaignRows.length` alone
+                empty state off `campaignRows.length` alone
                 painted it under the loading skeleton on every visit. */}
             {!rows ? null : campaignRows.length ? (
               <div className="min-w-0">
                 <Table containerLabel="推廣活動清單">
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Campaign</TableHead>
+                      <TableHead>推廣活動</TableHead>
                       <TableHead>範本</TableHead>
                       <TableHead>收件群組</TableHead>
                       <TableHead>收件人預覽</TableHead>
@@ -1442,7 +1440,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
                                 disabled={!cancelEnabled}
                               >
                                 <XCircle />
-                                取消 Campaign
+                                取消推廣活動
                               </Button>
                               {finishEnabled !== null ? (
                                 <Button
@@ -1454,7 +1452,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
                                   disabled={!finishEnabled}
                                 >
                                   <CircleCheck />
-                                  結束 Campaign…
+                                  結束推廣活動…
                                 </Button>
                               ) : null}
                               {/* Managers and admins only: this whole workspace is gated
@@ -1485,12 +1483,12 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
             ) : (
               <div className="p-6">
                 <AdminEmptyState
-                  title="未有 Campaign"
-                  description="先建立一個 WhatsApp 範本 campaign，才可以整理收件人並發送。"
+                  title="未有推廣活動"
+                  description="先建立一個 WhatsApp 範本推廣活動，才可以整理收件人並發送。"
                   action={
                     <Button type="button" onClick={openCampaignDialog}>
                       <Plus />
-                      新增 Campaign
+                      新增推廣活動
                     </Button>
                   }
                 />
@@ -1664,7 +1662,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
                 disabled={!!mutatingAction}
                 onClick={() => void readCampaignQueueOutcome()}
               >
-                重新載入 Campaign 狀態
+                重新載入推廣活動狀態
               </Button>
             ) : null}
           </>
@@ -1674,7 +1672,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       <AdminConfirmDialog
         open={!!pendingAudienceDelete}
         title="確認刪除收件群組？"
-        description="已完成的 campaign 會失去此群組的連結。此操作無法復原。"
+        description="已完成的推廣活動會失去此群組的連結。此操作無法復原。"
         confirmLabel="刪除收件群組"
         confirmVariant="destructive"
         isPending={mutatingAction?.startsWith("audience-delete:") ?? false}
@@ -1699,9 +1697,9 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
 
       <AdminConfirmDialog
         open={!!pendingCancel}
-        title="取消整個 Campaign？"
+        title="取消整個推廣活動？"
         description="尚未發出的收件人會被中止，已發出的訊息無法收回。此操作無法復原。"
-        confirmLabel="確認取消 Campaign"
+        confirmLabel="確認取消推廣活動"
         confirmVariant="destructive"
         disabled={!!cancelNeedsReadback}
         isPending={mutatingAction?.startsWith("cancel") ?? false}
@@ -1721,12 +1719,12 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
             disabled={!!mutatingAction}
             onClick={() => void readCampaignCancellationOutcome()}
           >
-            查回原 Campaign 取消狀態
+            查回原推廣活動取消狀態
           </Button>
         ) : null}
         {pendingCancel ? (
           <dl className="grid gap-1 rounded-md border bg-muted/40 p-3 text-sm">
-            <ConfirmRow label="Campaign" value={pendingCancel.name} />
+            <ConfirmRow label="推廣活動" value={pendingCancel.name} />
             <ConfirmRow
               label="尚待發送"
               value={`${pendingCancel.pending ?? 0} 人`}
@@ -1740,7 +1738,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       <AdminConfirmDialog
         open={!!pendingRetry}
         title="重新發送失敗收件人？"
-        description="只會重新排入確定未送出的收件人。Campaign 會回到「待審核」，要再按「發送…」確認後才會發出。"
+        description="只會重新排入確定未送出的收件人。推廣活動會回到「待審核」，要再按「發送…」確認後才會發出。"
         confirmLabel={`重新排入 ${retryPreview?.retryable ?? 0} 人`}
         disabled={
           !retryPreview ||
@@ -1780,9 +1778,9 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       </AdminConfirmDialog>
       <AdminConfirmDialog
         open={!!pendingFinish}
-        title="結束 Campaign（沒有尚待發送收件人）"
-        description="此 Campaign 已開始發送，但伺服器確認目前沒有可發送的收件人。結束後，仍在等候的收件人會標示為不發送，Campaign 會按實際結果顯示為「已完成」或「失敗」，不會標示為「已取消」。此操作不會發出任何訊息。"
-        confirmLabel="結束 Campaign"
+        title="結束推廣活動（沒有尚待發送收件人）"
+        description="此推廣活動已開始發送，但伺服器確認目前沒有可發送的收件人。結束後，仍在等候的收件人會標示為不發送，推廣活動會按實際結果顯示為「已完成」或「失敗」，不會標示為「已取消」。此操作不會發出任何訊息。"
+        confirmLabel="結束推廣活動"
         disabled={
           !finishPreview?.finishable ||
           !!finishPreviewError ||
@@ -1798,7 +1796,7 @@ function AdminBlastsWorkspace({ identity }: { identity: string }) {
       >
         {pendingFinish ? (
           <dl className="grid gap-1 rounded-md border bg-muted/40 p-3 text-sm">
-            <ConfirmRow label="Campaign" value={pendingFinish.name} />
+            <ConfirmRow label="推廣活動" value={pendingFinish.name} />
             <ConfirmRow label="已發送" value={`${pendingFinish.sent ?? 0} 人`} />
             <ConfirmRow label="仍在等候（不會發送）" value={`${pendingFinish.pending ?? 0} 人`} />
           </dl>
@@ -1853,14 +1851,14 @@ function CampaignDialog({
     <Dialog open={!!campaign} onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{campaign?.id ? "編輯 Campaign" : "新增 Campaign"}</DialogTitle>
+          <DialogTitle>{campaign?.id ? "編輯推廣活動" : "新增推廣活動"}</DialogTitle>
           <DialogDescription>範本、收件群組及狀態。</DialogDescription>
         </DialogHeader>
         {campaign ? (
           <form className="grid gap-4" onSubmit={onSubmit}>
             <div className="grid gap-4 md:grid-cols-2">
               <TextField
-                label="Campaign 名稱"
+                label="推廣活動名稱"
                 value={campaign.name}
                 onChange={(value) => onChange({ ...campaign, name: value })}
                 required
@@ -1872,7 +1870,7 @@ function CampaignDialog({
                     onChange({ ...campaign, template_id: value === "none" ? null : value })
                   }
                 >
-                  <SelectTrigger aria-label="Campaign template">
+                  <SelectTrigger aria-label="推廣活動範本">
                     <SelectValue placeholder="選擇範本" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1893,7 +1891,7 @@ function CampaignDialog({
                     onChange({ ...campaign, audience_id: value === "none" ? null : value })
                   }
                 >
-                  <SelectTrigger aria-label="Campaign audience">
+                  <SelectTrigger aria-label="推廣活動收件群組">
                     <SelectValue placeholder="選擇收件群組" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1914,7 +1912,7 @@ function CampaignDialog({
                     onChange({ ...campaign, status: value as AdminCampaignInput["status"] })
                   }
                 >
-                  <SelectTrigger aria-label="Campaign status">
+                  <SelectTrigger aria-label="推廣活動狀態">
                     <SelectValue placeholder="選擇狀態" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1953,7 +1951,7 @@ function CampaignDialog({
             </div>
 
             <DialogFooter className="gap-2">
-              {/* 取消整個 Campaign is pushed to the far left, away from 關閉: it used
+              {/* 取消整個推廣活動 is pushed to the far left, away from 關閉: it used
                   to read "Cancel" and sit beside "Close", so the button that
                   kills a possibly mid-send campaign looked like the one that
                   dismisses the dialog. */}
@@ -1966,7 +1964,7 @@ function CampaignDialog({
                   disabled={!canCancel || saving || mutating}
                 >
                   <XCircle />
-                  取消整個 Campaign
+                  取消整個推廣活動
                 </Button>
               ) : null}
               {queueBlockReason ? (
@@ -2404,7 +2402,7 @@ function SendConfirmationDetails({ send }: { send: PendingSend }) {
   return (
     <div className="space-y-3">
       <dl className="grid gap-1 rounded-md border bg-muted/40 p-3 text-sm">
-        <ConfirmRow label="Campaign" value={send.campaignName} />
+        <ConfirmRow label="推廣活動" value={send.campaignName} />
         <ConfirmRow label="範本" value={send.templateLabel} />
         <ConfirmRow label="收件群組" value={send.audienceLabel} />
         {send.deliveryStarted ? (
@@ -2420,7 +2418,7 @@ function SendConfirmationDetails({ send }: { send: PendingSend }) {
         // role="status": informational, and kept apart from the dialog's error alert.
         <Alert role="status">
           <AlertDescription>
-            此 Campaign 曾經發送。這次只會發送給尚待發送的收件人，不會加入新符合條件的客戶。
+            此推廣活動曾經發送。這次只會發送給尚待發送的收件人，不會加入新符合條件的客戶。
           </AlertDescription>
         </Alert>
       ) : null}
@@ -2474,7 +2472,7 @@ function RetryConfirmationDetails({
   return (
     <div className="space-y-3">
       <dl className="grid gap-1 rounded-md border bg-muted/40 p-3 text-sm">
-        <ConfirmRow label="Campaign" value={campaignName} />
+        <ConfirmRow label="推廣活動" value={campaignName} />
         <ConfirmRow label="將重新排入" value={`${preview.retryable} 人`} emphasis />
         {preview.alreadyQueued > 0 ? (
           <>
@@ -2656,7 +2654,7 @@ function assertNoServerError(result: unknown) {
 
 /** Staff copy for a server code; never the raw code itself. */
 function campaignErrorText(code: string) {
-  if (code === "Not found") return "找不到此 campaign，請重新整理後再試";
+  if (code === "Not found") return "找不到此推廣活動，請重新整理後再試";
   return ADMIN_ERROR_CODES[code] ?? "操作失敗，請重試。";
 }
 

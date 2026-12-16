@@ -82,23 +82,23 @@ const CAMPAIGN_ERROR_MESSAGES: Record<string, string> = {
   // A stale 發送中 row with no live job also keeps a campaign busy (FX-10b
   // Task 3 review M2), so staff are told where to look if it never clears.
   CAMPAIGN_STILL_SENDING:
-    "Campaign 仍在發送中，請待發送完成或暫停後再試。如長時間仍顯示此訊息，請到「系統營運」核對發送工作。",
-  CAMPAIGN_NOT_RETRYABLE: "此 Campaign 目前的狀態不可重新發送。",
+    "推廣活動仍在發送中，請待發送完成或暫停後再試。如長時間仍顯示此訊息，請到「系統營運」核對發送工作。",
+  CAMPAIGN_NOT_RETRYABLE: "此推廣活動目前的狀態不可重新發送。",
   CAMPAIGN_HAS_DELIVERY_HISTORY:
-    "此 Campaign 已開始發送，不可更改範本或收件群組；如需不同內容，請建立新 Campaign。",
-  "Campaign not found": "找不到此 campaign，請重新整理後再試",
+    "此推廣活動已開始發送，不可更改範本或收件群組；如需不同內容，請建立新推廣活動。",
+  "Campaign not found": "找不到此推廣活動，請重新整理後再試",
   RETRY_COUNT_CHANGED: "可重新發送的人數已改變，未有重新排入任何人。請核對最新數字後再確認。",
   TEMPLATE_NOT_ACTIVE: "範本未核准或無法讀取，請先核實",
   NO_ELIGIBLE_RECIPIENTS: "收件人預覽已過期或沒有合資格收件人，請重新預覽",
-  INVALID_CAMPAIGN_STATUS: "目前 Campaign 狀態不能加入發送佇列",
-  CAMPAIGN_NOT_ELIGIBLE: "目前 Campaign 狀態不能加入發送佇列",
-  AUDIENCE_NOT_FOUND: "此 campaign 未設定收件群組",
-  CAMPAIGN_CANCEL_NOT_ELIGIBLE: "此 Campaign 目前的狀態不可取消，請重新整理。",
+  INVALID_CAMPAIGN_STATUS: "目前推廣活動狀態不能加入發送佇列",
+  CAMPAIGN_NOT_ELIGIBLE: "目前推廣活動狀態不能加入發送佇列",
+  AUDIENCE_NOT_FOUND: "此推廣活動未設定收件群組",
+  CAMPAIGN_CANCEL_NOT_ELIGIBLE: "此推廣活動目前的狀態不可取消，請重新整理。",
   // FX-10b final fix wave: the 發送… approval count and the finish action.
   SEND_COUNT_CHANGED: "尚待發送人數已改變，未有加入發送佇列。請核對最新數字後再確認。",
-  CAMPAIGN_NOT_FINISHABLE: "此 Campaign 目前的狀態不可結束，請重新整理。",
+  CAMPAIGN_NOT_FINISHABLE: "此推廣活動目前的狀態不可結束，請重新整理。",
   CAMPAIGN_HAS_SENDABLE: "仍有尚待發送的收件人，請按「發送…」發送，或重新整理。",
-  FINISH_STATE_CHANGED: "Campaign 資料剛有變更，未有結束。請核對最新數字後再試。",
+  FINISH_STATE_CHANGED: "推廣活動資料剛有變更，未有結束。請核對最新數字後再試。",
 };
 
 /** The single list of known server codes and their zh-HK text. */

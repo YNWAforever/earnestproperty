@@ -96,6 +96,83 @@ function compareAgents(
   return (a.public_slug ?? "").localeCompare(b.public_slug ?? "");
 }
 
+function resolveShareAgent(context: AgentShareLinkContext | null, selectedAgentId: string | null) {
+  const managerMode = canPickAnyAgent(context?.roles ?? []);
+  const selectableAgents = managerMode
+    ? [...(context?.selectableAgents ?? [])].sort(compareAgents)
+    : [];
+  const pickedAgent = selectedAgentId
+    ? (selectableAgents.find((agent) => agent.id === selectedAgentId) ?? null)
+    : null;
+  const effectiveAgent = managerMode
+    ? (pickedAgent ?? context?.me ?? selectableAgents[0] ?? null)
+    : (context?.me ?? null);
+  const canSelect =
+    (managerMode && selectableAgents.length > 1) ||
+    (selectableAgents.length === 1 && !!context?.me && context.me.id !== selectableAgents[0].id);
+  return { managerMode, selectableAgents, effectiveAgent, canSelect };
+}
+
+function ShareActivation({
+  id,
+  reason,
+  managerMode,
+  effectiveAgent,
+}: {
+  id?: string;
+  reason: string;
+} & Pick<ReturnType<typeof resolveShareAgent>, "managerMode" | "effectiveAgent">) {
+  return (
+    <div
+      id={id}
+      data-share-activation
+      role="status"
+      className="rounded-md border border-warning-accent/30 bg-warning/10 p-3 text-sm"
+    >
+      <p className="font-medium">{reason}</p>
+      <p className="mt-1 text-muted-foreground">
+        {managerMode ? "請確認" : "請聯絡經理或管理員，確認"}
+        經紀檔案已連結帳戶、填妥公開網址，並開啟「顯示於網站」。
+      </p>
+      {managerMode ? (
+        <a
+          href={
+            effectiveAgent
+              ? `/admin/agents/${encodeURIComponent(effectiveAgent.id)}`
+              : "/admin/agents"
+          }
+          className="mt-1 inline-block font-medium text-foreground underline underline-offset-2"
+        >
+          前往經紀檔案設定
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
+export function AgentShareTableNotice({
+  context,
+  contextLoading,
+  contextError,
+}: Pick<AgentShareLinkButtonProps, "context" | "contextLoading" | "contextError">) {
+  if (contextLoading) return null;
+  if (contextError && !context) {
+    return (
+      <p role="status" className="mb-3 text-sm">
+        {SHARE_CONTEXT_ERROR_MESSAGE}
+      </p>
+    );
+  }
+  if (!context) return null;
+  const { effectiveAgent, managerMode } = resolveShareAgent(context, null);
+  const reason = agentShareUnavailableReason({ status: "active", profile: effectiveAgent });
+  return reason ? (
+    <div className="mb-3">
+      <ShareActivation reason={reason} effectiveAgent={effectiveAgent} managerMode={managerMode} />
+    </div>
+  ) : null;
+}
+
 /**
  * "Copy my personal link" for a listing.
  *
@@ -152,18 +229,10 @@ export function AgentShareLinkButton({
     };
   }, []);
 
-  const managerMode = canPickAnyAgent(context?.roles ?? []);
-  // An agent never receives a selectable list from the server; the guard here
-  // keeps a hand-crafted context from turning the dropdown on for them.
-  const selectableAgents = managerMode
-    ? [...(context?.selectableAgents ?? [])].sort(compareAgents)
-    : [];
-  const pickedAgent = selectedAgentId
-    ? (selectableAgents.find((agent) => agent.id === selectedAgentId) ?? null)
-    : null;
-  const effectiveAgent = managerMode
-    ? (pickedAgent ?? context?.me ?? selectableAgents[0] ?? null)
-    : (context?.me ?? null);
+  const { managerMode, selectableAgents, effectiveAgent, canSelect } = resolveShareAgent(
+    context,
+    selectedAgentId,
+  );
 
   const loadingReason = contextLoading ? LOADING_SHARE_CONTEXT_MESSAGE : null;
   const failureReason = contextError && !context ? SHARE_CONTEXT_ERROR_MESSAGE : null;
@@ -179,6 +248,7 @@ export function AgentShareLinkButton({
   const disabledReason =
     unavailableReason ?? (!shareListingNo.trim() ? MISSING_LISTING_NO_MESSAGE : null);
   const disabled = disabledReason !== null;
+  if (compact && disabled && !canSelect) return null;
   const urlForChannel = (via?: "copy" | "whatsapp" | "native" | "poster") =>
     disabled || !agentSlug
       ? null
@@ -234,10 +304,6 @@ export function AgentShareLinkButton({
     (unavailableReason === AGENT_SHARE_MESSAGES.missingProfile ||
       unavailableReason === AGENT_SHARE_MESSAGES.missingSlug);
   const showStickyBar = stickyMobile && Boolean(shareUrl && waHref);
-  const managerEditHref =
-    effectiveAgent && managerMode
-      ? `/admin/agents/${encodeURIComponent(effectiveAgent.id)}`
-      : "/admin/agents";
   const branchLabel =
     [
       effectiveAgent?.branch,
@@ -348,7 +414,7 @@ export function AgentShareLinkButton({
       data-share-disabled={disabled ? "true" : undefined}
       className="flex flex-col gap-2"
     >
-      {managerMode && selectableAgents.length > 1 ? (
+      {canSelect ? (
         <Select
           value={effectiveAgent?.id ?? ""}
           onValueChange={(value) => setSelectedAgentId(value)}
@@ -371,7 +437,13 @@ export function AgentShareLinkButton({
         </Select>
       ) : null}
 
-      <div className={cn("flex flex-wrap items-center gap-1.5", showStickyBar && "hidden lg:flex")}>
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-1.5",
+          showStickyBar && "hidden lg:flex",
+          compact && disabled && "hidden",
+        )}
+      >
         <Button
           type="button"
           variant="outline"
@@ -510,34 +582,13 @@ export function AgentShareLinkButton({
         </details>
       ) : null}
 
-      {needsActivation && unavailableReason ? (
-        <div
+      {!compact && needsActivation && unavailableReason ? (
+        <ShareActivation
           id={reasonId}
-          data-share-activation
-          role="status"
-          className="rounded-md border border-warning-accent/30 bg-warning/10 p-3 text-sm"
-        >
-          <p className="font-medium">設定好個人分享連結先可以分享</p>
-          <p className="mt-1 text-muted-foreground">{unavailableReason}</p>
-          {managerMode ? (
-            <>
-              <p className="mt-1 text-xs text-muted-foreground">
-                請確認代理檔案已連結帳戶、填妥公開網址 slug，並開啟「顯示於網站」。
-              </p>
-              <a
-                href={managerEditHref}
-                className="mt-1 inline-block font-medium text-primary underline underline-offset-2"
-              >
-                前往經紀檔案設定
-              </a>
-            </>
-          ) : (
-            <p className="mt-1 text-xs text-muted-foreground">
-              請聯絡經理或管理員，幫你確認代理檔案已連結帳戶、填妥公開網址
-              slug，並開啟「顯示於網站」。
-            </p>
-          )}
-        </div>
+          reason={unavailableReason}
+          managerMode={managerMode}
+          effectiveAgent={effectiveAgent}
+        />
       ) : null}
 
       {disabledReason && !needsActivation ? (

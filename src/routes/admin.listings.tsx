@@ -399,45 +399,43 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
       ) : null}
       {data ? (
         <>
-          <p className="mb-3 text-sm text-muted-foreground">
-            共 {data.total} 個物業 · 同一物業的租售只計一次
-          </p>
-          {canMakeLinks ? (
-            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm">
-              <span>
-                連結建立範圍：本頁已選 {selected.size} 個；全部符合目前篩選 {data.total} 個物業。
-              </span>
-              <Button
-                variant="outline"
-                disabled={linkBusy || busy || bulkBusy || !data.total || data.total > 1000}
-                onClick={() => {
-                  const epoch = lifetime.current;
-                  if (!isWorkspaceCurrent(epoch)) return;
-                  setLinkBusy(true);
-                  setError(null);
-                  void snapshotWhatsappLinkOffers({ ...search, page: 1, pageSize: 100 })
-                    .then((snapshot) => {
-                      if (isWorkspaceCurrent(epoch))
-                        openLinkWizard(
-                          snapshot.offers,
-                          `全部符合篩選 ${snapshot.totalProperties} 個物業；展開 ${snapshot.activeOffers} 筆租售`,
-                        );
-                    })
-                    .catch((cause) => {
-                      if (isWorkspaceCurrent(epoch))
-                        setError(staffActionErrorText(cause, "未能擷取符合篩選的樓盤"));
-                    })
-                    .finally(() => {
-                      if (isWorkspaceCurrent(epoch)) setLinkBusy(false);
-                    });
-                }}
-              >
-                下一步：預覽 WhatsApp 連結（全部符合篩選）
-              </Button>
-              {data.total > 1000 ? <span>超過 1000 個物業，請縮小篩選。</span> : null}
-              {linkBusy ? <span role="status">正在擷取實際放盤 ID…</span> : null}
-            </div>
-          ) : null}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+            <p className="text-muted-foreground">共 {data.total} 個物業 · 同一物業的租售只計一次</p>
+            {canMakeLinks && data.total > 0 ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  className="h-auto min-h-11 whitespace-normal"
+                  disabled={linkBusy || busy || bulkBusy || !data.total || data.total > 1000}
+                  onClick={() => {
+                    const epoch = lifetime.current;
+                    if (!isWorkspaceCurrent(epoch)) return;
+                    setLinkBusy(true);
+                    setError(null);
+                    void snapshotWhatsappLinkOffers({ ...search, page: 1, pageSize: 100 })
+                      .then((snapshot) => {
+                        if (isWorkspaceCurrent(epoch))
+                          openLinkWizard(
+                            snapshot.offers,
+                            `全部符合篩選 ${snapshot.totalProperties} 個物業；展開 ${snapshot.activeOffers} 筆租售`,
+                          );
+                      })
+                      .catch((cause) => {
+                        if (isWorkspaceCurrent(epoch))
+                          setError(staffActionErrorText(cause, "未能擷取符合篩選的樓盤"));
+                      })
+                      .finally(() => {
+                        if (isWorkspaceCurrent(epoch)) setLinkBusy(false);
+                      });
+                  }}
+                >
+                  預覽 WhatsApp 來源連結（全部符合篩選 {data.total} 個）
+                </Button>
+                {data.total > 1000 ? <span>超過 1000 個物業，請縮小篩選。</span> : null}
+                {linkBusy ? <span role="status">正在整理符合篩選的放盤…</span> : null}
+              </div>
+            ) : null}
+          </div>
           <AdminPropertyBulkActions
             key={JSON.stringify(search)}
             rows={selectedRows}

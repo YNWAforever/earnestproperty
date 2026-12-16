@@ -363,7 +363,7 @@ export function AgentProfileForm({
       ) : null}
 
       <FormSection title="發布設定">
-        <Field label="公開網址 slug" htmlFor="public_slug" error={fieldErrors.public_slug} full>
+        <Field label="公開網址代號" htmlFor="public_slug" error={fieldErrors.public_slug} full>
           <div className="flex flex-col gap-2 sm:flex-row">
             <Input
               id="public_slug"

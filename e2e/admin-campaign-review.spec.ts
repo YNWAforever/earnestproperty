@@ -152,8 +152,8 @@ const cancelJournal = (page: Page) =>
     Object.entries(sessionStorage).filter(([k]) => k.startsWith("earnest-campaign-cancel:")),
   );
 async function openCancel(page: Page) {
-  await row(page).getByRole("button", { name: "取消 Campaign", exact: true }).click();
-  return page.getByRole("alertdialog", { name: "取消整個 Campaign？" });
+  await row(page).getByRole("button", { name: "取消推廣活動", exact: true }).click();
+  return page.getByRole("alertdialog", { name: "取消整個推廣活動？" });
 }
 const fixtureCalls = (page: Page, name: string) =>
   page.evaluate(
@@ -248,9 +248,9 @@ const toast = (page: Page) => page.locator("[data-sonner-toast]");
 /** Exactly one toast with this text (others, such as the preview's, may stack). */
 const toastWith = (page: Page, text: string) => toast(page).filter({ hasText: text });
 const finishButton = (page: Page) =>
-  row(page).getByRole("button", { name: "結束 Campaign…", exact: true });
+  row(page).getByRole("button", { name: "結束推廣活動…", exact: true });
 const finishDialog = (page: Page) =>
-  page.getByRole("alertdialog", { name: "結束 Campaign（沒有尚待發送收件人）" });
+  page.getByRole("alertdialog", { name: "結束推廣活動（沒有尚待發送收件人）" });
 /** A refused row that a requeue put back in the queue. */
 const requeuedFor = (extra: Record<string, unknown> = {}) => ({
   status: "queued",
@@ -278,10 +278,10 @@ function retryTests() {
     await expect(confirmValue(page, dialog, "已發送")).toHaveText("1 人");
     await expect(confirmValue(page, dialog, "仍在等候（不會發送）")).toHaveText("1 人");
     await evidence(page, "finish-confirm", dialog);
-    await dialog.getByRole("button", { name: "結束 Campaign", exact: true }).click();
+    await dialog.getByRole("button", { name: "結束推廣活動", exact: true }).click();
     await expect(dialog).not.toBeVisible();
     await expect(
-      toastWith(page, "已結束 Campaign，狀態為「已完成」。未有發出任何訊息。"),
+      toastWith(page, "已結束推廣活動，狀態為「已完成」。未有發出任何訊息。"),
     ).toHaveCount(1);
     expect(await savedCampaign(page)).toMatchObject({ status: "completed", finishWrites: 1 });
     expect((await fixtureCalls(page, "syntheticCampaignFinish")).map((c) => c.input)).toEqual([
@@ -309,7 +309,7 @@ function retryTests() {
     await expect(page.getByRole("alertdialog", { name: "確認發送 WhatsApp 群發？" })).toHaveCount(
       0,
     );
-    await dialog.getByRole("button", { name: "結束 Campaign", exact: true }).click();
+    await dialog.getByRole("button", { name: "結束推廣活動", exact: true }).click();
     await expect(dialog).not.toBeVisible();
     expect(await savedCampaign(page)).toMatchObject({ status: "completed" });
     expect(await queueCalls(page)).toHaveLength(0);
@@ -405,12 +405,12 @@ function retryTests() {
     await expect(confirmValue(page, dialog, "已發送（不會重發）")).toHaveText("2 人");
     await expect(confirmValue(page, dialog, "尚待發送收件人")).toHaveText("3 人");
     await expect(dialog).toContainText(
-      "此 Campaign 曾經發送。這次只會發送給尚待發送的收件人，不會加入新符合條件的客戶。",
+      "此推廣活動曾經發送。這次只會發送給尚待發送的收件人，不會加入新符合條件的客戶。",
     );
     await evidence(
       page,
       "paused-send-confirm",
-      dialog.getByText("此 Campaign 曾經發送", { exact: false }),
+      dialog.getByText("此推廣活動曾經發送", { exact: false }),
     );
     expect(await fixtureCalls(page, "syntheticCampaignSendPreview")).toHaveLength(1);
     await dialog.getByRole("button", { name: "確認發送給 3 人", exact: true }).click();
@@ -538,9 +538,9 @@ function retryTests() {
     const dialog = retryDialog(page);
     const confirmButton = dialog.getByRole("button", { name: "重新排入 2 人", exact: true });
     const cases = [
-      ["refused", "CAMPAIGN_STILL_SENDING", "Campaign 仍在發送中"],
+      ["refused", "CAMPAIGN_STILL_SENDING", "推廣活動仍在發送中"],
       ["refused", "NOTHING_TO_RETRY", "沒有可重新發送的失敗收件人，請重新整理。"],
-      ["refused", "CAMPAIGN_NOT_RETRYABLE", "此 Campaign 目前的狀態不可重新發送。"],
+      ["refused", "CAMPAIGN_NOT_RETRYABLE", "此推廣活動目前的狀態不可重新發送。"],
       ["forbidden", "", "你的角色沒有此操作的權限"],
     ] as const;
     for (const [mode, refusal, text] of cases) {
@@ -601,7 +601,7 @@ function retryTests() {
     await dialog.getByRole("button", { name: "重新排入 2 人", exact: true }).click();
     await expect(dialog).not.toBeVisible();
     await expect(toastWith(page, "已重新排入 2 人")).toContainText(
-      "Campaign 列表未能更新，畫面上的數字可能已過時",
+      "推廣活動列表未能更新，畫面上的數字可能已過時",
     );
   });
 }
@@ -624,7 +624,7 @@ for (const width of [1440, 1280, 768, 390])
       await page.evaluate(() => {
         window.noLinkBlastFixture.cancelMode = "delay";
       });
-      await dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }).click();
+      await dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }).click();
       await expect.poll(() => cancelCalls(page)).toHaveLength(1);
       await page.evaluate(() => window.campaignReviewFixture.changeMembership("agent"));
       await page.evaluate(() => window.noLinkBlastFixture.releaseCancel!());
@@ -665,7 +665,7 @@ for (const width of [1440, 1280, 768, 390])
       await page.evaluate(() => {
         window.noLinkBlastFixture.cancelMode = "delay";
       });
-      await dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }).click();
+      await dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }).click();
       await expect.poll(() => cancelCalls(page)).toHaveLength(1);
       await expect(dialog.getByRole("button", { name: "處理中…", exact: true })).toBeDisabled();
       await expect(dialog.getByRole("button", { name: "取消", exact: true })).toBeDisabled();
@@ -691,7 +691,7 @@ for (const width of [1440, 1280, 768, 390])
       await page.reload();
       await expect(row(page)).toContainText("已發送 1");
       await expect(
-        row(page).getByRole("button", { name: "取消 Campaign", exact: true }),
+        row(page).getByRole("button", { name: "取消推廣活動", exact: true }),
       ).toBeDisabled();
       expect(await cancelCalls(page)).toHaveLength(0);
     });
@@ -701,7 +701,7 @@ for (const width of [1440, 1280, 768, 390])
       await page.evaluate(() => {
         window.noLinkBlastFixture.cancelMode = "delay";
       });
-      await dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }).click();
+      await dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }).click();
       await expect.poll(() => cancelCalls(page)).toHaveLength(1);
       await page.evaluate(() => window.campaignReviewFixture.changeActor("actor-b"));
       await page.evaluate(() => window.noLinkBlastFixture.releaseCancel!());
@@ -712,7 +712,7 @@ for (const width of [1440, 1280, 768, 390])
           ),
         )
         .toBe(1);
-      await expect(page.getByText("Campaign 已取消", { exact: false })).toHaveCount(0);
+      await expect(page.getByText("推廣活動已取消", { exact: false })).toHaveCount(0);
       await expect(cancelRecovery(page)).toHaveCount(0);
       await page.evaluate(() => window.campaignReviewFixture.changeActor("actor-a"));
       await expect(cancelRecovery(page)).toBeVisible();
@@ -725,10 +725,10 @@ for (const width of [1440, 1280, 768, 390])
       await page.evaluate(() => {
         window.noLinkBlastFixture.cancelMode = "timeout";
       });
-      await dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }).click();
+      await dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }).click();
       await expect(dialog.getByRole("alert")).toContainText("取消結果未能確認");
       await expect(
-        dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }),
+        dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }),
       ).toBeDisabled();
       const journal = await cancelJournal(page);
       expect(journal).toHaveLength(1);
@@ -739,7 +739,7 @@ for (const width of [1440, 1280, 768, 390])
       await expect(row(page)).toContainText("已取消");
       expect(await cancelJournal(page)).toEqual(journal);
       await cancelRecovery(page)
-        .getByRole("button", { name: "查回原 Campaign 取消狀態", exact: true })
+        .getByRole("button", { name: "查回原推廣活動取消狀態", exact: true })
         .click();
       await expect(cancelRecovery(page)).toHaveCount(0);
       expect(await cancelJournal(page)).toHaveLength(0);
@@ -758,21 +758,21 @@ for (const width of [1440, 1280, 768, 390])
       await page.evaluate(() => {
         window.noLinkBlastFixture.cancelMode = "delay";
       });
-      await dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }).click();
+      await dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }).click();
       await expect.poll(() => cancelCalls(page)).toHaveLength(1);
       const journal = await cancelJournal(page);
       expect(journal).toHaveLength(1);
       await page.reload();
       await expect(cancelRecovery(page)).toBeVisible();
       await cancelRecovery(page)
-        .getByRole("button", { name: "查回原 Campaign 取消狀態", exact: true })
+        .getByRole("button", { name: "查回原推廣活動取消狀態", exact: true })
         .click();
       await expect(cancelRecovery(page)).toContainText("未能確認取消");
       expect(await cancelJournal(page)).toEqual(journal);
       await row(page).getByRole("button", { name: "預覽收件人", exact: true }).click();
       await expect(row(page).getByRole("button", { name: "發送…", exact: true })).toBeDisabled();
       await expect(
-        row(page).getByRole("button", { name: "取消 Campaign", exact: true }),
+        row(page).getByRole("button", { name: "取消推廣活動", exact: true }),
       ).toBeDisabled();
       expect(await queueCalls(page)).toHaveLength(0);
       expect(await cancelCalls(page)).toHaveLength(0);
@@ -780,7 +780,7 @@ for (const width of [1440, 1280, 768, 390])
         window.noLinkBlastFixture.readFailure = true;
       });
       await cancelRecovery(page)
-        .getByRole("button", { name: "查回原 Campaign 取消狀態", exact: true })
+        .getByRole("button", { name: "查回原推廣活動取消狀態", exact: true })
         .click();
       await expect(cancelRecovery(page)).toContainText("未能確認取消");
       expect(await cancelJournal(page)).toEqual(journal);
@@ -799,7 +799,7 @@ for (const width of [1440, 1280, 768, 390])
           write.call(this, key, value);
         };
       });
-      await dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }).click();
+      await dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }).click();
       await expect(dialog.getByRole("alert")).toContainText("未有提交取消要求");
       expect(await cancelCalls(page)).toHaveLength(0);
       expect(await cancelJournal(page)).toHaveLength(0);
@@ -812,10 +812,10 @@ for (const width of [1440, 1280, 768, 390])
       await page.evaluate(() => {
         window.noLinkBlastFixture.cancelMode = "refused";
       });
-      await dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }).click();
+      await dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }).click();
       await expect(dialog.getByRole("alert")).toBeVisible();
       await expect(
-        dialog.getByRole("button", { name: "確認取消 Campaign", exact: true }),
+        dialog.getByRole("button", { name: "確認取消推廣活動", exact: true }),
       ).toBeEnabled();
       expect(await cancelCalls(page)).toHaveLength(1);
       expect(await cancelJournal(page)).toHaveLength(0);
@@ -828,7 +828,7 @@ for (const width of [1440, 1280, 768, 390])
         ),
       ).toBe("review");
       await expect(cancelRecovery(page)).toHaveCount(0);
-      await expect(page.getByText("Campaign 已取消", { exact: false })).toHaveCount(0);
+      await expect(page.getByText("推廣活動已取消", { exact: false })).toHaveCount(0);
     });
     test("cancel corrupt journal is retained and blocks mutation only for its actor", async ({
       page,
@@ -846,7 +846,7 @@ for (const width of [1440, 1280, 768, 390])
           page.getByRole("alert").filter({ hasText: "未能讀取本機取消操作記錄" }),
         ).toBeVisible();
         await expect(
-          row(page).getByRole("button", { name: "取消 Campaign", exact: true }),
+          row(page).getByRole("button", { name: "取消推廣活動", exact: true }),
         ).toBeDisabled();
         await row(page).getByRole("button", { name: "預覽收件人", exact: true }).click();
         await expect(row(page).getByRole("button", { name: "發送…", exact: true })).toBeDisabled();
@@ -856,7 +856,7 @@ for (const width of [1440, 1280, 768, 390])
       }
       await page.evaluate(() => window.campaignReviewFixture.changeActor("actor-b"));
       await expect(
-        row(page).getByRole("button", { name: "取消 Campaign", exact: true }),
+        row(page).getByRole("button", { name: "取消推廣活動", exact: true }),
       ).toBeEnabled();
       await page.evaluate(() => window.campaignReviewFixture.changeActor("actor-a"));
       await expect(
@@ -880,7 +880,7 @@ for (const width of [1440, 1280, 768, 390])
       await page.getByRole("button", { name: "重新整理", exact: true }).click();
       await expect(recovery(page)).toBeVisible();
       await recovery(page)
-        .getByRole("button", { name: "重新載入 Campaign 狀態", exact: true })
+        .getByRole("button", { name: "重新載入推廣活動狀態", exact: true })
         .click();
       await expect(recovery(page)).toHaveCount(0);
       expect(await queueCalls(page)).toHaveLength(0);
@@ -972,14 +972,14 @@ for (const width of [1440, 1280, 768, 390])
         window.noLinkBlastFixture.readFailure = true;
       });
       await recovery(page)
-        .getByRole("button", { name: "重新載入 Campaign 狀態", exact: true })
+        .getByRole("button", { name: "重新載入推廣活動狀態", exact: true })
         .click();
       await expect(recovery(page)).toContainText("未能讀回");
       await page.reload();
       await expect(recovery(page)).toBeVisible();
       expect(await queueCalls(page)).toHaveLength(0);
       await recovery(page)
-        .getByRole("button", { name: "重新載入 Campaign 狀態", exact: true })
+        .getByRole("button", { name: "重新載入推廣活動狀態", exact: true })
         .click();
       await expect(recovery(page)).toHaveCount(0);
       await page.reload();
@@ -1012,9 +1012,9 @@ for (const width of [1440, 1280, 768, 390])
       await expect(recovery(page)).toBeVisible();
       await page.evaluate(() => sessionStorage.setItem("no-link-fixture-campaigns", "[]"));
       await recovery(page)
-        .getByRole("button", { name: "重新載入 Campaign 狀態", exact: true })
+        .getByRole("button", { name: "重新載入推廣活動狀態", exact: true })
         .click();
-      await expect(recovery(page)).toContainText("未能讀回此 Campaign");
+      await expect(recovery(page)).toContainText("未能讀回此推廣活動");
       await page.reload();
       await expect(recovery(page)).toBeVisible();
       expect(await queueCalls(page)).toHaveLength(0);
@@ -1032,8 +1032,8 @@ test.describe("leave guard", () => {
     page,
   }) => {
     await open(page);
-    await page.getByRole("button", { name: "新增 Campaign", exact: true }).first().click();
-    const name = page.getByLabel("Campaign 名稱");
+    await page.getByRole("button", { name: "新增推廣活動", exact: true }).first().click();
+    const name = page.getByLabel("推廣活動名稱");
     await name.fill("未儲存的推廣");
     // The open dialog makes the sidebar inert for the pointer; fire the link's own click.
     await page
@@ -1044,7 +1044,7 @@ test.describe("leave guard", () => {
     await prompt.getByRole("button", { name: "取消" }).click();
     await expect(prompt).not.toBeVisible();
     await expect(page).toHaveURL(/\/admin\/blasts/);
-    await expect(page.getByLabel("Campaign 名稱")).toHaveValue("未儲存的推廣");
+    await expect(page.getByLabel("推廣活動名稱")).toHaveValue("未儲存的推廣");
   });
 });
 // FX-17a D-13: the schedule field and 預定時間 column are gone. An existing 已排期
@@ -1075,11 +1075,11 @@ test.describe("scheduled campaign", () => {
   });
   test("a new campaign has no schedule field and no 已排期 option", async ({ page }) => {
     await open(page);
-    await page.getByRole("button", { name: "新增 Campaign", exact: true }).first().click();
-    const edit = page.getByRole("dialog", { name: "新增 Campaign", exact: true });
+    await page.getByRole("button", { name: "新增推廣活動", exact: true }).first().click();
+    const edit = page.getByRole("dialog", { name: "新增推廣活動", exact: true });
     await expect(edit.getByText("計劃發送時間", { exact: false })).toHaveCount(0);
     await expect(edit.locator('input[type="datetime-local"]')).toHaveCount(0);
-    await edit.getByLabel("Campaign status", { exact: true }).click();
+    await edit.getByLabel("推廣活動狀態", { exact: true }).click();
     await expect(page.getByRole("option", { name: "草稿（不可發送）", exact: true })).toBeVisible();
     await expect(page.getByRole("option", { name: "待審核", exact: true })).toBeVisible();
     await expect(page.getByRole("option", { name: "已排期", exact: true })).toHaveCount(0);
