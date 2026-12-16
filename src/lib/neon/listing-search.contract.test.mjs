@@ -518,6 +518,7 @@ const QUERIES_STUB_PUBLIC_DATA_EXPORTS = [
   "fetchNeonPublishedArticles",
   "fetchNeonRecentTransactions",
   "fetchNeonRecentTransactionsCount",
+  "fetchNeonSharpPromoProperties",
   "fetchNeonSimilarListings",
   "searchNeonListings",
   "fetchNeonEstatesBySlugs",
@@ -559,6 +560,7 @@ async function loadListingQueries(searchListings) {
   // use (rather than a silently-empty group) is enough.
   const clientAreaPresentationStubSource = `
     export const approvedPresentationEstateSlugs = [];
+    export function clientAreaGroupsInNavOrder() { return []; }
     export function getClientAreaGroup(key) {
       throw new Error("getClientAreaGroup(" + key + ") is not exercised by the dedupeListings tests");
     }

@@ -7,6 +7,7 @@ import type {
   NeonCorridorInventoryInput,
   NeonListingFiltersInput,
   NeonRecentTransactionsInput,
+  NeonSharpPromoInput,
   NeonSimilarListingsInput,
 } from "./public-data.types";
 
@@ -78,6 +79,15 @@ export const fetchNeonFeaturedProperties = createServerFn({ method: "GET" })
     const neonData = await import("./public-data.server");
     return (await import("../media/remote-variants.server")).attachRemoteVariants(
       await neonData.fetchFeaturedProperties(data),
+    );
+  });
+
+export const fetchNeonSharpPromoProperties = createServerFn({ method: "GET" })
+  .inputValidator((data: NeonSharpPromoInput) => data)
+  .handler(async ({ data }) => {
+    const neonData = await import("./public-data.server");
+    return (await import("../media/remote-variants.server")).attachRemoteVariants(
+      await neonData.fetchSharpPromoProperties(data),
     );
   });
 

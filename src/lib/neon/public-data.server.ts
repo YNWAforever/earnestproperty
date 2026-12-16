@@ -8,16 +8,19 @@ import {
 } from "./public-listing-query.js";
 
 import type {
+  HomepagePromoFilter,
   NeonBranchRecord,
   NeonCorridorInventoryInput,
   NeonCorridorInventoryResult,
   NeonEstateOption,
+  NeonHomepagePromoAreaScope,
   NeonLegacyPropertyMatch,
   NeonListingFiltersInput,
   NeonListingSearchResult,
   NeonListingSort,
   NeonPublicAgentProfile,
   NeonPropertyRow,
+  NeonSharpPromoInput,
   PropertyOffering,
   NeonRecentTransactionsInput,
   NeonSimilarListingsInput,
@@ -598,13 +601,15 @@ function emptyCorridorInventory(): NeonCorridorInventoryResult {
 
 function corridorWhere(input: NeonCorridorInventoryInput, params: unknown[]) {
   const parts: string[] = [];
+  let estateSlugParam: string | null = null;
 
   if (input.districtSlugs.length > 0) {
     parts.push(`p.district_slug = ANY(${addParam(params, input.districtSlugs)}::text[])`);
   }
 
   if (input.estateSlugs.length > 0) {
-    parts.push(`e.slug = ANY(${addParam(params, input.estateSlugs)}::text[])`);
+    estateSlugParam = addParam(params, input.estateSlugs);
+    parts.push(`e.slug = ANY(${estateSlugParam}::text[])`);
   }
 
   if (input.textAliases.length > 0) {
@@ -636,22 +641,27 @@ function corridorWhere(input: NeonCorridorInventoryInput, params: unknown[]) {
     // "castle-peak-road" row whose title/address says 屯門). Applied here at
     // the SQL level -- not just filtered client-side afterward -- so both the
     // COUNT totals and the fetched/ranked rows agree on the same excluded set.
-    where += `
-      AND NOT EXISTS (
-        SELECT 1
-        FROM unnest(${addParam(params, input.outOfScopeTextAliases)}::text[]) AS term(value)
-        WHERE lower(
-          concat_ws(' ',
-            p.title_zh,
-            p.title_en,
-            p.address,
-            p.district_slug,
-            e.name_zh,
-            e.slug
-          )
-        ) LIKE '%' || lower(term.value) || '%' ESCAPE '\\'
-      )
-    `;
+    const outOfScope = `NOT EXISTS (
+      SELECT 1
+      FROM unnest(${addParam(params, input.outOfScopeTextAliases)}::text[]) AS term(value)
+      WHERE lower(
+        concat_ws(' ',
+          p.title_zh,
+          p.title_en,
+          p.address,
+          p.district_slug,
+          e.name_zh,
+          e.slug
+        )
+      ) LIKE '%' || lower(term.value) || '%' ESCAPE '\\'
+    )`;
+    // Explicitly included estates are the strongest scope signal, matching
+    // the consumer-side corridor scope helper. The place-name gate must not
+    // reject an approved estate such as 香港黃金海岸 whose own name contains
+    // one of the out-of-scope aliases.
+    where += estateSlugParam
+      ? ` AND (e.slug = ANY(${estateSlugParam}::text[]) OR ${outOfScope})`
+      : ` AND ${outOfScope}`;
   }
 
   return where;
@@ -843,6 +853,9 @@ const PROMOTION_TIER_RANK_EXPRESSION = "COALESCE(promotion.rank, 3)";
 // not a membership gate: that newest snapshot still supplies gold and pinned
 // after 36 hours. A capture more than five minutes ahead of the database clock
 // stays excluded and still does not fall back.
+const HOMEPAGE_28_DATE_PATTERN =
+  "^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?)?$";
+
 const HOMEPAGE_INVENTORY_CTE = `homepage_inventory_run AS (
   SELECT id, (counts->>'captured_at')::timestamptz AS captured_at
   FROM listing_sync_runs
@@ -853,16 +866,35 @@ const HOMEPAGE_INVENTORY_CTE = `homepage_inventory_run AS (
   LIMIT 1
 ), homepage_inventory AS (
   SELECT o.property_no_normalized AS agency_ref, t.promotion_tier,
-    (o.payload#>>'{homepage_inventory,position}')::integer AS source_position
+    (o.payload#>>'{homepage_inventory,position}')::integer AS source_position,
+    CASE
+      WHEN NULLIF(date_detail.payload#>>'{raw,raw_payload,json_ld,dateModified}', '') ~ '${HOMEPAGE_28_DATE_PATTERN}'
+        AND pg_input_is_valid(NULLIF(date_detail.payload#>>'{raw,raw_payload,json_ld,dateModified}', ''), 'timestamptz')
+      THEN (NULLIF(date_detail.payload#>>'{raw,raw_payload,json_ld,dateModified}', ''))::timestamptz
+      ELSE NULL
+    END AS source_updated_at
   FROM homepage_inventory_run r
   JOIN listing_source_observations o ON o.run_id = r.id
   JOIN mls_source_promotion_tiers t ON t.observation_id = o.id
     AND t.source = o.source AND t.external_listing_id = o.external_listing_id
     AND t.deal_type = o.deal_type
+  LEFT JOIN LATERAL (
+    SELECT detail.payload
+    FROM listing_source_observations detail
+    WHERE detail.source = '28hse_agent_540' AND detail.deal_type = 'sale'
+      AND detail.external_listing_id = COALESCE(
+        NULLIF(o.payload#>>'{homepage_inventory,capture_source_id}', ''),
+        substring(o.external_listing_id FROM '^homepage-inventory-(.+)$')
+      )
+      AND NULLIF(detail.payload#>>'{raw,raw_payload,json_ld,dateModified}', '') IS NOT NULL
+    ORDER BY detail.fetched_at DESC NULLS LAST, detail.id DESC
+    LIMIT 1
+  ) date_detail ON TRUE
   WHERE o.source = '28hse_agent_540' AND o.deal_type = 'sale'
     AND t.snapshot_complete = true
     AND t.observed_at = r.captured_at AND o.fetched_at = r.captured_at
     AND r.captured_at <= now() + interval '5 minutes'
+    AND t.promotion_tier IN ('gold', 'pinned')
 )`;
 
 // The capture supplies membership by company reference plus deal. Only a row
@@ -884,11 +916,20 @@ const PAID_28HSE_PLACEMENT_SQL = `EXISTS (
 )`;
 
 const HOMEPAGE_PROMOTION_RANK_JOIN = `LEFT JOIN LATERAL (
-  SELECT CASE i.promotion_tier WHEN 'gold' THEN 0 WHEN 'pinned' THEN 1 ELSE 3 END AS rank,
-    i.source_position
-  FROM homepage_inventory i WHERE ${HOMEPAGE_INVENTORY_MATCH_SQL}
-    AND i.promotion_tier IN ('gold', 'pinned')
-  ORDER BY rank ASC, i.source_position ASC LIMIT 1
+  SELECT ranked.tier_rank AS rank, ranked.source_position,
+    dates.updated_at AS source_updated_at
+  FROM (
+    SELECT CASE i.promotion_tier WHEN 'gold' THEN 0 WHEN 'pinned' THEN 1 ELSE 3 END AS tier_rank,
+      i.source_position
+    FROM homepage_inventory i WHERE ${HOMEPAGE_INVENTORY_MATCH_SQL}
+      AND i.promotion_tier IN ('gold', 'pinned')
+    ORDER BY tier_rank ASC, i.source_position ASC LIMIT 1
+  ) ranked
+  CROSS JOIN LATERAL (
+    SELECT max(i.source_updated_at) AS updated_at
+    FROM homepage_inventory i WHERE ${HOMEPAGE_INVENTORY_MATCH_SQL}
+      AND i.promotion_tier IN ('gold', 'pinned')
+  ) dates
 ) promotion ON TRUE`;
 
 // Historical public groups can still be separate for the same company number.
@@ -924,12 +965,148 @@ const PROPERTYHK_LISTING_SQL = `EXISTS (
     AND psl.source = 'propertyhk'
 )`;
 
+const SHARP_PROMO_FILTERS = new Set<HomepagePromoFilter>([
+  "all",
+  "exclusive",
+  "sham-tseng",
+  "castle-peak-road-west",
+  "yau-kom-tau-ting-kau",
+]);
+
+const SHARP_PROMO_AREA_FILTERS = new Set<HomepagePromoFilter>([
+  "sham-tseng",
+  "castle-peak-road-west",
+  "yau-kom-tau-ting-kau",
+]);
+
+// 筍盤推介 draws from both current Property.hk stock and the company's legacy
+// earnestproperty.com.hk inventory. Membership is checked across the canonical
+// public group so the better source row can still represent the card.
+const SHARP_PROMO_POOL_GROUPS_CTE = `sharp_promo_pool_groups AS MATERIALIZED (
+  SELECT DISTINCT pool_member.public_listing_no
+  FROM property_public_members pool_member
+  JOIN properties pool_property ON pool_property.id = pool_member.property_id
+  WHERE pool_property.status = 'active'
+    AND (
+      pool_property.source_site = 'earnestproperty-old-site'
+      OR EXISTS (
+        SELECT 1 FROM property_source_links pool_link
+        WHERE pool_link.property_id = pool_property.id
+          AND pool_link.status = 'active'
+          AND pool_link.source = 'propertyhk'
+      )
+    )
+)`;
+
+// Confirmed 獨家盤 = an active listing in the same public unit explicitly
+// labelled 晉誠地產獨家代理 in its title, or an old-site detail whose 備註
+// explicitly says 獨家代理. Decorating words such as 獨家靚裝 do not qualify.
+const SHARP_PROMO_EXCLUSIVE_CTES = `sharp_promo_exclusive_members AS MATERIALIZED (
+  SELECT UPPER(BTRIM(exclusive_property.canonical_property_no)) AS canonical_property_no,
+    exclusive_member.public_listing_no
+  FROM properties exclusive_property
+  JOIN property_public_members exclusive_member
+    ON exclusive_member.property_id = exclusive_property.id
+  WHERE exclusive_property.status = 'active'
+    AND (
+      regexp_replace(COALESCE(exclusive_property.title_zh, ''), '[[:space:]]+', '', 'g')
+        ILIKE '%晉誠地產獨家代理%'
+      OR (
+        (
+          exclusive_property.source_site = 'earnestproperty-old-site'
+          OR (to_jsonb(exclusive_property)->'source_payload'->>'parser') = 'old-site-detail/v1'
+        )
+        AND COALESCE(
+          (to_jsonb(exclusive_property)->'source_payload')#>>'{rawFields,備註}',
+          to_jsonb(exclusive_property)->>'remarks',
+          ''
+        ) LIKE '%獨家代理%'
+      )
+    )
+), sharp_promo_exclusive_public_nos AS MATERIALIZED (
+  SELECT DISTINCT public_listing_no FROM sharp_promo_exclusive_members
+), sharp_promo_exclusive_canonical_nos AS MATERIALIZED (
+  SELECT DISTINCT canonical_property_no
+  FROM sharp_promo_exclusive_members
+  WHERE canonical_property_no IS NOT NULL AND canonical_property_no <> ''
+)`;
+
 export type HomepageFeedSelection = "28hse-paid" | "propertyhk";
 
 function readHomepageFeedSelection(value: unknown): HomepageFeedSelection | undefined {
   if (value == null) return undefined;
   if (value === "28hse-paid" || value === "propertyhk") return value;
   throw new TypeError("INVALID_PUBLIC_SCOPE");
+}
+
+function readSharpPromoFilter(value: unknown): HomepagePromoFilter {
+  if (typeof value !== "string" || !SHARP_PROMO_FILTERS.has(value as HomepagePromoFilter)) {
+    throw new TypeError("INVALID_PUBLIC_SCOPE");
+  }
+  return value as HomepagePromoFilter;
+}
+
+function readSharpPromoRotationSeed(value: unknown): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/.test(value)) {
+    throw new TypeError("INVALID_PUBLIC_SCOPE");
+  }
+  return value;
+}
+
+function normalizeSharpPromoExclusions(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 24) throw new TypeError("INVALID_PUBLIC_SCOPE");
+  const cleaned = value.map((item) => {
+    if (typeof item !== "string" || item.length > 120) throw new TypeError("INVALID_PUBLIC_SCOPE");
+    return item.trim().toUpperCase();
+  });
+  return Array.from(new Set(cleaned.filter(Boolean)));
+}
+
+function normalizeSharpPromoArea(
+  value: NeonHomepagePromoAreaScope | undefined,
+): NeonHomepagePromoAreaScope {
+  if (!value || typeof value !== "object") throw new TypeError("INVALID_PUBLIC_SCOPE");
+  return {
+    districtSlugs: cleanTerms(value.districtSlugs),
+    estateSlugs: cleanTerms(value.estateSlugs, MAX_PUBLIC_SCOPE_ESTATE_SLUGS),
+    textAliases: cleanTerms(value.textAliases).map(escapeLikeTerm),
+    allDistrictSlugs: cleanTerms(value.allDistrictSlugs),
+    allEstateSlugs: cleanTerms(value.allEstateSlugs, MAX_PUBLIC_SCOPE_ESTATE_SLUGS),
+  };
+}
+
+function sharpPromoAreaWhere(area: NeonHomepagePromoAreaScope, params: unknown[]): string {
+  const parts: string[] = [];
+  if (area.estateSlugs.length > 0) {
+    parts.push(`e.slug = ANY(${addParam(params, area.estateSlugs)}::text[])`);
+  }
+  if (area.districtSlugs.length > 0) {
+    parts.push(`p.district_slug = ANY(${addParam(params, area.districtSlugs)}::text[])`);
+  }
+  if (area.textAliases.length > 0) {
+    const aliases = addParam(params, area.textAliases);
+    const allEstates = addParam(params, area.allEstateSlugs);
+    const allDistricts = addParam(params, area.allDistrictSlugs);
+    parts.push(`(
+      (e.slug IS NULL OR NOT (e.slug = ANY(${allEstates}::text[])))
+      AND (p.district_slug IS NULL OR NOT (p.district_slug = ANY(${allDistricts}::text[])))
+      AND EXISTS (
+        SELECT 1
+        FROM unnest(${aliases}::text[]) AS area_term(value)
+        WHERE lower(
+          concat_ws(' ',
+            p.title_zh,
+            p.title_en,
+            p.address,
+            p.district_slug,
+            e.name_zh,
+            e.slug
+          )
+        ) LIKE '%' || lower(area_term.value) || '%' ESCAPE '\\'
+      )
+    )`);
+  }
+  return parts.length > 0 ? ` AND (${parts.join(" OR ")})` : " AND FALSE";
 }
 
 /**
@@ -1010,9 +1187,11 @@ function noteStaleHomepageInventory(capturedAt: unknown) {
  * in both modes. No paid-placement lookup is needed for the newest feed.
  *
  * selection narrows that same feed for the two homepage bands:
- * - 28hse-paid: 黃金必走盤, current sale gold then pinned in source index order;
- *   empty without a complete approved inventory or the tier table. The newest
- *   healthy snapshot still serves after 36 hours; an older snapshot never does.
+ * - 28hse-paid: 黃金必走盤, current sale gold/pinned placements ordered by the
+ *   verified 28Hse JSON-LD dateModified (newest first), then gold before pinned
+ *   and source index order for ties. Empty without a complete approved inventory
+ *   or the tier table. The newest healthy snapshot still serves after 36 hours;
+ *   an older snapshot never does.
  * - propertyhk: 筍盤推介 (宅谷). A unit that is also 黃金必走盤 is left in that
  *   band so the homepage does not repeat the card. The exclusion needs the
  *   tier table; without it, 宅谷 still renders and simply cannot see grades.
@@ -1058,11 +1237,12 @@ export async function fetchFeaturedProperties(input: {
     if (excludePaid28hse) where += ` AND NOT ${PAID_28HSE_PLACEMENT_SQL}`;
   }
   // Legacy callers retain their existing advert ordering. The paid homepage
-  // feed follows the captured index order within each grade, not collector age.
+  // feed puts the latest verified 28Hse listing update first across both paid
+  // grades, then gold before pinned and source index order as deterministic ties.
   const candidateOrder =
     paid28hse || propertyHk || newest ? LATEST_ADVERT_ORDER : LISTING_NEWEST_ORDER;
   const order = paid28hse
-    ? `${PROMOTION_TIER_RANK_EXPRESSION} ASC, promotion.source_position ASC, p.id ASC`
+    ? `promotion.source_updated_at DESC NULLS LAST, ${PROMOTION_TIER_RANK_EXPRESSION} ASC, promotion.source_position ASC, p.id ASC`
     : ranked
       ? `${PROMOTION_TIER_RANK_EXPRESSION} ASC, ${paid28hse ? LATEST_ADVERT_ORDER : LISTING_NEWEST_ORDER}`
       : candidateOrder;
@@ -1072,7 +1252,7 @@ export async function fetchFeaturedProperties(input: {
     canonicalListingCte(where, false, candidateOrder) + (paid28hse ? HOMEPAGE_COMPANY_CTE : "");
   const readsHomepageInventory = paid28hse || excludePaid28hse;
   const cte = readsHomepageInventory
-    ? canonical.replace(/^WITH /, `WITH ${HOMEPAGE_INVENTORY_CTE}, `)
+    ? canonical.replace(/^WITH /, () => `WITH ${HOMEPAGE_INVENTORY_CTE}, `)
     : canonical;
   const inventoryClockSql = readsHomepageInventory
     ? ", (SELECT captured_at FROM homepage_inventory_run) AS homepage_inventory_captured_at"
@@ -1092,6 +1272,101 @@ export async function fetchFeaturedProperties(input: {
     params,
   )) as DbRow[];
   if (readsHomepageInventory) noteStaleHomepageInventory(rows[0]?.homepage_inventory_captured_at);
+  return rows.map(mapListingCardRow);
+}
+
+/**
+ * 筍盤推介: active canonical public cards from Property.hk or the company
+ * legacy earnestproperty.com.hk inventory, inside the homepage corridor scope.
+ *
+ * 全部 and area views mix up to two confirmed 獨家盤 first with rotating
+ * general stock, filling any shortfall from the other bucket. The 獨家盤 view
+ * is exclusives only. Rotation is deterministic for a given seed (the homepage
+ * supplies the Hong Kong date), so SSR, hydration and CDN cache agree.
+ */
+export async function fetchSharpPromoProperties(
+  input: NeonSharpPromoInput,
+): Promise<NeonPropertyRow[]> {
+  if (!input || typeof input !== "object") throw new TypeError("INVALID_PUBLIC_SCOPE");
+  const filter = readSharpPromoFilter(input.filter);
+  const pageSize = boundedPublicCount(input.limit, 6, 6);
+  const rotationSeed = readSharpPromoRotationSeed(input.rotationSeed);
+  const excludeListingNos = normalizeSharpPromoExclusions(input.excludeListingNos ?? []);
+  const area = SHARP_PROMO_AREA_FILTERS.has(filter) ? normalizeSharpPromoArea(input.area) : null;
+  const scope = normalizeCorridorInventoryInput({
+    districtSlugs: input.districtSlugs ?? [],
+    estateSlugs: input.estateSlugs ?? [],
+    textAliases: input.textAliases ?? [],
+    outOfScopeTextAliases: input.outOfScopeTextAliases ?? [],
+    limit: pageSize,
+  });
+
+  const params: unknown[] = [];
+  const scopeWhere = corridorWhere(scope, params);
+  const seedParam = addParam(params, rotationSeed);
+  const excludeParam = excludeListingNos.length > 0 ? addParam(params, excludeListingNos) : null;
+  const areaClause = area ? sharpPromoAreaWhere(area, params) : "";
+  const limitParam = addParam(params, pageSize);
+  const companyCte = `, ${SHARP_PROMO_POOL_GROUPS_CTE}, ${SHARP_PROMO_EXCLUSIVE_CTES}, sharp_promo_companies AS (
+    SELECT c.*, ROW_NUMBER() OVER (
+      PARTITION BY COALESCE(NULLIF(UPPER(BTRIM(p.canonical_property_no)), ''), c.public_listing_no)
+      ORDER BY ${CURRENT_PUBLIC_OFFERING_ORDER}, c.public_listing_no ASC
+    ) AS company_rank
+    FROM canonical c
+    JOIN properties p ON p.id = c.id
+    JOIN sharp_promo_pool_groups pool_group
+      ON pool_group.public_listing_no = c.public_listing_no
+  )`;
+  const canonical = canonicalListingCte(scopeWhere, false, LATEST_ADVERT_ORDER) + companyCte;
+  const exclusionSql = excludeParam
+    ? ` AND NOT (
+      UPPER(c.public_listing_no) = ANY(${excludeParam}::text[])
+      OR COALESCE(NULLIF(UPPER(BTRIM(p.canonical_property_no)), ''), '') =
+        ANY(${excludeParam}::text[])
+    )`
+    : "";
+  const finalWhere =
+    filter === "exclusive" ? "WHERE is_exclusive" : `WHERE promo_rank <= ${limitParam}`;
+  const finalOrder =
+    filter === "exclusive"
+      ? "promo_rank ASC, public_listing_no ASC, id ASC"
+      : `CASE
+          WHEN is_exclusive AND promo_rank <= 2 THEN promo_rank
+          WHEN NOT is_exclusive THEN 100 + promo_rank
+          ELSE 200 + promo_rank
+        END ASC`;
+
+  const rows = (await sql().query(
+    `
+    ${canonical}, promo_candidates AS (
+      SELECT ${listingCardColumns},
+        (
+          exclusive_public.public_listing_no IS NOT NULL
+          OR exclusive_canonical.canonical_property_no IS NOT NULL
+        ) AS is_exclusive,
+        md5(COALESCE(c.public_listing_no, c.id::text) || ':' || ${seedParam}) AS rotation_key
+      FROM properties p JOIN sharp_promo_companies c ON c.id=p.id
+      LEFT JOIN estates e ON e.id = p.estate_id
+      LEFT JOIN sharp_promo_exclusive_public_nos exclusive_public
+        ON exclusive_public.public_listing_no = c.public_listing_no
+      LEFT JOIN sharp_promo_exclusive_canonical_nos exclusive_canonical
+        ON exclusive_canonical.canonical_property_no =
+          COALESCE(NULLIF(UPPER(BTRIM(p.canonical_property_no)), ''), '')
+      WHERE c.company_rank = 1${areaClause}${exclusionSql}
+    ), promo_ranked AS (
+      SELECT promo_candidates.*, ROW_NUMBER() OVER (
+        PARTITION BY is_exclusive
+        ORDER BY rotation_key ASC, public_listing_no ASC, id ASC
+      ) AS promo_rank
+      FROM promo_candidates
+    )
+    SELECT * FROM promo_ranked
+    ${finalWhere}
+    ORDER BY ${finalOrder}
+    LIMIT ${limitParam}
+    `,
+    params,
+  )) as DbRow[];
   return rows.map(mapListingCardRow);
 }
 

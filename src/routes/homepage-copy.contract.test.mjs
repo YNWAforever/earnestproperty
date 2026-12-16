@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./index.tsx", import.meta.url), "utf8");
+const queriesSource = await readFile(new URL("../lib/queries.ts", import.meta.url), "utf8");
 // EstateCard/CoreEstateGrid moved out of this route into their own component
 // module, so they can be rendered against fixtures by EstateGroupGrid.test.tsx
 // rather than only scanned as text. These assertions follow the code.
@@ -10,6 +11,7 @@ const gridModuleSource = await readFile(
   new URL("../components/site/EstateGroupGrid.tsx", import.meta.url),
   "utf8",
 );
+const { clientAreaGroupsInNavOrder } = await import("../content/client-area-presentation.ts");
 
 test("homepage uses Chinese-only large headings for the requested sections", () => {
   for (const title of ["黃金必走盤", "筍盤推介", "精選樓盤影片", "深井核心屋苑", "為何選晉誠"]) {
@@ -28,13 +30,28 @@ test("homepage uses Chinese-only large headings for the requested sections", () 
 
 test("筍盤推介 uses the corrected copy in its heading, empty state and WhatsApp enquiry", () => {
   const promoBand = source.match(
-    /<HomepageListingBand\b[^>]*\blistings=\{propertyHkPromo\}[^>]*\/>/,
+    /<HomepageListingBand\b[^>]*\blistings=\{promoListings\}[^>]*\/>/,
   )?.[0];
-  assert.ok(promoBand, "the Property.hk homepage band is present");
+  assert.ok(promoBand, "the 筍盤推介 homepage band is present");
   assert.match(promoBand, /title="筍盤推介"/);
   assert.match(promoBand, /emptyTitle="暫時未有筍盤推介"/);
   assert.match(promoBand, /whatsappMessage="你好，想查詢筍盤推介"/);
   assert.doesNotMatch(promoBand, /荀盤推介/);
+});
+
+test("筍盤推介 exposes 全部 plus 獨家盤 and the three client area filter chips", () => {
+  assert.deepEqual(
+    clientAreaGroupsInNavOrder().map((group) => group.label),
+    ["深井 / 青龍頭", "青山公路區小欖至三聖", "油柑頭汀九"],
+  );
+  assert.match(queriesSource, /\{ key: "all", label: "全部" \}/);
+  assert.match(queriesSource, /\{ key: "exclusive", label: "獨家盤" \}/);
+  assert.match(queriesSource, /\.\.\.clientAreaGroupsInNavOrder\(\)\.map/);
+
+  assert.match(source, /filters=\{\{[\s\S]*?items: HOMEPAGE_PROMO_FILTERS/);
+  assert.match(source, /role="group"[\s\S]*?aria-label="筍盤推介篩選"/);
+  assert.match(source, /aria-pressed=\{selected\}/);
+  assert.match(source, /aria-controls="homepage-promo-listings"/);
 });
 
 test("homepage keeps the featured video section in the requested order", () => {
