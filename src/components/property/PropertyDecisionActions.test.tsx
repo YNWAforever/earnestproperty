@@ -335,3 +335,34 @@ describe("salesman-branded property link contact card", () => {
     expect($("[data-property-mobile-actions]").attr("data-shared-agent-slug")).toBeUndefined();
   });
 });
+
+describe("property contact card labels", () => {
+  for (const Component of [PropertyDecisionActions, PropertyMobileContactSummary]) {
+    for (const [sharedAgent, label] of [
+      [SHARED_AGENT, "由 夏振明 負責"],
+      [null, "負責經紀"],
+    ] as const) {
+      test(`${Component.name} labels the contact card "${label}"`, () => {
+        const $ = load(
+          renderToStaticMarkup(
+            createElement(Component, {
+              agent: SHARED_AGENT,
+              sharedAgent,
+              branchContact: SITE_BRANCHES[0],
+              fallbackWhatsapp: "85290001111",
+              listingNo: "B059390",
+              title: "測試售盤",
+              dealType: "sale",
+              price: 8_880_000,
+              onInquiry: () => undefined,
+            }),
+          ),
+        );
+
+        const card = $('[data-listing-no="B059390"]');
+        expect(card.find("h2").first().text()).toBe(label);
+        if (sharedAgent) expect(card.attr("aria-label")).toBe(label);
+      });
+    }
+  }
+});

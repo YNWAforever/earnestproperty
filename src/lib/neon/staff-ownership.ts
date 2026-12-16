@@ -60,6 +60,8 @@ export const STAFF_HISTORICAL_COLUMNS = [
   // Last editor of a manual property override; attribution never transfers.
   "updated_by",
   "share_agent_id",
+  // Which colleague a share event was branded for; historical attribution never transfers.
+  "agent_staff_id",
   "actor_id",
   "actor_staff_id",
   "approved_by",

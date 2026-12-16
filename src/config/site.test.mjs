@@ -591,6 +591,9 @@ test("privacy, disclaimer and terms pages exist and are linked from the footer, 
 // /estate-reviews went missing in the first place.
 test("sitemap lists every indexable public route", () => {
   const nonPublicPrefix = /^(?:__root|admin|api|auth|account|dashboard|control-plane|sitemap)\b/;
+  // Personalized shortlist URLs are deliberately noindex utility pages, not
+  // canonical search landing pages.
+  const noindexUtilityRoutes = new Set(["/shortlist"]);
   const declared = [
     readFileSync("src/routes/sitemap[.]xml.ts", "utf8"),
     readFileSync("src/content/seo.ts", "utf8"),
@@ -613,6 +616,7 @@ test("sitemap lists every indexable public route", () => {
       const path = `/${segments.filter((segment) => segment !== "index").join("/")}`;
       return path === "/" ? "/" : path;
     })
+    .filter((path) => !noindexUtilityRoutes.has(path))
     .filter((path) => !declared.includes(`"${path}"`));
 
   assert.deepEqual(missing, [], `sitemap is missing public routes: ${missing.join(", ")}`);

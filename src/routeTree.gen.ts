@@ -23,6 +23,7 @@ import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as MortgageRouteImport } from './routes/mortgage'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
+import { Route as ShortlistRouteImport } from './routes/shortlist'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as TransactionsRouteImport } from './routes/transactions'
@@ -164,6 +165,11 @@ const PrivacyRoute = PrivacyRouteImport.update({
 const RobotsDottxtRoute = RobotsDottxtRouteImport.update({
   id: '/robots.txt',
   path: '/robots.txt',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ShortlistRoute = ShortlistRouteImport.update({
+  id: '/shortlist',
+  path: '/shortlist',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
@@ -557,6 +563,7 @@ export interface FileRoutesByFullPath {
   '/mortgage': typeof MortgageRoute
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
+  '/shortlist': typeof ShortlistRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/terms': typeof TermsRoute
   '/transactions': typeof TransactionsRoute
@@ -643,6 +650,7 @@ export interface FileRoutesByTo {
   '/mortgage': typeof MortgageRoute
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
+  '/shortlist': typeof ShortlistRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/terms': typeof TermsRoute
   '/transactions': typeof TransactionsRoute
@@ -732,6 +740,7 @@ export interface FileRoutesById {
   '/mortgage': typeof MortgageRoute
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
+  '/shortlist': typeof ShortlistRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/terms': typeof TermsRoute
   '/transactions': typeof TransactionsRoute
@@ -822,6 +831,7 @@ export interface FileRouteTypes {
     | '/mortgage'
     | '/privacy'
     | '/robots.txt'
+    | '/shortlist'
     | '/sitemap.xml'
     | '/terms'
     | '/transactions'
@@ -908,6 +918,7 @@ export interface FileRouteTypes {
     | '/mortgage'
     | '/privacy'
     | '/robots.txt'
+    | '/shortlist'
     | '/sitemap.xml'
     | '/terms'
     | '/transactions'
@@ -996,6 +1007,7 @@ export interface FileRouteTypes {
     | '/mortgage'
     | '/privacy'
     | '/robots.txt'
+    | '/shortlist'
     | '/sitemap.xml'
     | '/terms'
     | '/transactions'
@@ -1085,6 +1097,7 @@ export interface RootRouteChildren {
   MortgageRoute: typeof MortgageRoute
   PrivacyRoute: typeof PrivacyRoute
   RobotsDottxtRoute: typeof RobotsDottxtRoute
+  ShortlistRoute: typeof ShortlistRoute
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   TermsRoute: typeof TermsRoute
   TransactionsRoute: typeof TransactionsRoute
@@ -1223,6 +1236,13 @@ declare module '@tanstack/react-router' {
       path: '/robots.txt'
       fullPath: '/robots.txt'
       preLoaderRoute: typeof RobotsDottxtRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/shortlist': {
+      id: '/shortlist'
+      path: '/shortlist'
+      fullPath: '/shortlist'
+      preLoaderRoute: typeof ShortlistRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sitemap.xml': {
@@ -1883,6 +1903,7 @@ const rootRouteChildren: RootRouteChildren = {
   MortgageRoute: MortgageRoute,
   PrivacyRoute: PrivacyRoute,
   RobotsDottxtRoute: RobotsDottxtRoute,
+  ShortlistRoute: ShortlistRoute,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
   TermsRoute: TermsRoute,
   TransactionsRoute: TransactionsRoute,

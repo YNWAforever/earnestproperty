@@ -27,8 +27,11 @@ export const WEBSITE_LISTING_NO_PATTERN: RegExp;
 export function isValidWebsiteListingNo(value: unknown): value is string;
 
 export function isMissingShareAttributionColumnError(error: unknown): boolean;
+export function isMissingShareChannelColumnError(error: unknown): boolean;
+
 export type WebsiteInquiryPersistenceInput = {
   sharedAgentId?: string | null;
+  shareChannel?: string | null;
   submissionId?: string;
   name: string;
   phone: string;

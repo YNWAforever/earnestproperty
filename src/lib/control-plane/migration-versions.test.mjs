@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -67,4 +67,28 @@ test("the migration that broke 代理管理 is covered", () => {
     MIGRATION_VERSIONS.includes("20260802100000_agent_specialties.sql"),
     "the agent_specialties migration must be tracked",
   );
+});
+
+test("the share channel migration adds nullable columns and partial indexes idempotently", () => {
+  const version = "20261216130000_share_channel_attribution.sql";
+  const sql = readFileSync(join(root, "neon/migrations", version), "utf8");
+  assert.ok(MIGRATION_VERSIONS.includes(version));
+  for (const table of ["inquiries", "crm_leads"]) {
+    assert.match(
+      sql,
+      new RegExp(
+        "ALTER TABLE " + table + "\\s+ADD COLUMN IF NOT EXISTS share_channel TEXT\\s*;",
+        "i",
+      ),
+    );
+    assert.match(
+      sql,
+      new RegExp(
+        "CREATE INDEX IF NOT EXISTS \\w+\\s+ON " +
+          table +
+          "\\s*\\(share_channel\\)\\s+WHERE share_channel IS NOT NULL\\s*;",
+        "i",
+      ),
+    );
+  }
 });

@@ -7,6 +7,7 @@ import type { AgentShareLinkContext } from "@/lib/neon/admin-data.types";
 type AgentShareContextState = {
   context: AgentShareLinkContext | null;
   error: string | null;
+  loading: boolean;
 };
 
 /**
@@ -23,15 +24,18 @@ export function useAgentShareContext(): AgentShareContextState {
   const userId = user?.id ?? null;
   const [context, setContext] = useState<AgentShareLinkContext | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(Boolean(userId));
 
   useEffect(() => {
     if (!userId) {
       setContext(null);
       setError(null);
+      setLoading(false);
       return;
     }
 
     let cancelled = false;
+    setLoading(true);
     fetchAgentShareLinkContext()
       .then((data) => {
         if (cancelled) return;
@@ -42,6 +46,9 @@ export function useAgentShareContext(): AgentShareContextState {
         if (cancelled) return;
         setContext(null);
         setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
 
     return () => {
@@ -49,5 +56,5 @@ export function useAgentShareContext(): AgentShareContextState {
     };
   }, [userId]);
 
-  return { context, error };
+  return { context, error, loading };
 }

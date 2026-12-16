@@ -1,3 +1,5 @@
+import type { normalizeShareVia } from "../../lib/property-share.js";
+
 export type PropertyDecision = {
   intent: "buyer" | "renter";
   inquiryLabel: "查詢此售盤" | "查詢此租盤";
@@ -27,6 +29,7 @@ export function buildPropertyInquiryPayload(input: {
   consentWhatsapp: boolean;
   /** Resolved `?agent=` share-link agent id; omitted when the visitor arrived normally. */
   sharedAgentId?: string | null;
+  shareChannel?: string | null;
 }): {
   name: string;
   phone: string;
@@ -37,4 +40,5 @@ export function buildPropertyInquiryPayload(input: {
   agentId?: string;
   consentWhatsapp: boolean;
   shared_agent_id?: string;
+  share_channel?: NonNullable<ReturnType<typeof normalizeShareVia>>;
 };

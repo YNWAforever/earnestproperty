@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  deepEqual,
+  redirect,
+} from "@tanstack/react-router";
+import { buildPropertyShareSearch } from "../lib/property-share.js";
 
 /**
  * Route-level contract tests for the salesman-branded property link.
@@ -18,11 +27,72 @@ const read = (path) => readFileSync(join(root, path), "utf8");
 
 const route = read("src/routes/property.$listingNo.tsx");
 const actions = read("src/components/property/PropertyDecisionActions.tsx");
-test("search, redirects, offering switches and re-sharing preserve attribution", () => {
+// Exercise the route's search options and offering navigation without the Neon loader.
+function propertyRouter(href) {
+  const root = createRootRoute();
+  const options = route.slice(route.indexOf("validateSearch:"), route.indexOf("loader: async"));
+  const property = createRoute({
+    getParentRoute: () => root,
+    path: "/property/$listingNo",
+    ...new Function("buildPropertyShareSearch", "deepEqual", "redirect", `return { ${options} }`)(
+      buildPropertyShareSearch,
+      deepEqual,
+      redirect,
+    ),
+  });
+  return createRouter({
+    routeTree: root.addChildren([property]),
+    history: createMemoryHistory({ initialEntries: [href] }),
+    isServer: true,
+  });
+}
+
+const switchOptions = route.match(/void navigate\((\{[\s\S]*?\})\)\s*\}/)[1];
+const switchOffering = new Function("offer", "buildPropertyShareSearch", `return ${switchOptions}`);
+
+for (const [query, expected] of [
+  ["via=unknown", {}],
+  ["via=POSTER", {}],
+  ["via=copy&via=poster", {}],
+  ["agent=andy&deal=rent&via=bad&extra=1", { agent: "andy", deal: "rent" }],
+  ["agent=andy", { agent: "andy" }],
+  ...["copy", "whatsapp", "native", "poster", "shortlist", "hub"].map((via) => [
+    `agent=andy&deal=sale&via=${via}`,
+    { agent: "andy", deal: "sale", via },
+  ]),
+]) {
+  test(`property router keeps only supported search on entry and offering switches: ${query}`, async () => {
+    const path = "/property/B054645";
+    const router = propertyRouter(`${path}?${query}`);
+    for (const deal of ["sale", "rent"]) {
+      const options = switchOffering({ deal_type: deal }, buildPropertyShareSearch);
+      const target = router.buildLocation({ ...options, _includeValidateSearch: true });
+      assert.deepEqual(target.search, { ...expected, deal });
+      assert.deepEqual(Object.fromEntries(new URLSearchParams(target.searchStr)), {
+        ...expected,
+        deal,
+      });
+    }
+
+    await router.load();
+    let loaded = router;
+    if (router._serverResult.type === "redirect") {
+      loaded = propertyRouter(router._serverResult.redirect.headers.get("Location"));
+      await loaded.load();
+    }
+    assert.equal(loaded._serverResult.type, "render");
+    assert.equal(loaded.history.location.pathname, path);
+    assert.deepEqual(
+      Object.fromEntries(new URLSearchParams(loaded.history.location.search)),
+      expected,
+    );
+    assert.deepEqual(loaded.state.matches.at(-1).search, expected);
+  });
+}
+
+test("search and re-sharing preserve attribution", () => {
   assert.match(route, /validateSearch: buildPropertyShareSearch/);
   assert.match(route, /loaderDeps:[^\n]*search.agent/);
-  assert.match(route, /statusCode: 301,[\s\S]*?\.\.\.previous/);
-  assert.match(route, /\.\.\.previous, deal: offer.deal_type/);
   assert.match(
     route,
     /buildPropertyShareUrl\(\{[\s\S]*?agentSlug: sharedAgent\?\.public_slug[\s\S]*?deal: search.deal/,

@@ -199,3 +199,156 @@ test("the admin button reports exactly why it cannot build a link", async () => 
   );
   assert.equal(AGENT_SHARE_MESSAGES.missingProfile, "此帳戶尚未連結代理個人檔案");
 });
+
+test("friendly captions use the right voice and only promise direct WhatsApp when available", async () => {
+  const { buildAgentShareMessage } = await share();
+  const url = "https://earnestproperty.vercel.app/property/B059390?agent=andy-hah";
+  const base = {
+    listingNo: "B059390",
+    listingTitle: "2房海景",
+    estateName: "碧堤半島",
+    priceLabel: "售 HK$1,268萬",
+    bedroomsLabel: "2 房",
+    areaLabel: "實用 650 呎",
+    agentName: "夏安迪",
+    url,
+  };
+
+  const self = buildAgentShareMessage({ ...base, hasDirectWhatsapp: true });
+  assert.match(self, /^你好！我係晉誠地產 夏安迪，想介紹呢個樓盤俾你：/);
+  assert.match(self, /碧堤半島 2房海景/);
+  assert.match(self, /售 HK\$1,268萬｜2 房｜實用 650 呎/);
+  assert.match(self, /直接 WhatsApp 我：/);
+  assert.ok(self.endsWith(url));
+
+  const referral = buildAgentShareMessage({
+    ...base,
+    shareAs: "referral",
+    hasDirectWhatsapp: true,
+  });
+  assert.match(referral, /^你好！晉誠地產 夏安迪 想介紹呢個樓盤俾你：/);
+  assert.doesNotMatch(referral, /我係晉誠地產/);
+  assert.match(referral, /直接 WhatsApp 夏安迪：/);
+
+  const companyFallback = buildAgentShareMessage({
+    ...base,
+    hasDirectWhatsapp: false,
+  });
+  assert.doesNotMatch(companyFallback, /直接 WhatsApp/);
+  assert.match(companyFallback, /睇樓盤詳情同查詢：/);
+
+  const numberOnly = buildAgentShareMessage({
+    listingNo: "B059390",
+    agentName: "夏安迪",
+    url,
+  });
+  assert.match(numberOnly, /樓盤 B059390/);
+});
+
+test("slug suggestions are printable, bounded and fall back to a stable staff id", async () => {
+  const { suggestAgentPublicSlug } = await share();
+
+  assert.equal(suggestAgentPublicSlug({ nameEn: "  André Chan  " }), "andre-chan");
+  assert.equal(suggestAgentPublicSlug({ nameEn: "Chan, Tai-Man" }), "chan-tai-man");
+  assert.equal(suggestAgentPublicSlug({ nameEn: "A".repeat(60) }), "a".repeat(48));
+  assert.equal(
+    suggestAgentPublicSlug({ nameEn: "", staffId: "DA388A39-C87E-47B2-BD64-97A3E5F41420" }),
+    "agent-da388a39",
+  );
+  assert.equal(suggestAgentPublicSlug({ nameEn: "陳大文", staffId: "" }), "");
+});
+
+test("agent hub helpers build the canonical public path and friendly caption", async () => {
+  const { buildAgentHubPath, buildAgentHubUrl, buildAgentHubShareMessage } = await share();
+  assert.equal(buildAgentHubPath("andy-hah"), "/agents/andy-hah");
+  assert.equal(buildAgentHubPath("bad slug"), "/agents");
+  assert.equal(
+    buildAgentHubUrl({ siteUrl: "https://www.earnestproperty.com/", agentSlug: "andy-hah" }),
+    "https://www.earnestproperty.com/agents/andy-hah",
+  );
+  const caption = buildAgentHubShareMessage({
+    agentName: "夏安迪",
+    saleCount: 2,
+    rentCount: 1,
+    hasDirectWhatsapp: true,
+    url: "https://www.earnestproperty.com/agents/andy-hah",
+  });
+  assert.match(caption, /2 個出售 · 1 個出租/);
+  assert.match(caption, /直接 WhatsApp 我/);
+  const referral = buildAgentHubShareMessage({
+    agentName: "夏安迪",
+    shareAs: "referral",
+    hasDirectWhatsapp: false,
+    url: "https://www.earnestproperty.com/agents/andy-hah",
+  });
+  assert.match(referral, /介紹晉誠地產 夏安迪 嘅樓盤主頁/);
+  assert.doesNotMatch(referral, /直接 WhatsApp/);
+});
+
+test("share channels accept only the six exact values", async () => {
+  const { SHARE_VIA_VALUES, normalizeShareVia } = await share();
+  const channels = ["copy", "whatsapp", "native", "poster", "shortlist", "hub"];
+
+  assert.deepEqual(SHARE_VIA_VALUES, channels);
+  for (const channel of channels) {
+    assert.equal(normalizeShareVia(channel), channel);
+    assert.equal(normalizeShareVia(channel.toUpperCase()), null);
+    assert.equal(normalizeShareVia(` ${channel} `), null);
+  }
+  for (const value of [undefined, null, "", " ", "email", "constructor", 42, ["copy"]]) {
+    assert.equal(normalizeShareVia(value), null);
+  }
+});
+
+test("share channels have exact zh-HK labels", async () => {
+  const { shareChannelLabel } = await share();
+  const labels = {
+    copy: "複製連結",
+    whatsapp: "WhatsApp",
+    native: "手機分享",
+    poster: "海報／QR",
+    shortlist: "精選清單",
+    hub: "代理主頁",
+  };
+
+  for (const [channel, label] of Object.entries(labels)) {
+    assert.equal(shareChannelLabel(channel), label);
+  }
+  for (const value of [undefined, null, "email", "constructor", "COPY", " copy "]) {
+    assert.equal(shareChannelLabel(value), "");
+  }
+});
+
+test("share URLs carry valid channels and omit invalid channels", async () => {
+  const { buildPropertySharePath, buildPropertyShareUrl } = await share();
+  const input = { listingNo: "B059390", agentSlug: "andy-hah", via: "poster" };
+
+  assert.equal(buildPropertySharePath(input), "/property/B059390?agent=andy-hah&via=poster");
+  assert.equal(
+    buildPropertyShareUrl({
+      ...input,
+      deal: "sale",
+      siteUrl: "https://earnestproperty.vercel.app/",
+    }),
+    "https://earnestproperty.vercel.app/property/B059390?agent=andy-hah&deal=sale&via=poster",
+  );
+  assert.equal(
+    buildPropertySharePath({ ...input, via: "POSTER" }),
+    "/property/B059390?agent=andy-hah",
+  );
+});
+
+test("share search keeps only recognized attribution parameters", async () => {
+  const { buildPropertyShareSearch } = await share();
+  const input = { agent: "andy-hah", deal: "sale", via: "shortlist", junk: "x" };
+
+  assert.deepEqual(buildPropertyShareSearch(input), {
+    agent: "andy-hah",
+    deal: "sale",
+    via: "shortlist",
+  });
+  assert.deepEqual(buildPropertyShareSearch({ ...input, via: "other" }), {
+    agent: "andy-hah",
+    deal: "sale",
+  });
+});

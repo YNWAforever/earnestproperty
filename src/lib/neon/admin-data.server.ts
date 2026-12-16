@@ -28,6 +28,7 @@ import {
   type AgentProfileSecurityTarget,
 } from "./staff-security-policy";
 import type { ShareAgentProfile } from "@/lib/property-share.js";
+import type { WebsiteInquiryInput } from "./admin-data";
 import type {
   AgentShareLinkContext,
   AdminAgentProfileInput,
@@ -2859,6 +2860,7 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
       l.note,
       l.created_at,
       l.assigned_agent_id,
+      to_jsonb(l)->>'share_channel' AS share_channel,
       ${
         withShareAttribution
           ? "l.share_agent_id,\n      COALESCE(sharer.name_zh, sharer.name_en) AS share_agent_name,"
@@ -2902,6 +2904,10 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
       l.created_at,
       l.contact_id,
       l.assigned_agent_id,
+      to_jsonb(l)->>'share_agent_id' AS share_agent_id,
+      COALESCE(sharer.name_zh, sharer.name_en) AS share_agent_name,
+      to_jsonb(l)->>'share_channel' AS share_channel,
+      ${staffPhoneSql("c.phone")} AS staff_phone,
       l.preferred_estates,
       ${leadVersionSql("l")} AS version,
       l.quality,
@@ -2922,6 +2928,7 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
     FROM crm_leads l
     LEFT JOIN crm_contacts c ON c.id = l.contact_id
     LEFT JOIN properties p ON p.id = l.property_id
+    LEFT JOIN staff_users sharer ON sharer.id = (to_jsonb(l)->>'share_agent_id')::uuid
     LEFT JOIN staff_users qm ON qm.id = l.quality_marked_by
     WHERE l.id = $1${scope !== null ? " AND l.assigned_agent_id = $2" : ""}
     LIMIT 1
@@ -2963,6 +2970,10 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
     email: stringOrNull(lead.email),
     opt_in_whatsapp: lead.opt_in_whatsapp === true,
     assigned_agent_id: stringOrNull(lead.assigned_agent_id),
+    share_agent_id: stringOrNull(lead.share_agent_id),
+    share_agent_name: stringOrNull(lead.share_agent_name),
+    share_channel: stringOrNull(lead.share_channel),
+    staff_phone: lead.staff_phone === true,
     listing_no: stringOrNull(lead.listing_no),
     property_title: stringOrNull(lead.property_title),
     contact_id: stringOrNull(lead.contact_id),
@@ -5073,6 +5084,7 @@ export async function createWebsiteInquiry(input: {
    * the staff member really is a correspondent agent of that property (checked in SQL). */
   agentId?: string | null;
   shared_agent_id?: string | null;
+  share_channel?: WebsiteInquiryInput["share_channel"];
   /** Estate the visitor asked about, when the form/link carried one. Resolved against
    * estate-registry and the manager rotation; an unknown slug is dropped. */
   estateSlug?: string | null;
@@ -5132,6 +5144,7 @@ export async function createWebsiteInquiry(input: {
       propertyReferenceRequested: !!rawPropertyId || !!rawListingNo,
       agentId: requestedAgentId,
       sharedAgentId: input.shared_agent_id,
+      shareChannel: input.share_channel,
       estateManagerStaffId,
       consentWhatsapp: optInWhatsapp,
       suspectedBot: input.suspectedBot === true,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
+import { buildPropertyShareSearch } from "../lib/property-share.js";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Maximize, Bed, Bath, Building2, Calendar } from "lucide-react";
@@ -132,6 +133,20 @@ test("public detail omits unknown or held source location and escapes text", () 
   assert.doesNotMatch(escaped, /<b>9<\/b>/);
 });
 
+test("property detail passes the validated share channel and shared agent name to the inquiry form", () => {
+  const inquiryForm = routeSource.match(/<PropertyInquiryForm\b[^>]*\/>/)?.[0] ?? "";
+  assert.match(
+    inquiryForm,
+    /\bshareChannel=\{search\.via\}/,
+    "expected the validated share channel",
+  );
+  assert.match(
+    inquiryForm,
+    /\bsharedAgentName=\{sharedAgentName\}/,
+    "expected the shared agent name",
+  );
+});
+
 // --- fetchPropertyByListingNo no longer hardcodes status = 'active' ------
 
 function extractServerFn(name, nextExportMarker) {
@@ -251,7 +266,7 @@ function buildLoader() {
   const snippet = `
 ${unavailableMatch[0]}
 async function loader(params, deps) {
-  const { fetchNeonPublicAgentProfileForShare, fetchPropertyByListingNo, notFound, redirect, fetchSimilarListings, fetchEstateTransactions, fetchEstateMarketBlock, fetchNeonBranches, resolveWhatsappLinks = async()=>({enabled:false,links:[],fallbackHref:null,actions:[]}), activePropertyOfferings = p=>p.offerings??[p], publicPropertyNo=p=>p.public_listing_no??p.listing_no, publicPropertyTitle=p=>p.title_zh??"", sanitizeListingText=s=>s, resolvePublicWaAction=offer=>({href:"/contact",mode:"contact",publicListingNo:offer.publicListingNo,dealType:offer.dealType}), resolveWebsiteActions=offers=>({actions:offers.map(offer=>({href:"/contact",mode:"contact",publicListingNo:offer.publicListingNo,dealType:offer.dealType}))}), resolveOldSearchCode = () => null } = deps;
+  const { buildPropertyShareSearch, fetchNeonPublicAgentProfileForShare, fetchPropertyByListingNo, notFound, redirect, fetchSimilarListings, fetchEstateTransactions, fetchEstateMarketBlock, fetchNeonBranches, resolveWhatsappLinks = async()=>({enabled:false,links:[],fallbackHref:null,actions:[]}), activePropertyOfferings = p=>p.offerings??[p], publicPropertyNo=p=>p.public_listing_no??p.listing_no, publicPropertyTitle=p=>p.title_zh??"", sanitizeListingText=s=>s, resolvePublicWaAction=offer=>({href:"/contact",mode:"contact",publicListingNo:offer.publicListingNo,dealType:offer.dealType}), resolveWebsiteActions=offers=>({actions:offers.map(offer=>({href:"/contact",mode:"contact",publicListingNo:offer.publicListingNo,dealType:offer.dealType}))}), resolveOldSearchCode = () => null } = deps;
   const SITE_CONTACT = { whatsappPhone: "" };
   ${body}
 }
@@ -684,6 +699,7 @@ test("legacy sale and rent URLs redirect to the same stable unit and preserve re
       loader(
         { listingNo: `B054645-6782226-${suffix}` },
         {
+          buildPropertyShareSearch,
           fetchPropertyByListingNo: async () => property,
           redirect: (input) => {
             options = input;
@@ -695,7 +711,16 @@ test("legacy sale and rent URLs redirect to the same stable unit and preserve re
     );
     assert.equal(options.statusCode, 301);
     assert.equal(options.params.listingNo, "B054645");
-    assert.equal(options.search({}).deal, suffix === "R" ? "rent" : "sale");
+    const deal = suffix === "R" ? "rent" : "sale";
+    assert.deepEqual(options.search({ agent: "andy" }), { agent: "andy", deal });
+    for (const via of ["invalid", "COPY", ["copy", "poster"]]) {
+      assert.deepEqual(options.search({ agent: "andy", via, extra: "drop" }), {
+        agent: "andy",
+        deal,
+      });
+    }
+    const valid = { agent: "andy", deal: "sale", via: "poster" };
+    assert.deepEqual(options.search(valid), valid);
   }
 });
 
@@ -882,4 +907,12 @@ test("property headers are set only when loaderData.property exists", async () =
   assert.equal(headers(ctx("success", undefined)), undefined);
   assert.equal(headers(ctx("notFound", undefined)), undefined);
   assert.equal(headers(ctx("error", { property: { id: "p1" } })), undefined);
+});
+
+test("only an available shared listing renders the referral intro", () => {
+  assert.equal([...routeSource.matchAll(/<PropertyShareIntro\b/g)].length, 1);
+  assert.match(
+    routeSource,
+    /\{\s*sharedAgent\s*&&\s*!isUnavailable\s*\?\s*\(\s*<PropertyShareIntro\b[^>]*\bonInquiry=\{focusInquiry\}[^>]*\/>\s*\)\s*:\s*null\s*\}/,
+  );
 });

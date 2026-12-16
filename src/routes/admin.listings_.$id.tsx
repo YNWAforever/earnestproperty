@@ -9,6 +9,7 @@ import { useNeonAuth } from "@/hooks/use-neon-auth";
 import { staffSessionStore, useStaffSession } from "@/components/admin/staff-session";
 import { fetchAdminManagedProperty } from "@/lib/neon/admin-properties";
 import type { ManagedPropertyDetail } from "@/lib/neon/admin-properties.types";
+import { neutralPropertyTitle } from "@/lib/admin/property-management-ui";
 export const Route = createFileRoute("/admin/listings_/$id")({
   head: () => ({
     meta: [{ title: "管理物業｜Earnest Admin" }, { name: "robots", content: "noindex" }],
@@ -57,7 +58,11 @@ function EditAdminListingWorkspace({ identity }: { identity: string }) {
       ]) === identity
     );
   }, [identity]);
-  const { context: shareContext } = useAgentShareContext();
+  const {
+    context: shareContext,
+    loading: shareLoading,
+    error: shareContextError,
+  } = useAgentShareContext();
   const [property, setProperty] = useState<ManagedPropertyDetail | null>(null);
   const [fetching, setFetching] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +94,11 @@ function EditAdminListingWorkspace({ identity }: { identity: string }) {
       cancelled = true;
     };
   }, [id, userId, loading, retry, isWorkspaceCurrent]);
+  const sale = property?.offerings.sale ?? null;
+  const rent = property?.offerings.rent ?? null;
+  const saleActive = sale?.status === "active";
+  const rentActive = rent?.status === "active";
+  const publicOffer = saleActive || rentActive;
   return (
     <AdminShell
       contentWidth="standard"
@@ -115,22 +125,44 @@ function EditAdminListingWorkspace({ identity }: { identity: string }) {
       ) : null}
       {!loading && !fetching && !error && !property ? <p>找不到物業或沒有存取權限。</p> : null}
       {property ? (
-        <>
-          <AgentShareLinkButton
-            context={shareContext}
-            listingNo={property.propertyNo}
-            status={
-              Object.values(property.offerings).some((offer) => offer?.status === "active")
-                ? "active"
-                : "offline"
-            }
-            showUrl
-          />
+        <div className="pb-28 lg:pb-0">
+          <section
+            aria-labelledby="property-share-heading"
+            className="mb-5 rounded-xl border bg-card p-4"
+          >
+            <h2 id="property-share-heading" className="text-base font-semibold">
+              分享呢個樓盤
+            </h2>
+            <p className="mt-1 mb-3 text-sm text-muted-foreground">
+              用個人連結分享，客人會見到由所選代理負責；樓盤查詢會保留分享歸屬。
+            </p>
+            <AgentShareLinkButton
+              context={shareContext}
+              contextLoading={shareLoading}
+              contextError={Boolean(shareContextError)}
+              listingNo={property.propertyNo}
+              listingTitle={neutralPropertyTitle(property.shared.title_zh || property.title)}
+              estateName={property.estateName}
+              saleableArea={property.shared.saleable_area ?? property.saleableArea}
+              bedrooms={property.shared.bedrooms}
+              salePrice={saleActive ? sale.price : null}
+              rentPrice={rentActive ? rent.rent : null}
+              saleActive={saleActive}
+              rentActive={rentActive}
+              coverImageUrl={property.shared.images[0] ?? null}
+              status={publicOffer ? "active" : "offline"}
+              showPreview
+              showPoster
+              showUrl
+              stickyMobile
+            />
+          </section>
           <AdminPropertyWorkspace
             key={`${id}:${retry}`}
             initial={property}
             sourceId={id}
             isWorkspaceCurrent={isWorkspaceCurrent}
+            onPropertyUpdated={setProperty}
             onUnavailable={() => {
               if (!isWorkspaceCurrent()) return;
               unavailable.current = true;
@@ -139,7 +171,7 @@ function EditAdminListingWorkspace({ identity }: { identity: string }) {
               setError(null);
             }}
           />
-        </>
+        </div>
       ) : null}
     </AdminShell>
   );

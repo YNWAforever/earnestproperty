@@ -832,3 +832,93 @@ test("a lead 張秋 owns resolves to the same staff member as the copy", async (
     LEAD_COPY_STAFF_ID,
   );
 });
+
+const SHARE_AGENT = "22222222-2222-4222-8222-222222222222";
+const sharedInquiry = {
+  name: "Test visitor",
+  phone: "12345678",
+  normalizedPhone: null,
+  email: null,
+  message: null,
+  listingNo: null,
+  propertyId: "11111111-1111-4111-8111-111111111111",
+  consentWhatsapp: false,
+  sharedAgentId: SHARE_AGENT,
+  shareChannel: "poster",
+};
+
+async function persistShareInquiry(overrides = {}, missingColumns = []) {
+  const { persistWebsiteInquiry } = await import(moduleUrl);
+  const writes = [];
+  const result = await persistWebsiteInquiry(
+    async (sql, params) => {
+      if (!/INSERT INTO inquiries/.test(sql)) return [{ available: false }];
+      writes.push({ sql, params });
+      const missingColumn = missingColumns.find((column) => sql.includes(column));
+      if (missingColumn) {
+        throw Object.assign(new Error('column "' + missingColumn + '" does not exist'), {
+          code: "42703",
+        });
+      }
+      return [{ id: "inquiry-1", lead_alert_queued: true }];
+    },
+    { ...sharedInquiry, ...overrides },
+  );
+
+  assert.deepEqual(result, { id: "inquiry-1", leadAlertQueued: true });
+  return writes;
+}
+
+test("a shared-agent enquiry binds the channel to both inserts behind the resolved agent", async () => {
+  const [write] = await persistShareInquiry();
+  for (const table of ["crm_leads", "inquiries"]) {
+    assert.match(
+      write.sql,
+      new RegExp("INSERT INTO " + table + "\\s*\\([^)]*\\bshare_agent_id, share_channel\\s*\\)"),
+    );
+  }
+  const guardedChannel =
+    /CASE WHEN \(SELECT share_agent_id FROM resolved_listing\) IS NOT NULL THEN \$(\d+)::text END/g;
+  const bindings = [...write.sql.matchAll(guardedChannel)];
+  assert.equal(bindings.length, 2);
+  for (const [, position] of bindings) {
+    assert.equal(write.params[Number(position) - 1], "poster");
+  }
+});
+
+test("a missing share_channel retries with the shared agent in both inserts", async () => {
+  const writes = await persistShareInquiry({}, ["share_channel"]);
+  assert.equal(writes.length, 2);
+  assert.match(writes[0].sql, /\bshare_channel\b/);
+  assert.doesNotMatch(writes[1].sql, /\bshare_channel\b/);
+  assert.equal(writes[1].params.includes("poster"), false);
+  assert.equal(writes[1].params.includes(SHARE_AGENT), true);
+  assert.match(writes[1].sql, /INSERT INTO crm_leads\s*\([^)]*\bshare_agent_id\b/);
+  assert.match(writes[1].sql, /INSERT INTO inquiries\s*\([^)]*\bshare_agent_id\b/);
+});
+
+test("missing share_agent_id retries without attribution columns and keeps routing", async () => {
+  for (const missing of [["share_agent_id"], ["share_channel", "share_agent_id"]]) {
+    const writes = await persistShareInquiry({}, missing);
+    assert.equal(writes.length, missing.length + 1);
+    assert.match(writes[0].sql, /\bshare_channel\b/);
+    const saved = writes.at(-1);
+    assert.doesNotMatch(saved.sql, /\bshare_(?:agent_id|channel)\b/);
+    assert.equal(saved.params.includes("poster"), false);
+    assert.equal(saved.params.includes(SHARE_AGENT), true);
+    assert.match(saved.sql, /COALESCE\(\(SELECT s\.id FROM staff_users/);
+  }
+});
+
+test("an invalid channel is ignored while retaining the shared agent", async () => {
+  const [write] = await persistShareInquiry({ shareChannel: "unknown" });
+  assert.match(write.sql, /\bshare_agent_id\b/);
+  assert.doesNotMatch(write.sql, /\bshare_channel\b/);
+  assert.equal(write.params.includes("unknown"), false);
+});
+
+test("a channel without a shared agent is ignored", async () => {
+  const [write] = await persistShareInquiry({ sharedAgentId: null });
+  assert.doesNotMatch(write.sql, /\bshare_(?:agent_id|channel)\b/);
+  assert.equal(write.params.includes("poster"), false);
+});

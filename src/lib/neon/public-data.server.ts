@@ -425,7 +425,18 @@ function listingWhere(input: NeonListingFiltersInput, params: unknown[]) {
   }
 
   if (input.estateSlug) where.push(`e.slug = ${addParam(params, input.estateSlug)}`);
-  if (input.agentId) where.push(`p.agent_id = ${addParam(params, input.agentId)}`);
+  if (input.agentId) {
+    const agentId = addParam(params, input.agentId);
+    where.push(`EXISTS (
+      SELECT 1 FROM staff_users s
+      WHERE s.id = ${agentId} AND s.active = true
+        AND COALESCE((to_jsonb(s)->>'show_on_website')::boolean, false) = true
+    )`);
+    where.push(`(p.agent_id = ${agentId} OR EXISTS (
+      SELECT 1 FROM property_agents a
+      WHERE a.property_id = p.id AND a.staff_id = ${agentId}
+    ))`);
+  }
 
   // Matched as one whole term, not split on whitespace: the primary search
   // language is Chinese, which has no word boundaries, so tokenising buys

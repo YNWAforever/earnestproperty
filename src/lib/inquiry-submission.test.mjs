@@ -26,6 +26,29 @@ test("a response loss and subsequent retry reuse one submission identity", async
   assert.equal(ids[0], ids[1]);
 });
 
+test("a lost response keeps one ID across channels until a confirmed save", async () => {
+  const attempts = [];
+  const send = (share_channel) =>
+    submitWithInquiryIdentity(
+      { property_id: "shared-property", share_channel },
+      async (input) => {
+        attempts.push(input);
+        if (attempts.length === 1) throw new Error("response lost");
+        return { id: "saved" };
+      },
+      null,
+    );
+
+  await assert.rejects(send("whatsapp"), /response lost/);
+  await send("poster");
+  await send("whatsapp");
+  const [first, retry, next] = attempts;
+  assert.equal(first.share_channel, "whatsapp");
+  assert.equal(retry.share_channel, "poster");
+  assert.equal(retry.submissionId, first.submissionId);
+  assert.notEqual(next.submissionId, first.submissionId);
+});
+
 test("pending persistence stores only digest keys and opaque identity", async () => {
   const saved = new Map();
   const storage = {

@@ -6,6 +6,7 @@ import { useStaffSession } from "@/components/admin/staff-session";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
 import { PerformanceDashboard } from "@/components/admin/analytics/PerformanceDashboard";
 import { PerformanceTable } from "@/components/admin/analytics/PerformanceTable";
+import { SharePerformancePanel } from "@/components/admin/analytics/SharePerformancePanel";
 import {
   correctInquiryQuality,
   correctPerformanceEventQuality,
@@ -31,6 +32,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { fetchOperationalAnalytics } from "@/lib/analytics/reporting-client";
 import { defaultAnalyticsDateRange, parseAnalyticsDateRange } from "@/lib/analytics/reporting";
 import type { OperationalAnalyticsReport } from "@/lib/analytics/reporting";
+import { fetchShareAnalytics } from "@/lib/analytics/share-events-client";
+import type { ShareAnalyticsReport } from "@/lib/analytics/share-events";
 function parsePerformanceSearch(search: Record<string, unknown>) {
   return parsePerformanceSearchInput(search, defaultAnalyticsDateRange());
 }
@@ -315,6 +318,9 @@ function AdminAnalyticsWorkspace() {
   const [requested, setRequested] = useState(range);
   const [revision, setRevision] = useState(0);
   const [report, setReport] = useState<OperationalAnalyticsReport | null>(null);
+  const [shareReport, setShareReport] = useState<ShareAnalyticsReport | null>(null);
+  const [shareLoading, setShareLoading] = useState(true);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true),
     [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -336,6 +342,30 @@ function AdminAnalyticsWorkspace() {
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [requested, revision]);
+  useEffect(() => {
+    let cancelled = false;
+    setShareLoading(true);
+    setShareError(null);
+    setShareReport(null);
+    fetchShareAnalytics(requested)
+      .then((data) => {
+        if (!cancelled) setShareReport(data);
+      })
+      .catch((reason) => {
+        if (!cancelled)
+          setShareError(
+            reason?.status === 403 || reason?.status === 401
+              ? "需要管理員或主管權限，請重新登入或聯絡管理員。"
+              : "未能載入分享統計，請稍後再試。",
+          );
+      })
+      .finally(() => {
+        if (!cancelled) setShareLoading(false);
       });
     return () => {
       cancelled = true;
@@ -424,6 +454,20 @@ function AdminAnalyticsWorkspace() {
                 瀏覽量、WhatsApp 點擊及網站轉換事件暫未有資料，並非
                 0。此頁的查詢數量直接來自營運記錄；GA4 資料接駁完成後才可比較流量及轉換。
               </p>
+            </section>
+            <section aria-labelledby="analytics-sharing-title" className="space-y-3 border-t pt-6">
+              <div>
+                <h2 id="analytics-sharing-title" className="text-lg font-semibold">
+                  分享成效
+                </h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {report.range.start} 至 {report.range.end}
+                  。顯示各代理分享動作及由分享連結標記嘅查詢。
+                </p>
+              </div>
+              {shareError ? <AdminError message={shareError} /> : null}
+              {shareLoading ? <Skeleton className="h-48 w-full" /> : null}
+              {shareReport ? <SharePerformancePanel report={shareReport} /> : null}
             </section>
             <section aria-labelledby="analytics-daily-title">
               <h2 id="analytics-daily-title" className="mb-3 font-semibold">

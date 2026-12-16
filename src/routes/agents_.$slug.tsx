@@ -1,10 +1,6 @@
 import { AgentContactMedia } from "@/components/site/AgentContactMedia";
-import {
-  publicPropertyNo,
-  propertyPriceSummary,
-  propertyDealLabel,
-  publicPropertyTitle,
-} from "@/lib/property-public";
+import { AgentHubShareActions } from "@/components/site/AgentHubShareActions";
+import { publicPropertyNo, propertyPriceSummary, publicPropertyTitle } from "@/lib/property-public";
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { Bed, Building2, MessageCircle, Phone, UserRound } from "lucide-react";
 
@@ -20,6 +16,7 @@ import { fetchNeonBranches, fetchNeonPublicAgentProfileBySlug } from "@/lib/neon
 import type { NeonBranchRecord, NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
 import { agentBranchName, agentContactNote, resolveAgentContact } from "@/lib/agent-directory";
 import { toTelHref, toWhatsAppHref } from "@/lib/contact-links";
+import { buildAgentHubShareMessage, buildAgentHubUrl } from "@/lib/property-share.js";
 import { fetchListingsForAgent, type ListingRow } from "@/lib/queries";
 import { agentPersonSchema, jsonLdScript } from "@/lib/schema";
 import { buildContext, track, useTrackPageView } from "@/lib/analytics/events";
@@ -29,7 +26,7 @@ export const Route = createFileRoute("/agents_/$slug")({
     const profile = await fetchNeonPublicAgentProfileBySlug({ data: { slug: params.slug } });
     if (!profile) throw notFound();
     const [listings, branches] = await Promise.all([
-      fetchListingsForAgent(profile.id, 6).catch(() => []),
+      fetchListingsForAgent(profile.id, 24).catch(() => []),
       // Non-essential: a Neon blip here shouldn't 404/error the whole
       // profile -- it degrades to the free-text `branch` fallback, exactly
       // like today, rather than failing the page.
@@ -103,6 +100,14 @@ function AgentProfilePage() {
     licenceNo: profile.licence_no,
   });
   const agentSlug = profile.public_slug ?? profile.id;
+  const hubUrl = buildAgentHubUrl({ siteUrl: SITE_URL, agentSlug: profile.public_slug });
+  const hubMessage = buildAgentHubShareMessage({
+    agentName: name,
+    saleCount: listings.filter((listing) => listing.deal_type === "sale").length,
+    rentCount: listings.filter((listing) => listing.deal_type === "rent").length,
+    hasDirectWhatsapp: Boolean(contact.whatsapp),
+    url: hubUrl,
+  });
   useTrackPageView(
     () => ({
       event: { name: "agent_view", payload: { agentSlug } },
@@ -233,11 +238,26 @@ function AgentProfilePage() {
         <AgentContactMedia slug={profile.public_slug} onWhatsAppClick={handleWhatsAppClick} />
 
         {listings.length > 0 ? (
-          <section className="py-8">
-            <h2 className="text-2xl font-semibold">{name} 的放盤</h2>
+          <section id="listings" className="scroll-mt-24 py-8">
+            <div className="flex flex-col gap-4 border-b pb-5 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <p className="text-sm font-semibold text-primary">代理樓盤主頁</p>
+                <h2 className="mt-1 text-2xl font-semibold">
+                  {name} 的精選放盤（{listings.length}）
+                </h2>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  點入任何樓盤都會保留由 {name} 分享嘅聯絡歸屬。
+                </p>
+              </div>
+              <AgentHubShareActions shareUrl={hubUrl} shareMessage={hubMessage} />
+            </div>
             <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {listings.map((listing) => (
-                <AgentListingCard key={listing.id} listing={listing} />
+                <AgentListingCard
+                  key={listing.id}
+                  listing={listing}
+                  agentSlug={profile.public_slug}
+                />
               ))}
             </div>
           </section>
@@ -252,11 +272,6 @@ function AgentProfilePage() {
               </p>
             </div>
             <Button asChild>
-              {/* agent threads to /listings' Zod search schema, which passes
-                  it as agentId into the ALREADY-WORKING p.agent_id filter
-                  (listingWhere in public-data.server.ts) -- this used to
-                  link to a bare, unscoped /listings despite the button's
-                  own label promising this agent's listings specifically. */}
               <Link to="/listings" search={{ deal: "all", page: 1, agent: profile.id }}>
                 <Building2 className="mr-2 h-4 w-4" />
                 查看代理放盤
@@ -269,14 +284,24 @@ function AgentProfilePage() {
   );
 }
 
-function AgentListingCard({ listing }: { listing: ListingRow }) {
+function AgentListingCard({
+  listing,
+  agentSlug,
+}: {
+  listing: ListingRow;
+  agentSlug: string | null;
+}) {
   const img = listing.images?.[0] ?? "https://placehold.co/600x400/e5e7eb/64748b?text=No+Image";
   const price = propertyPriceSummary(listing);
   return (
     <Link
       to="/property/$listingNo"
       params={{ listingNo: publicPropertyNo(listing) }}
-      search={{ deal: listing.deal_type === "rent" ? "rent" : "sale" }}
+      search={{
+        deal: listing.deal_type === "rent" ? "rent" : "sale",
+        via: "hub",
+        ...(agentSlug ? { agent: agentSlug } : {}),
+      }}
       className="group block overflow-hidden rounded-lg border transition-shadow hover:shadow-md"
     >
       <div className="aspect-[4/3] overflow-hidden bg-muted">

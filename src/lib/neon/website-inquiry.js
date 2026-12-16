@@ -2,6 +2,7 @@ import { leadAlertEnqueueCte } from "./lead-alert-enqueue.js";
 import { readDefaultLeadAssignee, resolveAssignedAgentId } from "./lead-default-assignee.js";
 import { classifyEnquiryScope, scopeFallbackAssigneeId } from "./lead-scope.js";
 import { phoneMatchSql, phoneSpellingTiebreakSql } from "../phone.js";
+import { normalizeShareVia } from "../property-share.js";
 
 /**
  * Routing projection for one enquiry, mirroring the intake statement's
@@ -47,34 +48,52 @@ export function isValidWebsiteListingNo(value) {
 export const SUSPECTED_BOT_NOTE =
   "表格的隱藏欄位有內容，可能是自動程式提交。查詢已照常保存及通知，請照常跟進。";
 
-/** Atomic intake; existing customer consent is never changed by phone-only requests. */
-const INQUIRY_SHARE_COLUMN = "share_agent_id";
+function undefinedColumnMessage(error) {
+  if (!error || typeof error !== "object" || !("code" in error)) return "";
+  if (String(error.code) !== "42703") return "";
+  return error instanceof Error
+    ? error.message
+    : "message" in error
+      ? String(error.message ?? "")
+      : "";
+}
 
-/**
- * True when Postgres reports that the share-attribution migration has not been
- * applied yet (42703 / undefined_column on `share_agent_id`).
- *
- * The public contact form is a business-critical path: a deploy that lands before
- * the migration must still record the enquiry, just without the attribution. The
- * caller (admin-data.server.ts) retries with `includeShareAgentColumn: false`.
- */
 export function isMissingShareAttributionColumnError(error) {
-  if (!error || typeof error !== "object" || !("code" in error)) return false;
-  if (String(error.code) !== "42703") return false;
-  const message =
-    error instanceof Error ? error.message : "message" in error ? String(error.message ?? "") : "";
-  return message.toLowerCase().includes(INQUIRY_SHARE_COLUMN);
+  return undefinedColumnMessage(error).toLowerCase().includes("share_agent_id");
+}
+
+export function isMissingShareChannelColumnError(error) {
+  return /\bshare_channel\b/i.test(undefinedColumnMessage(error));
 }
 
 export async function persistWebsiteInquiry(query, input, forwardingScope) {
-  try {
-    return await persistInquiry(query, input, forwardingScope, true);
-  } catch (error) {
-    if (!isMissingShareAttributionColumnError(error)) throw error;
-    return persistInquiry(query, input, forwardingScope, false);
+  const shareKey =
+    (input.propertyId || input.listingNo) &&
+    typeof input.sharedAgentId === "string" &&
+    /^[0-9a-f-]{36}$/i.test(input.sharedAgentId)
+      ? input.sharedAgentId
+      : null;
+  let withAgent = shareKey !== null;
+  let channel = withAgent ? normalizeShareVia(input.shareChannel) : null;
+
+  // Each attempt is atomic. A missing channel column can preserve agent attribution.
+  for (;;) {
+    try {
+      return await persistInquiry(query, input, forwardingScope, shareKey, withAgent, channel);
+    } catch (error) {
+      if (withAgent && isMissingShareAttributionColumnError(error)) {
+        withAgent = false;
+        channel = null;
+      } else if (channel && isMissingShareChannelColumnError(error)) {
+        channel = null;
+      } else {
+        throw error;
+      }
+    }
   }
 }
-async function persistInquiry(query, input, forwardingScope, withShareColumn) {
+
+async function persistInquiry(query, input, forwardingScope, shareKey, withAgent, channel) {
   const { name, phone, normalizedPhone, email, message, listingNo, propertyId, consentWhatsapp } =
     input;
   const submissionId = input.submissionId;
@@ -271,17 +290,15 @@ async function persistInquiry(query, input, forwardingScope, withShareColumn) {
       THEN 'enquiry_forward' ELSE 'staff_phone_paused' END
       FROM enquiry_info_head(${app},${channel},'policy','policy') p WHERE p.id IS NOT NULL),'staff_phone')`;
   }
-  const shareKey =
-    (propertyId || listingNo) &&
-    typeof input.sharedAgentId === "string" &&
-    /^[0-9a-f-]{36}$/i.test(input.sharedAgentId)
-      ? input.sharedAgentId
-      : null;
   const sharedAgent = shareKey
     ? `(SELECT s.id FROM staff_users s WHERE s.id::text = $${nextParam++}::text AND s.active AND COALESCE((to_jsonb(s)->>'show_on_website')::boolean,false))`
     : "NULL::uuid";
-  const shareColumn = withShareColumn && shareKey ? ", share_agent_id" : "";
-  const shareValue = shareColumn ? `, (SELECT share_agent_id FROM resolved_listing)` : "";
+  const shareColumn = withAgent ? ", share_agent_id" : "";
+  const shareValue = withAgent ? ", (SELECT share_agent_id FROM resolved_listing)" : "";
+  const channelColumn = channel ? ", share_channel" : "";
+  const channelValue = channel
+    ? `, CASE WHEN (SELECT share_agent_id FROM resolved_listing) IS NOT NULL THEN $${nextParam++}::text END`
+    : "";
   const routingContext = `jsonb_build_object('kind',${contextKind},'scope','${scope}'::text,'requestedPropertyId',$7::text,'requestedPublicListingNo',$8::text,'requestedEstateSlug',${estateSlugParam},'selectedAgentId',${chosenAgentParam}::text,'notificationRoute',${notificationRoute}::text)`;
   const rows = await query(
     `
@@ -327,9 +344,9 @@ async function persistInquiry(query, input, forwardingScope, withShareColumn) {
     ${submissionCte}
     ${contactCte},
     new_lead AS (
-      INSERT INTO crm_leads (contact_id, property_id, assigned_agent_id, stage, intent, source, note, enquiry_routing_context${shareColumn})
+      INSERT INTO crm_leads (contact_id, property_id, assigned_agent_id, stage, intent, source, note, enquiry_routing_context${shareColumn}${channelColumn})
       SELECT contact.id, routing.property_id, routing.assigned_agent_id,
-        'new', routing.intent, 'website', $5, ${routingContext}${shareValue}
+        'new', routing.intent, 'website', $5, ${routingContext}${shareValue}${channelValue}
       FROM contact
       CROSS JOIN routing
       RETURNING id, contact_id, enquiry_routing_context->>'notificationRoute' AS notification_route
@@ -350,12 +367,12 @@ async function persistInquiry(query, input, forwardingScope, withShareColumn) {
     INSERT INTO inquiries (
 ${submissionId ? "id, marketing_consent_requested, consent_copy_version," : ""}
       crm_lead_id, source, property_id, intent, name, phone, email, message, assigned_agent_id, crm_contact_id,
-      public_listing_no${shareColumn}
+      public_listing_no${shareColumn}${channelColumn}
     )
     SELECT ${submissionId ? "(SELECT inquiry_id FROM submission), $6, 'website-whatsapp-v1'," : ""}
       (SELECT id FROM new_lead), 'website', routing.property_id, routing.intent, $1, $2, $4, $5,
       routing.assigned_agent_id, contact.id,
-      COALESCE($8::text, (SELECT listing_no FROM requested_listing))${shareValue}
+      COALESCE($8::text, (SELECT listing_no FROM requested_listing))${shareValue}${channelValue}
     FROM contact
     CROSS JOIN routing
     RETURNING id, (SELECT count(*) FROM lead_alert) > 0 AS lead_alert_queued,
@@ -379,6 +396,7 @@ ${submissionId ? "id, marketing_consent_requested, consent_copy_version," : ""}
       ...(estateSlug ? [estateSlug] : []),
       ...(usePolicy ? [forwardingScope.appId, forwardingScope.channelId] : []),
       ...(shareKey ? [shareKey] : []),
+      ...(channel ? [channel] : []),
     ],
   );
 

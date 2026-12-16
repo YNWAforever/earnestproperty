@@ -18,6 +18,7 @@ import type { PropertyGroupFilters, PropertyGroupPage } from "@/lib/neon/admin-p
 import { propertyStatusLabels, canSelectProperty } from "@/lib/admin/property-management-ui";
 import { AdminPropertyTable } from "@/components/admin/AdminPropertyTable";
 import { AdminPropertyBulkActions } from "@/components/admin/AdminPropertyBulkActions";
+import { AdminShortlistShareButton } from "@/components/admin/AdminShortlistShareButton";
 import { staffActionErrorText } from "@/components/admin/admin-error-text";
 import { nativeFieldClassName } from "@/components/ui/native-field";
 import { cn } from "@/lib/utils";
@@ -229,6 +230,7 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
     }
   }
   const selectClass = cn(nativeFieldClassName, "w-auto min-w-0");
+  const selectedRows = data ? data.rows.filter((row) => selected.has(row.propertyNo)) : [];
   return (
     <AdminShell
       contentWidth="standard"
@@ -438,7 +440,7 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
           ) : null}
           <AdminPropertyBulkActions
             key={JSON.stringify(search)}
-            rows={data.rows.filter((row) => selected.has(row.propertyNo))}
+            rows={selectedRows}
             agents={agents}
             disabled={busy || bulkBusy}
             isWorkspaceCurrent={isWorkspaceCurrent}
@@ -461,6 +463,7 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
               setRetry((v) => v + 1);
             }}
           />
+          {selectedRows.length > 0 ? <AdminShortlistShareButton rows={selectedRows} /> : null}
           <AdminPropertyTable
             rows={data.rows}
             selected={selected}

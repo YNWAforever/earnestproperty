@@ -114,6 +114,44 @@ test("browser inquiry payload carries only the explicitly chosen correspondent a
   assert.equal("agent_id" in buildPropertyInquiryPayload({ ...base, agentId: "" }), false);
 });
 
+const inquiryAttributionInput = {
+  form: { name: "陳先生", phone: "9123 4567", email: "", message: "" },
+  propertyId: "11111111-1111-4111-8111-111111111111",
+  consentWhatsapp: false,
+  sharedAgentId: "22222222-2222-4222-8222-222222222222",
+};
+
+test("browser inquiry payload includes a valid share channel for the shared agent", async () => {
+  const { buildPropertyInquiryPayload } = await import(moduleUrl);
+  const payload = buildPropertyInquiryPayload({
+    ...inquiryAttributionInput,
+    shareChannel: "whatsapp",
+  });
+
+  assert.equal(payload.share_channel, "whatsapp");
+  assert.equal(payload.shared_agent_id, inquiryAttributionInput.sharedAgentId);
+});
+
+test("browser inquiry payload omits invalid or missing share channels", async () => {
+  const { buildPropertyInquiryPayload } = await import(moduleUrl);
+  for (const shareChannel of ["unknown", " WhatsApp ", "", undefined, null]) {
+    const payload = buildPropertyInquiryPayload({ ...inquiryAttributionInput, shareChannel });
+    assert.equal(Object.hasOwn(payload, "share_channel"), false);
+    assert.equal(payload.shared_agent_id, inquiryAttributionInput.sharedAgentId);
+  }
+});
+
+test("browser inquiry payload omits the share channel without a shared agent", async () => {
+  const { buildPropertyInquiryPayload } = await import(moduleUrl);
+  const payload = buildPropertyInquiryPayload({
+    ...inquiryAttributionInput,
+    sharedAgentId: undefined,
+    shareChannel: "copy",
+  });
+
+  assert.equal(Object.hasOwn(payload, "share_channel"), false);
+});
+
 test("property layout renders mobile contact immediately after media without duplicating the form", async () => {
   assert.equal(existsSync(layoutModuleUrl), true, "property media/contact layout must exist");
   const { PropertyMediaContactLayout } = await import(layoutModuleUrl);

@@ -24,6 +24,23 @@ export const AGENT_SHARE_PARAM = "agent";
 export const DEAL_SHARE_PARAM = "deal";
 export const MAX_AGENT_SHARE_PARAM_LENGTH = 64;
 export const DEFAULT_DEAL_VALUES = ["sale", "rent"];
+export const SHARE_VIA_VALUES = Object.freeze([
+  "copy",
+  "whatsapp",
+  "native",
+  "poster",
+  "shortlist",
+  "hub",
+]);
+
+const SHARE_CHANNEL_LABELS = {
+  copy: "複製連結",
+  whatsapp: "WhatsApp",
+  native: "手機分享",
+  poster: "海報／QR",
+  shortlist: "精選清單",
+  hub: "代理主頁",
+};
 
 /**
  * zh-HK copy for the admin panel's disabled share button. Centralised so the
@@ -33,7 +50,7 @@ export const AGENT_SHARE_MESSAGES = {
   missingProfile: "此帳戶尚未連結代理個人檔案",
   missingSlug: "此代理未有公開網址，請先於代理檔案設定公開連結。",
   inactiveListing: "只有已上架放盤可以分享。",
-  copied: "已複製分享連結",
+  copied: "已複製分享連結，可以貼去 WhatsApp。",
 };
 
 const AGENT_PARAM_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -69,6 +86,16 @@ export function normalizeDealShareParam(value) {
   return DEFAULT_DEAL_VALUES.includes(trimmed) ? trimmed : null;
 }
 
+/** Validate a raw `?via=` value against the exact channel allowlist. */
+export function normalizeShareVia(value) {
+  return SHARE_VIA_VALUES.includes(value) ? value : null;
+}
+
+export function shareChannelLabel(value) {
+  const channel = normalizeShareVia(value);
+  return channel ? SHARE_CHANNEL_LABELS[channel] : "";
+}
+
 /**
  * Only an active listing has a public page worth sharing. Draft/sold/rented/
  * offline rows either 404 or would advertise a property that is no longer
@@ -79,7 +106,7 @@ export function isShareableListingStatus(status) {
 }
 
 /**
- * `/property/<listing_no>?agent=<slug>[&deal=<deal>]` -- or just the bare path
+ * `/property/<listing_no>?agent=<slug>[&deal=<deal>][&via=<channel>]` -- or just the bare path
  * when there is nothing to personalise.
  */
 export function buildPropertySharePath(input) {
@@ -90,6 +117,8 @@ export function buildPropertySharePath(input) {
   if (agent) params.set(AGENT_SHARE_PARAM, agent);
   const deal = normalizeDealShareParam(input?.deal);
   if (deal) params.set(DEAL_SHARE_PARAM, deal);
+  const via = normalizeShareVia(input?.via);
+  if (via) params.set("via", via);
   const query = params.toString();
   return query
     ? `/property/${encodeURIComponent(listingNo)}?${query}`
@@ -103,6 +132,112 @@ export function buildPropertyShareUrl(input) {
   return `${siteUrl}${buildPropertySharePath(input)}`;
 }
 
+/** Public agent hub path. Invalid/missing slugs fall back to the directory. */
+export function buildAgentHubPath(agentSlug) {
+  const slug = normalizeAgentShareParam(agentSlug);
+  return slug ? `/agents/${encodeURIComponent(slug)}` : "/agents";
+}
+
+export function buildAgentHubUrl(input) {
+  const siteUrl = trimmedString(input?.siteUrl).replace(/\/+$/, "");
+  if (!siteUrl) throw new Error("buildAgentHubUrl requires a site URL.");
+  return `${siteUrl}${buildAgentHubPath(input?.agentSlug)}`;
+}
+
+/**
+ * Friendly Cantonese caption for WhatsApp / native sharing. Price, area and room
+ * labels are formatted by the caller with the site's single price formatter, so
+ * this helper stays formatting-policy neutral and easy to test.
+ */
+export function buildAgentShareMessage(input) {
+  const url = trimmedString(input?.url);
+  const listingNo = trimmedString(input?.listingNo);
+  const agentName = trimmedString(input?.agentName) || "晉誠地產代理";
+  const estateName = trimmedString(input?.estateName);
+  const listingTitle = trimmedString(input?.listingTitle);
+  const referral = input?.shareAs === "referral";
+  const hasDirectWhatsapp = input?.hasDirectWhatsapp === true;
+  const heading =
+    listingTitle && estateName && !listingTitle.includes(estateName)
+      ? `${estateName} ${listingTitle}`
+      : listingTitle || estateName;
+  const facts = [
+    trimmedString(input?.priceLabel),
+    trimmedString(input?.bedroomsLabel),
+    trimmedString(input?.areaLabel),
+  ]
+    .filter(Boolean)
+    .join("｜");
+  const lines = [
+    referral
+      ? `你好！晉誠地產 ${agentName} 想介紹呢個樓盤俾你：`
+      : `你好！我係晉誠地產 ${agentName}，想介紹呢個樓盤俾你：`,
+  ];
+  if (heading) lines.push(heading);
+  else if (listingNo) lines.push(`樓盤 ${listingNo}`);
+  if (facts) lines.push(facts);
+  lines.push(
+    hasDirectWhatsapp
+      ? referral
+        ? `有興趣可以撳呢個連結直接 WhatsApp ${agentName}：`
+        : "有興趣可以撳呢個連結直接 WhatsApp 我："
+      : "有興趣可以撳呢個連結睇樓盤詳情同查詢：",
+  );
+  if (url) lines.push(url);
+  return lines.join("\n");
+}
+
+/** Friendly caption for a salesman's public listings hub. */
+export function buildAgentHubShareMessage(input) {
+  const url = trimmedString(input?.url);
+  const agentName = trimmedString(input?.agentName) || "晉誠地產代理";
+  const referral = input?.shareAs === "referral";
+  const hasDirectWhatsapp = input?.hasDirectWhatsapp === true;
+  const saleCount = Number.isFinite(Number(input?.saleCount)) ? Number(input.saleCount) : 0;
+  const rentCount = Number.isFinite(Number(input?.rentCount)) ? Number(input.rentCount) : 0;
+  const lines = [
+    referral
+      ? `你好！介紹晉誠地產 ${agentName} 嘅樓盤主頁俾你：`
+      : `你好！我係晉誠地產 ${agentName}，呢度有我負責嘅最新樓盤：`,
+  ];
+  const counts = [
+    saleCount > 0 ? `${saleCount} 個出售` : null,
+    rentCount > 0 ? `${rentCount} 個出租` : null,
+  ].filter(Boolean);
+  if (counts.length) lines.push(counts.join(" · "));
+  else lines.push("可以一次過睇晒我嘅精選樓盤");
+  lines.push(
+    hasDirectWhatsapp
+      ? referral
+        ? `有興趣可以撳呢個連結直接 WhatsApp ${agentName}：`
+        : "有興趣可以撳呢個連結直接 WhatsApp 我："
+      : "有興趣可以撳呢個連結睇晒樓盤詳情同查詢：",
+  );
+  if (url) lines.push(url);
+  return lines.join("\n");
+}
+
+/**
+ * Suggest a printable public slug for an agent profile. English names become
+ * lowercase hyphenated slugs; if no English name is available, fall back to the
+ * staff id so a manager can still generate a unique starting point.
+ */
+export function suggestAgentPublicSlug(input) {
+  const fromName = trimmedString(input?.nameEn)
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/g, "");
+  if (fromName) return fromName;
+  const staffId = trimmedString(input?.staffId)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  return staffId ? `agent-${staffId.slice(0, 8)}` : "";
+}
+
 /**
  * Search params to keep when re-sharing or redirecting. `undefined` values are
  * dropped so the router never writes `?agent=undefined`.
@@ -110,9 +245,11 @@ export function buildPropertyShareUrl(input) {
 export function buildPropertyShareSearch(input) {
   const agent = normalizeAgentShareParam(input?.agent);
   const deal = normalizeDealShareParam(input?.deal);
+  const via = normalizeShareVia(input?.via);
   return {
     ...(agent ? { agent } : {}),
     ...(deal ? { deal } : {}),
+    ...(via ? { via } : {}),
   };
 }
 
