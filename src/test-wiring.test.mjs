@@ -187,6 +187,35 @@ test("CI requires zero lint and typecheck errors", () => {
   assert.doesNotMatch(workflow, /ESLINT_BASELINE|TSC_BASELINE/);
 });
 
+test("owned PostgreSQL CI uses the public mirror before both pinned Docker Hub pulls", async () => {
+  const { createRequire } = await import("node:module");
+  const workflow = createRequire(import.meta.url)("js-yaml").load(
+    readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"),
+  );
+  const steps = workflow.jobs["no-link-local-postgres"].steps;
+  const mirror = steps.findIndex(
+    (step) => step.name === "Use public Docker Hub mirror for pinned Postgres images",
+  );
+  assert.ok(mirror >= 0, "the owned PostgreSQL job configures the public mirror");
+  assert.match(steps[mirror].run, /registry-mirrors/);
+  assert.match(steps[mirror].run, /https:\/\/mirror\.gcr\.io/);
+  assert.match(steps[mirror].run, /sudo systemctl restart docker/);
+  assert.doesNotMatch(
+    steps[mirror].run,
+    /secrets\.|DOCKERHUB|docker login/,
+    "the mirror must work without adding registry credentials",
+  );
+  const images = readFileSync(join(root, "src/lib/neon/owned-postgres-images.ts"), "utf8");
+  const pins = [...images.matchAll(/PINNED_POSTGRES_1[78]\s*=\s*"([^"]+)"/g)].map(
+    (match) => match[1],
+  );
+  assert.equal(pins.length, 2);
+  for (const pin of pins) {
+    const pull = steps.findIndex((step) => step.run === "docker pull " + pin);
+    assert.ok(pull > mirror, `${pin} is pulled after the mirror is configured`);
+  }
+});
+
 test("owned PostgreSQL job selects pinned Bun before its Bun-backed suites", async () => {
   const { createRequire } = await import("node:module");
   const workflow = createRequire(import.meta.url)("js-yaml").load(
