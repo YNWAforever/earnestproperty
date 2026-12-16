@@ -264,17 +264,29 @@ const HOMEPAGE_AREA_BY_LABEL: Record<string, ClientAreaGroupKey> = {
   汀九: "yau-kom-tau-ting-kau",
 };
 
-function homepagePromoAreaEstateSlugs(key: ClientAreaGroupKey): string[] {
-  const group = getClientAreaGroup(key);
-  const fromGroup = [...group.primary, ...group.secondary].map((ref) => ref.slug);
-  const fromRegistry = estateRegistry
-    .filter(
-      (entry) => entry.homepageDistrict && HOMEPAGE_AREA_BY_LABEL[entry.homepageDistrict] === key,
-    )
-    .map((entry) => entry.slug);
-  return Array.from(
-    new Set([...fromGroup, ...fromRegistry].flatMap((slug) => estateSlugCandidates(slug))),
-  );
+// Explicit client group membership wins over the registry's legacy display
+// label. 豪景花園 (hong-kong-garden) is in the 深井 / 青龍頭 group and must not
+// appear in 青山公路區小欖至三聖 just because its old display label says
+// 青山公路. The registry label is only a fallback for unclaimed estates.
+const homepagePromoEstateArea = new Map<string, ClientAreaGroupKey>();
+for (const group of clientAreaGroupsInNavOrder()) {
+  for (const ref of [...group.primary, ...group.secondary]) {
+    homepagePromoEstateArea.set(ref.slug, group.key);
+  }
+}
+for (const entry of estateRegistry) {
+  const registryArea = entry.homepageDistrict
+    ? HOMEPAGE_AREA_BY_LABEL[entry.homepageDistrict]
+    : undefined;
+  const area = homepagePromoEstateArea.get(entry.slug) ?? registryArea;
+  if (area) homepagePromoEstateArea.set(entry.slug, area);
+  if (entry.legacySlug && area) homepagePromoEstateArea.set(entry.legacySlug, area);
+}
+
+export function homepagePromoAreaEstateSlugs(key: ClientAreaGroupKey): string[] {
+  return Array.from(homepagePromoEstateArea.entries())
+    .filter(([, area]) => area === key)
+    .flatMap(([slug]) => estateSlugCandidates(slug));
 }
 
 function homepagePromoAreaTextAliases(key: ClientAreaGroupKey): string[] {
