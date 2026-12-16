@@ -40,18 +40,19 @@ async function loadSearch(query) {
   return import(dataUrl(source));
 }
 
-test("public number and old alias find only the current active offering", async () => {
+async function withListingSearch(run) {
   const db = new PGlite();
   try {
     await db.exec(`
       CREATE TYPE deal_type AS ENUM ('sale', 'rent');
-      CREATE TABLE estates (id text PRIMARY KEY, slug text, name_zh text, name_en text);
+      CREATE TABLE estates (id text PRIMARY KEY, slug text, name_zh text, name_en text, district_slug text);
       CREATE TABLE properties (
         id text PRIMARY KEY, listing_no text, deal_type deal_type, status text,
         source_updated_at timestamptz, last_seen_at timestamptz, updated_at timestamptz,
         created_at timestamptz, estate_id text, title_zh text, title_en text, address text,
         district_slug text, video_url text, price numeric, rent numeric, saleable_area numeric,
-        bedrooms int, agent_id text, source_authority text
+        bedrooms int, agent_id text, source_authority text, canonical_property_no text,
+        bathrooms int, features text[], images text[], featured boolean, source_site text
       );
       CREATE TABLE property_public_members (property_id text PRIMARY KEY, public_listing_no text);
       INSERT INTO properties (id, listing_no, deal_type, status, source_updated_at, created_at, title_zh)
@@ -67,9 +68,17 @@ test("public number and old alias find only the current active offering", async 
     const statements = [];
     const server = await loadSearch(async (sql, params = []) => {
       statements.push({ sql, params });
-      if (!/SELECT count\(\*\)::int AS total/.test(sql)) return [];
       return (await db.query(sql, params)).rows;
     });
+    await run({ db, server, statements });
+  } finally {
+    await db.close();
+    delete globalThis.__syntheticPublicSearchQuery;
+  }
+}
+
+test("public number and old alias find only the current active offering", async () => {
+  await withListingSearch(async ({ server, statements }) => {
     for (const keyword of ["A074714", "a074714", " A074714 ", "OLD-714"]) {
       const result = await server.searchListings({ deal: "all", keyword, page: 1, pageSize: 12 });
       assert.equal(result.total, 1, `${keyword} must find the one current public group`);
@@ -92,8 +101,43 @@ test("public number and old alias find only the current active offering", async 
       statements.every(({ sql }) => !sql.includes("A074714")),
       "values remain bound",
     );
-  } finally {
-    await db.close();
-    delete globalThis.__syntheticPublicSearchQuery;
-  }
+  });
+});
+
+test("agent hubs and search return current listings for published correspondents and primary agents", async () => {
+  await withListingSearch(async ({ db, server }) => {
+    await db.exec(`
+      CREATE TABLE staff_users (id text PRIMARY KEY, active boolean, show_on_website boolean);
+      CREATE TABLE property_agents (property_id text, staff_id text, position int);
+      INSERT INTO staff_users VALUES
+        ('primary', true, true), ('partner', true, true), ('previous', true, true),
+        ('hidden', true, false), ('inactive', false, true);
+      UPDATE properties SET agent_id = 'primary' WHERE id = 'other';
+      INSERT INTO property_agents VALUES
+        ('rent', 'hidden', 1), ('rent', 'partner', 2),
+        ('other', 'inactive', 1),
+        ('old-sale', 'previous', 1), ('new-sale', 'previous', 1);
+    `);
+    for (const [agentId, expected] of [
+      ["partner", ["A074714"]],
+      ["primary", ["B000001"]],
+      ["previous", []],
+      ["hidden", []],
+      ["inactive", []],
+    ]) {
+      const hub = await server.fetchListingsForAgent({ agentId, limit: 24 });
+      const search = await server.searchListings({ deal: "all", agentId, page: 1, pageSize: 12 });
+      assert.deepEqual(
+        hub.map((row) => row.public_listing_no),
+        expected,
+        agentId,
+      );
+      assert.deepEqual(
+        search.rows.map((row) => row.public_listing_no),
+        expected,
+        agentId,
+      );
+      assert.equal(search.total, expected.length, agentId);
+    }
+  });
 });

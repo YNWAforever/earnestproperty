@@ -272,11 +272,6 @@ function AgentProfilePage() {
               </p>
             </div>
             <Button asChild>
-              {/* agent threads to /listings' Zod search schema, which passes
-                  it as agentId into the ALREADY-WORKING p.agent_id filter
-                  (listingWhere in public-data.server.ts) -- this used to
-                  link to a bare, unscoped /listings despite the button's
-                  own label promising this agent's listings specifically. */}
               <Link to="/listings" search={{ deal: "all", page: 1, agent: profile.id }}>
                 <Building2 className="mr-2 h-4 w-4" />
                 查看代理放盤

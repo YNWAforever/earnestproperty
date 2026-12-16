@@ -27,6 +27,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { load } from "cheerio";
 import { neon } from "@neondatabase/serverless";
 
 const DUTY_AGENT_LABEL = "\u8CA0\u8CAC\u7D93\u7D00"; // 負責經紀
@@ -209,9 +210,11 @@ check(
 
 // --- 1. Branded link renders the salesman on every surface ------------------
 const branded = await fetchPage(`/property/${listingNo}?agent=${encodeURIComponent(agentSlug)}`);
+const branded$ = load(branded.html);
+const agentName = agent.name_zh ?? agent.name_en ?? "晉誠地產";
 console.log("\n[branded link]");
 check("branded page returns 200", branded.response.status === 200, String(branded.response.status));
-if (agent.name_zh) check("branded renders agent name", count(branded.html, agent.name_zh) >= 2);
+if (agentName) check("branded renders agent name", count(branded$("body").text(), agentName) >= 2);
 if (agent.licence_no) {
   check("branded renders agent licence", count(branded.html, agent.licence_no) >= 2);
 }
@@ -220,10 +223,17 @@ check(
   count(branded.html, `data-shared-agent-slug="${agentSlug}"`) >= 3,
   `count=${count(branded.html, `data-shared-agent-slug="${agentSlug}"`)}`,
 );
-check(
-  "branded card is labelled with the agent heading",
-  count(branded.html, DUTY_AGENT_LABEL) >= 2,
-);
+const contactHeading = `由 ${agentName} 負責`;
+for (const slot of ["desktop-contact", "mobile-contact"]) {
+  const h2 = branded$(
+    `[data-slot="${slot}"] [data-listing-no="${listingNo}"][data-shared-agent-slug="${agentSlug}"] h2`,
+  );
+  check(
+    `branded ${slot} card uses the personalized h2`,
+    h2.length === 1 && h2.text().trim() === contactHeading,
+    `count=${h2.length} h2=${h2.first().text().trim()}`,
+  );
+}
 check(
   "branded tel: dials the salesman",
   agentPhone.length >= 8 && count(branded.html, `href="tel:+852${agentPhone}"`) >= 2,
@@ -233,6 +243,23 @@ check(
   "branded WhatsApp opens the salesman's number",
   agentWhatsapp.length >= 8 && count(branded.html, `https://wa.me/852${agentWhatsapp}`) >= 2,
   `count=${count(branded.html, `https://wa.me/852${agentWhatsapp}`)}`,
+);
+const referralHeading = `由 ${agentName} 為你推薦`;
+const referralH2 = branded$("h2").filter(
+  (_, element) => branded$(element).text().trim() === referralHeading,
+);
+check(
+  "branded referral strip renders the personalized h2",
+  referralH2.length === 1,
+  `count=${referralH2.length}`,
+);
+const referralCta = branded$("button").filter(
+  (_, element) => branded$(element).text().trim() === "查詢此樓盤",
+);
+check(
+  "branded referral strip renders the inquiry CTA",
+  referralCta.length === 1,
+  `count=${referralCta.length}`,
 );
 check(
   "branded canonical stays the bare listing URL",
