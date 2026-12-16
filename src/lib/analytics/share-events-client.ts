@@ -1,7 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
-import { withStaffAuthHeaders } from "@/auth";
-import { unwrapServerFnResponse } from "../neon/server-fn-response.ts";
+import { callStaffServerFn } from "../neon/staff-server-fn";
 import { parseAnalyticsDateRange, type AnalyticsDateRange } from "./reporting.ts";
 import {
   shareEventInputSchema,
@@ -26,9 +25,7 @@ export async function recordShareEvent(
   input: ShareEventInput,
 ): Promise<{ recorded: boolean; available: boolean }> {
   try {
-    return await unwrapServerFnResponse(
-      recordShareEventServer(await withStaffAuthHeaders({ data: input })),
-    );
+    return await callStaffServerFn(recordShareEventServer, { data: input });
   } catch {
     return { recorded: false, available: false };
   }
@@ -44,7 +41,5 @@ const fetchShareAnalyticsServer = createServerFn({ method: "GET" })
 export async function fetchShareAnalytics(
   range: AnalyticsDateRange,
 ): Promise<ShareAnalyticsReport> {
-  return unwrapServerFnResponse(
-    fetchShareAnalyticsServer(await withStaffAuthHeaders({ data: range })),
-  );
+  return callStaffServerFn(fetchShareAnalyticsServer, { data: range });
 }
