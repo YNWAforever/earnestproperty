@@ -363,6 +363,18 @@ def test_explicit_pending_error_retries_even_when_observable_card_is_unchanged()
     assert selected(payload)[0]["reasons"] == ["retry"]
 
 
+def test_cli_surfaces_a_safe_collection_error_without_private_details(tmp_path, monkeypatch, capsys):
+    def failed_collection(*args, **kwargs):
+        return ({}, {"success": False, "mode": inc.MODE,
+                     "errors": [{"reason": "firecrawl_provider_http_402"}]}, {}, {})
+
+    monkeypatch.setattr(inc, "collect_incremental", failed_collection)
+    assert inc.cli(["--output-dir", str(tmp_path)]) == 1
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["error"] == "firecrawl_provider_http_402"
+    assert json.loads(capsys.readouterr().out)["error"] == "firecrawl_provider_http_402"
+
+
 def test_archive_reader_uses_bounded_members_without_extraction(tmp_path):
     baseline, raw = baseline_and_raw()
     archive_path = tmp_path / "accepted.tar.gz"

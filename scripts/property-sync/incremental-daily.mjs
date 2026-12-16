@@ -223,6 +223,16 @@ export function runProcess(file, args, { env = process.env, cwd = process.cwd() 
           const result = JSON.parse(line);
           if (
             result.success === false &&
+            typeof result.error === "string" &&
+            /^[A-Za-z][A-Za-z0-9_]{0,99}$/.test(result.error) &&
+            !Number.isInteger(result.status)
+          ) {
+            const error = Error(result.error);
+            error.code = result.error;
+            return fail(error);
+          }
+          if (
+            result.success === false &&
             /^[A-Za-z0-9_]{1,100}$/.test(result.error ?? "") &&
             Number.isInteger(result.status) &&
             result.status >= 400 &&
@@ -1122,6 +1132,7 @@ export async function safeSummary(root) {
     checkedAt: new Date().toISOString(),
     dryRun: process.env.INCREMENTAL_APPLY !== "true",
     indexComplete: report?.index_complete ?? false,
+    collectionError: report?.error ?? null,
     indexOffers: report?.membership_count ?? 0,
     indexPagesVerified: report?.index_pages_verified ?? 0,
     saleIdsSeen: report?.sale_ids_seen ?? 0,

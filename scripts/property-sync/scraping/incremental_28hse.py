@@ -572,12 +572,22 @@ def cli(argv=None):
             max_detail=args.max_detail, max_requests=args.max_requests,
             ttl_days=args.cache_ttl_days, max_refresh=args.max_refresh, transport=args.transport,
         )
+        report = dict(outputs[1])
+        if not report.get("success") and not report.get("error"):
+            reasons = [error.get("reason") for error in report.get("errors", [])
+                       if isinstance(error, dict)]
+            report["error"] = next(
+                (reason for reason in reasons if isinstance(reason, str)
+                 and re.fullmatch(r"[a-z][a-z0-9_]{0,99}", reason)),
+                "incremental_collection_incomplete",
+            )
+        outputs = (outputs[0], report, outputs[2], outputs[3])
         args.output_dir.mkdir(parents=True, exist_ok=True)
         for name, data in zip(("request.json", "report.json", "evidence.json", "cache-next.json"), outputs):
             atomic_bytes(args.output_dir / name,
                          (json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode())
-        print(json.dumps(outputs[1], ensure_ascii=False))
-        return 0 if outputs[1]["success"] else 1
+        print(json.dumps(report, ensure_ascii=False))
+        return 0 if report["success"] else 1
     except (WorkerError, OSError, ValueError, KeyError, TypeError) as error:
         report = {"success": False, "mode": MODE,
                   "error": str(error) if isinstance(error, WorkerError) else type(error).__name__}

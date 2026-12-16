@@ -205,6 +205,13 @@ test("lost apply responses keep uncertainty and reconcile only the exact committ
     ]),
     (error) => error.code === "OUTCOME_UNKNOWN",
   );
+  await assert.rejects(
+    runProcess(process.execPath, [
+      "-e",
+      "console.log(JSON.stringify({success:false,error:'firecrawl_provider_http_402'}));process.exit(1)",
+    ]),
+    (error) => error.code === "firecrawl_provider_http_402",
+  );
   const payload = normalizeIncrementalPayload(collectorPayload());
   const response = {
     receipt_id: "native",
