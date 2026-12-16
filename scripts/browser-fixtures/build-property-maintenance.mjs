@@ -23,6 +23,10 @@ await build({
           "scripts/browser-fixtures/no-link/synthetic-staff-checklist.ts",
         ),
       },
+      {
+        find: /^@\/lib\/analytics\/share-events-client$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
+      },
       { find: /^@\/lib\/ai\/content-copilot-admin$/, replacement: api },
       {
         find: /^@\/lib\/(neon\/(admin-data|whatsapp-assignment|inbox-directory|whatsapp-readiness|staff-endpoints|staff-reference-admin|whatsapp-service-policy|whatsapp-test-notification|whatsapp-channels|enquiry-forwarding|historical-resend))$/,

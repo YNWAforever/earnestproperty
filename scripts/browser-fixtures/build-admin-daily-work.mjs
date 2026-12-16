@@ -21,6 +21,10 @@ await build({
         replacement: resolve(shared, "synthetic-analytics.ts"),
       },
       {
+        find: /^@\/lib\/analytics\/share-events-client$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
+      },
+      {
         find: /^@\/lib\/neon\/contact-identity-review$/,
         replacement: resolve(root, "identity-review-api.ts"),
       },

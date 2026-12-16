@@ -42,6 +42,10 @@ await build({
         find: /^@\/lib\/analytics\/(sales-performance-client|reporting-client)$/,
         replacement: resolve(shared, "synthetic-analytics.ts"),
       },
+      {
+        find: /^@\/lib\/analytics\/share-events-client$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
+      },
       { find: /^@\/(auth|hooks\/use-neon-auth)$/, replacement: resolve(root, "auth.ts") },
       { find: "@", replacement: resolve(workspace, "src") },
     ],

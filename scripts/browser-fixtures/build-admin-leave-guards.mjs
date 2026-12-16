@@ -29,6 +29,10 @@ await build({
         replacement: resolve(shared, "synthetic-analytics.ts"),
       },
       {
+        find: /^@\/lib\/analytics\/share-events-client$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
+      },
+      {
         find: /^@\/lib\/ai\/content-copilot-admin$/,
         replacement: resolve(root, "synthetic-copilot.ts"),
       },

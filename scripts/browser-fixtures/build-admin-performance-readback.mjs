@@ -28,6 +28,10 @@ await build({
         replacement: resolve(root, "synthetic-analytics.ts"),
       },
       {
+        find: /^@\/lib\/analytics\/share-events-client$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
+      },
+      {
         find: /^@\/lib\/(neon\/(admin-data|admin-team|whatsapp-assignment|staff-notifications|enquiry-resolution|forwarded-enquiries)|admin\/operations\/operations-client)$/,
         replacement: resolve(root, "synthetic-api.ts"),
       },

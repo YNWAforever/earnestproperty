@@ -43,6 +43,10 @@ await build({
         replacement: resolve(root, "synthetic-analytics.ts"),
       },
       {
+        find: /^@\/lib\/analytics\/share-events-client$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
+      },
+      {
         // FX-12: the leads route bundles the 可能重複客戶 list; its server calls stay synthetic.
         find: /^@\/lib\/neon\/contact-identity-review$/,
         replacement: resolve(

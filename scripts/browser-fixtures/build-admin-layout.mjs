@@ -66,6 +66,10 @@ await build({
         replacement: resolve(root, "analytics-reads.ts"),
       },
       {
+        find: /^@\/lib\/analytics\/share-events-client$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
+      },
+      {
         find: /^@\/lib\/neon\/contact-identity-review$/,
         replacement: resolve(daily, "identity-review-api.ts"),
       },
