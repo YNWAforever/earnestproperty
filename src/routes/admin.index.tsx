@@ -129,7 +129,9 @@ function AdminHome() {
   const roles = session?.status === "ok" ? session.roles : [];
   const canSeeTeam = roles.some((role) => role === "admin" || role === "manager");
   const canSeeActivity = hasPermission(roles, "audit.read");
-  const showHealth = hasPermission(roles, "system.health.read");
+  // Operations health stays available to agents through their direct deep link, but is not
+  // part of their daily overview (unlike the admin/manager summary).
+  const showHealth = roles.some((role) => role === "admin" || role === "manager");
   const [team, refreshTeam] = useOverviewRead<AdminTeamList>(
     canSeeTeam ? identity : undefined,
     readTeam,
