@@ -64,12 +64,14 @@ import {
   fetchEstates,
   fetchEstatesForAreaGroup,
   fetchGoldStickyProperties,
-  fetchPropertyHkPromoProperties,
+  fetchHomepagePromoViews,
+  HOMEPAGE_PROMO_FILTERS,
   fetchFaqs,
   fetchListingCountsByEstate,
   type EstateSummary,
   type FeaturedProperty,
   type FaqItem,
+  type HomepagePromoFilter,
 } from "@/lib/queries";
 import { renderableFaqs } from "@/lib/faq";
 import { getYouTubeVideoId, isYouTubeVideoUrl } from "@/lib/youtube-video-url.js";
@@ -97,7 +99,6 @@ export const Route = createFileRoute("/")({
       estates,
       castlePeakRoadDbEstates,
       goldSticky,
-      propertyHkPromo,
       faqs,
       corridorFaqs,
       counts,
@@ -112,7 +113,6 @@ export const Route = createFileRoute("/")({
       // from its commercial grouping still reaches the homepage.
       fetchEstatesForAreaGroup("castle-peak-road-west"),
       fetchGoldStickyProperties(),
-      fetchPropertyHkPromoProperties(),
       fetchFaqs("district:sham-tseng"),
       // Nothing seeds a 青山公路 scope (20260622060000_public_content.sql
       // seeds only district:sham-tseng), so this is normally empty and the
@@ -125,10 +125,29 @@ export const Route = createFileRoute("/")({
       // must not take down the whole homepage.
       fetchCmsVideos().catch(() => []),
     ]);
+    const goldExclusionNos = Array.from(
+      new Set(
+        goldSticky
+          .flatMap((property) => [
+            property.public_listing_no,
+            property.canonical_property_no,
+            property.listing_no,
+          ])
+          .filter((value): value is string => Boolean(value)),
+      ),
+    );
+    const promoViews = await fetchHomepagePromoViews(goldExclusionNos);
     const seenListingIds = new Set(goldSticky.map((property) => property.id));
     const homepageListings = [
       ...goldSticky,
-      ...propertyHkPromo.filter((property) => !seenListingIds.has(property.id)),
+      ...Object.values(promoViews)
+        .flat()
+        .filter((property) => {
+          const key = property.public_listing_no || property.id;
+          if (seenListingIds.has(key)) return false;
+          seenListingIds.add(key);
+          return true;
+        }),
     ];
     const offers = homepageListings
       .filter((p) => publicPropertyNo(p))
@@ -148,7 +167,7 @@ export const Route = createFileRoute("/")({
       estates,
       castlePeakRoadDbEstates,
       goldSticky,
-      propertyHkPromo,
+      promoViews,
       listingEnquiryActions,
       faqs,
       corridorFaqs,
@@ -217,7 +236,7 @@ function HomePage() {
     estates,
     castlePeakRoadDbEstates,
     goldSticky,
-    propertyHkPromo,
+    promoViews,
     listingEnquiryActions,
     faqs: faqRows,
     corridorFaqs: corridorFaqRows,
@@ -237,6 +256,8 @@ function HomePage() {
   const allFaqs = [...faqs, ...corridorFaqs];
   const navigate = useNavigate({ from: "/" });
   const [searchKeyword, setSearchKeyword] = useState("");
+  const [promoFilter, setPromoFilter] = useState<HomepagePromoFilter>("all");
+  const promoListings = promoViews[promoFilter] ?? promoViews.all;
 
   function submitHeroSearch(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -377,11 +398,16 @@ function HomePage() {
         <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
           <HomepageListingBand
             title="筍盤推介"
-            listings={propertyHkPromo}
+            listings={promoListings}
             enquiryActions={listingEnquiryActions}
             emptyTitle="暫時未有筍盤推介"
             emptyDescription="請稍後再試，或直接 WhatsApp 我哋查詢。"
             whatsappMessage="你好，想查詢筍盤推介"
+            filters={{
+              active: promoFilter,
+              onChange: setPromoFilter,
+              items: HOMEPAGE_PROMO_FILTERS,
+            }}
           />
         </div>
       </section>
@@ -738,6 +764,7 @@ function HomepageListingBand({
   emptyTitle,
   emptyDescription,
   whatsappMessage,
+  filters,
 }: {
   title: string;
   listings: FeaturedProperty[];
@@ -745,6 +772,11 @@ function HomepageListingBand({
   emptyTitle: string;
   emptyDescription: string;
   whatsappMessage: string;
+  filters?: {
+    active: HomepagePromoFilter;
+    onChange: (filter: HomepagePromoFilter) => void;
+    items: ReadonlyArray<{ key: HomepagePromoFilter; label: string }>;
+  };
 }) {
   return (
     <div>
@@ -755,9 +787,34 @@ function HomepageListingBand({
         </Link>
       </div>
 
+      {filters ? (
+        <div role="group" aria-label="筍盤推介篩選" className="mt-5 flex flex-wrap gap-2">
+          {filters.items.map((item) => {
+            const selected = filters.active === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-pressed={selected}
+                aria-controls="homepage-promo-listings"
+                onClick={() => filters.onChange(item.key)}
+                className={`inline-flex min-h-11 items-center justify-center rounded-full border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
+                  selected
+                    ? "border-primary bg-primary text-primary-foreground shadow-sm"
+                    : "border-border bg-background text-foreground hover:border-primary/50 hover:bg-primary/5"
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       {listings.length === 0 ? (
         <EmptyState
-          className="mt-8"
+          id={filters ? "homepage-promo-listings" : undefined}
+          className={filters ? "mt-6" : "mt-8"}
           icon={Building2}
           title={emptyTitle}
           description={emptyDescription}
@@ -771,7 +828,10 @@ function HomepageListingBand({
           }
         />
       ) : (
-        <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        <div
+          id={filters ? "homepage-promo-listings" : undefined}
+          className={`${filters ? "mt-6" : "mt-8"} grid gap-5 sm:grid-cols-2 lg:grid-cols-3`}
+        >
           {listings.map((property) => (
             <PropertyCard
               key={property.id}

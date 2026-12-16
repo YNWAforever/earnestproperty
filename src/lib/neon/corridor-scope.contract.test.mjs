@@ -51,17 +51,15 @@ test("non-blog harness rejects unexpected blog reads before querying", async () 
 test("homepage feeds accept the expanded estate registry with deduplicated SQL scope", async () => {
   const calls = [];
   const queries = await loadQueriesForFixtureCorridorRows([], calls);
-  for (const name of [
-    "fetchGoldStickyProperties",
-    "fetchPropertyHkPromoProperties",
-    "fetchFeaturedProperties",
-  ]) {
+  for (const name of ["fetchGoldStickyProperties", "fetchFeaturedProperties"]) {
     assert.deepEqual(await queries[name](), []);
   }
+  const promoViews = await queries.fetchHomepagePromoViews([]);
+  for (const rows of Object.values(promoViews)) assert.deepEqual(rows, []);
   const feeds = calls.filter(({ text }) =>
-    /JOIN (?:canonical|homepage_companies) c ON c.id=p.id/.test(text),
+    /JOIN (?:canonical|homepage_companies|sharp_promo_companies) c ON c.id=p.id/.test(text),
   );
-  assert.equal(feeds.length, 3, "each homepage feed reaches its listing query");
+  assert.equal(feeds.length, 7, "each homepage band and promo filter reaches its listing query");
   for (const { text, params } of feeds) {
     const slugs = params.find((value) => Array.isArray(value) && value.includes("bellagio"));
     assert.ok(slugs.length > 48, "exercise the estate expansion that caused the outage");
@@ -72,6 +70,22 @@ test("homepage feeds accept the expanded estate registry with deduplicated SQL s
     assert.ok(params.some((value) => Array.isArray(value) && value.includes("屯門")));
     assert.equal(params.at(-1), 6);
   }
+});
+
+test("homepage promo filters use the client labels and rotate on the Hong Kong day", async () => {
+  const queries = await loadQueriesForFixtureCorridorRows([]);
+  assert.deepEqual(
+    queries.HOMEPAGE_PROMO_FILTERS.map(({ key, label }) => [key, label]),
+    [
+      ["all", "全部"],
+      ["exclusive", "獨家盤"],
+      ["sham-tseng", "深井 / 青龍頭"],
+      ["castle-peak-road-west", "青山公路區小欖至三聖"],
+      ["yau-kom-tau-ting-kau", "油柑頭汀九"],
+    ],
+  );
+  assert.equal(queries.homepagePromoRotationSeed(new Date("2026-12-16T15:59:59Z")), "2026-12-16");
+  assert.equal(queries.homepagePromoRotationSeed(new Date("2026-12-16T16:00:00Z")), "2026-12-17");
 });
 const read = (path) => readFileSync(join(root, path), "utf8");
 
@@ -180,6 +194,10 @@ async function loadQueriesForFixtureCorridorRows(fixtureRows, queryLog = null) {
     export async function fetchNeonFeaturedProperties({ data }) {
       const server = await import(${JSON.stringify(serverUrl)});
       return server.fetchFeaturedProperties(data);
+    }
+    export async function fetchNeonSharpPromoProperties({ data }) {
+      const server = await import(${JSON.stringify(serverUrl)});
+      return server.fetchSharpPromoProperties(data);
     }
     export async function fetchNeonCorridorInventory({ data }) {
       const server = await import(${JSON.stringify(serverUrl)});

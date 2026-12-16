@@ -186,7 +186,7 @@ test("the region scope is applied in the same query, including the exclusion lis
   });
   assert.match(text, /p\.district_slug = ANY/);
   assert.match(text, /e\.slug = ANY/);
-  assert.match(text, /AND NOT EXISTS/);
+  assert.match(text, /AND \(e\.slug = ANY\(\$\d+::text\[\]\) OR NOT EXISTS \(/);
   assert.ok(params.some((value) => Array.isArray(value) && value.includes("sham-tseng")));
   assert.ok(params.some((value) => Array.isArray(value) && value.includes("wong-gam-hoi-ngon")));
   assert.ok(params.some((value) => Array.isArray(value) && value.includes("屯門")));
@@ -323,13 +323,19 @@ test("黃金必走盤 uses the newest complete agent540 sale snapshot and paid g
   );
   assert.match(text, /t\.observation_id = o\.id/);
   assert.match(text, /JOIN mls_source_promotion_tiers t/);
+  assert.match(text, /AND t\.promotion_tier IN \('gold', 'pinned'\)/);
+  assert.match(text, /capture_source_id/);
+  assert.match(text, /dateModified/);
+  assert.match(text, /pg_input_is_valid/);
   assert.match(text, /WHEN 'gold' THEN 0/);
   assert.match(text, /WHEN 'pinned' THEN 1/);
   assert.doesNotMatch(text, /source = 'propertyhk'/);
-  const orderIndex = text.indexOf("ORDER BY COALESCE(promotion.rank, 3) ASC");
+  const orderIndex = text.indexOf(
+    "ORDER BY promotion.source_updated_at DESC NULLS LAST, COALESCE(promotion.rank, 3) ASC",
+  );
   const limitIndex = text.lastIndexOf("LIMIT");
-  assert.ok(orderIndex > -1, "gold sorts ahead of pinned");
-  assert.ok(limitIndex > orderIndex, "LIMIT must come after the grade order");
+  assert.ok(orderIndex > -1, "latest 28Hse update sorts first, then gold before pinned");
+  assert.ok(limitIndex > orderIndex, "LIMIT must come after the date and grade order");
   assert.ok(params.includes(6));
 });
 
@@ -449,10 +455,14 @@ test("homepage uses complete sale inventory membership and source order before L
       jsonb_build_object('homepage_inventory',true,'full_snapshot',true,'scope','agent:540',
         'source','28hse_agent_540','deal_type','sale','captured_at',now(),'advertised_count',4));
     INSERT INTO listing_source_observations(id,run_id,source,external_listing_id,deal_type,property_no_normalized,payload,fetched_at) VALUES
-      ('o1','current','28hse_agent_540','homepage-inventory-g1','sale','A000001','{"homepage_inventory":{"position":3}}',now()),
-      ('o2','current','28hse_agent_540','homepage-inventory-p1','sale','A000003','{"homepage_inventory":{"position":1}}',now()),
-      ('o3','current','28hse_agent_540','homepage-inventory-n1','sale','A000004','{"homepage_inventory":{"position":2}}',now()),
-      ('o4','current','28hse_agent_540','homepage-inventory-n2','sale','A000005','{"homepage_inventory":{"position":4}}',now());
+      ('o1','current','28hse_agent_540','homepage-inventory-g1','sale','A000001','{"homepage_inventory":{"position":3,"capture_source_id":"g1"}}',now()),
+      ('o2','current','28hse_agent_540','homepage-inventory-p1','sale','A000003','{"homepage_inventory":{"position":1,"capture_source_id":"p1"}}',now()),
+      ('o3','current','28hse_agent_540','homepage-inventory-n1','sale','A000004','{"homepage_inventory":{"position":2,"capture_source_id":"n1"}}',now()),
+      ('o4','current','28hse_agent_540','homepage-inventory-n2','sale','A000005','{"homepage_inventory":{"position":4,"capture_source_id":"n2"}}',now()),
+      ('detail-g1',NULL,'28hse_agent_540','g1','sale',NULL,'{"raw":{"raw_payload":{"json_ld":{"dateModified":"2026-10-01T10:00:00+08:00"}}}}',now()),
+      ('detail-p1',NULL,'28hse_agent_540','p1','sale',NULL,'{"raw":{"raw_payload":{"json_ld":{"dateModified":"2026-10-04T10:00:00+08:00"}}}}',now()),
+      ('detail-n1',NULL,'28hse_agent_540','n1','sale',NULL,'{"raw":{"raw_payload":{"json_ld":{"dateModified":"2026-10-03T10:00:00+08:00"}}}}',now()),
+      ('detail-n2',NULL,'28hse_agent_540','n2','sale',NULL,'{"raw":{"raw_payload":{"json_ld":{"dateModified":"2026-10-06T10:00:00+08:00"}}}}',now());
     INSERT INTO mls_source_promotion_tiers(source,external_listing_id,deal_type,promotion_tier,observation_id,observed_at,snapshot_complete) VALUES
       ('28hse_agent_540','homepage-inventory-g1','sale','gold','o1',now(),true),
       ('28hse_agent_540','homepage-inventory-p1','sale','pinned','o2',now(),true),
@@ -464,8 +474,8 @@ test("homepage uses complete sale inventory membership and source order before L
     const paid = await server.fetchFeaturedProperties({ limit: 6, selection: "28hse-paid" });
     assert.deepEqual(
       paid.map((row) => row.listing_no),
-      ["NORMAL", "GOLD-NEW", "PINNED"],
-      "current gold before pinned in source order; historic paid links absent from this capture stay out",
+      ["PINNED", "NORMAL", "GOLD-NEW"],
+      "latest verified 28Hse update wins across gold and pinned; normal snapshot stock stays out",
     );
     const zaakGu = await server.fetchFeaturedProperties({ limit: 6, selection: "propertyhk" });
     assert.deepEqual(
@@ -481,7 +491,7 @@ test("homepage uses complete sale inventory membership and source order before L
     const cappedPaid = await server.fetchFeaturedProperties({ limit: 1, selection: "28hse-paid" });
     assert.deepEqual(
       cappedPaid.map((row) => row.listing_no),
-      ["NORMAL"],
+      ["PINNED"],
     );
     // All fixtures below are in this in-memory PGlite instance. A paid company
     // ref in the current capture must not qualify an unrelated source row.
@@ -549,7 +559,7 @@ test("homepage uses complete sale inventory membership and source order before L
           (await server.fetchFeaturedProperties({ limit: 1, selection: "28hse-paid" })).map(
             (row) => row.listing_no,
           ),
-          ["NORMAL"],
+          ["PINNED"],
         );
         const rows = await server.fetchFeaturedProperties({ limit: 100, selection: "propertyhk" });
         assert.ok(rows.some((row) => row.listing_no === "A052972"));
@@ -560,12 +570,10 @@ test("homepage uses complete sale inventory membership and source order before L
       async () => {
         await db.exec(`INSERT INTO property_source_links(property_id,source,external_listing_id,deal_type,status)
         VALUES ('A052972','28hse_agent_540','different-advert-id','sale','active')`);
-        const rows = await server.fetchFeaturedProperties({ limit: 1, selection: "28hse-paid" });
-        assert.deepEqual(
-          rows.map((row) => row.listing_no),
-          ["A052972"],
-        );
-        assert.deepEqual(rows[0].images, ["https://imgs.property.hk/test.jpg"]);
+        const rows = await server.fetchFeaturedProperties({ limit: 100, selection: "28hse-paid" });
+        const dualSource = rows.find((row) => row.listing_no === "A052972");
+        assert.ok(dualSource, "the active same-deal 28hse link admits the dual-source card");
+        assert.deepEqual(dualSource.images, ["https://imgs.property.hk/test.jpg"]);
         assert.ok(
           !(await server.fetchFeaturedProperties({ limit: 100, selection: "propertyhk" })).some(
             (row) => row.listing_no === "A052972",
@@ -656,6 +664,198 @@ test("homepage uses complete sale inventory membership and source order before L
       await server.fetchFeaturedProperties({ limit: 6, selection: "28hse-paid" }),
       [],
       "verified empty snapshot has no historical fallback",
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+test("筍盤推介 SQL pools Property.hk and old-site, verifies 獨家盤 and mixes slots", async () => {
+  const calls = [];
+  const server = await loadPublicDataServer(async (text, params) => {
+    calls.push({ text, params });
+    return [listingRow({})];
+  });
+  const scope = {
+    districtSlugs: ["sham-tseng", "castle-peak-road", "ting-kau"],
+    estateSlugs: ["bellagio", "wong-gam-hoi-ngon"],
+    textAliases: ["深井"],
+    outOfScopeTextAliases: ["屯門", "黃金海岸"],
+  };
+  await server.fetchSharpPromoProperties({
+    limit: 6,
+    filter: "all",
+    rotationSeed: "2026-12-16",
+    excludeListingNos: ["B070878", "A123456"],
+    ...scope,
+  });
+  assert.equal(calls.length, 1);
+  const { text, params } = calls[0];
+  assert.match(text, /pool_property\.source_site = 'earnestproperty-old-site'/);
+  assert.match(text, /pool_link\.source = 'propertyhk'/);
+  assert.match(text, /晉誠地產獨家代理/);
+  assert.match(text, /rawFields,備註/);
+  assert.match(text, /LIKE '%獨家代理%'/);
+  assert.doesNotMatch(text, /LIKE '%獨家%'/);
+  assert.match(text, /UPPER\(c\.public_listing_no\) = ANY\(\$\d+::text\[\]\)/);
+  assert.match(text, /md5\(COALESCE\(c\.public_listing_no, c\.id::text\) \|\| ':' \|\| \$\d+\)/);
+  assert.match(text, /WHEN is_exclusive AND promo_rank <= 2 THEN promo_rank/);
+  assert.match(text, /WHEN NOT is_exclusive THEN 100 \+ promo_rank/);
+  assert.match(text, /ELSE 200 \+ promo_rank/);
+  assert.ok(params.some((value) => Array.isArray(value) && value.includes("B070878")));
+  assert.ok(params.includes("2026-12-16"));
+  assert.equal(params.at(-1), 6);
+});
+
+test("筍盤推介 combines both pools, rotates mixed exclusives and never repeats the gold cards", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`CREATE TYPE deal_type AS ENUM ('sale','rent');
+    CREATE TABLE properties (
+      id text PRIMARY KEY, listing_no text, canonical_property_no text, title_zh text, title_en text,
+      deal_type deal_type NOT NULL DEFAULT 'sale', source_updated_at timestamp,
+      last_seen_at timestamp, updated_at timestamp, created_at timestamp NOT NULL,
+      status text NOT NULL DEFAULT 'active', featured boolean NOT NULL DEFAULT false,
+      estate_id text, district_slug text, address text, price numeric, rent numeric,
+      saleable_area numeric, bedrooms numeric, bathrooms numeric, features text[],
+      images text[], video_url text, source_site text, source_authority text,
+      source_payload jsonb
+    );
+    CREATE TABLE property_public_members(property_id text, public_listing_no text);
+    CREATE TABLE estates(id text, name_zh text, slug text, district_slug text);
+    CREATE TABLE property_source_links(property_id text, source text, external_listing_id text,
+      deal_type deal_type, status text, first_seen_at timestamp, last_seen_at timestamp);
+    CREATE TABLE mls_source_state(property_id text, first_seen_at timestamp, source_status text,
+      last_accepted_at timestamp, source text, external_listing_id text, deal_type deal_type);
+
+    INSERT INTO estates VALUES
+      ('est-ss','碧堤半島','bellagio','sham-tseng'),
+      ('est-west','香港黃金海岸','wong-gam-hoi-ngon','castle-peak-road'),
+      ('est-ting','星岸','deauville','ting-kau');
+    INSERT INTO properties(id,listing_no,canonical_property_no,title_zh,created_at,district_slug,estate_id,source_site,source_payload) VALUES
+      ('old-ex-1','OLD-EX-1','A100001','碧堤半島 售盤 #A100001','2026-10-01','sham-tseng','est-ss','earnestproperty-old-site','{"parser":"old-site-detail/v1","rawFields":{"備註":"獨家代理 C-018613"}}'),
+      ('hk-ex-2','HK-EX-2','A100002','(晉誠地產獨家代理) 海景兩房','2026-10-02','sham-tseng','est-ss','propertyhk',null),
+      ('old-generic','OLD-GENERIC','A100003','海韻花園 售盤 #A100003','2026-10-03','sham-tseng','est-ss','earnestproperty-old-site','{"parser":"old-site-detail/v1","rawFields":{"備註":"獨家靚裝"}}'),
+      ('hk-sham-g2','HK-SHAM-G2','A100004','碧堤半島 中層兩房','2026-10-04','sham-tseng','est-ss','propertyhk',null),
+      ('hk-sham-g3','HK-SHAM-G3','A100005','浪翠園 高層三房','2026-10-05','sham-tseng',NULL,'propertyhk',null),
+      ('hk-sham-g4','HK-SHAM-G4','A100006','麗都花園 兩房','2026-10-06','sham-tseng',NULL,'propertyhk',null),
+      ('old-sham-g5','OLD-SHAM-G5','A100007','海韻花園 三房','2026-10-07','sham-tseng',NULL,'earnestproperty-old-site',null),
+      ('hk-sham-g6','HK-SHAM-G6','A100008','豪景花園 兩房','2026-10-08','sham-tseng',NULL,'propertyhk',null),
+      ('hk-west-ex','HK-WEST-EX','A200001','(晉誠地產獨家代理) 香港黃金海岸 海景','2026-10-09','castle-peak-road','est-west','propertyhk',null),
+      ('old-west-gen','OLD-WEST-GEN','A200002','香港黃金海岸 售盤 #A200002','2026-10-10','castle-peak-road','est-west','earnestproperty-old-site',null),
+      ('hk-ting-ex','HK-TING-EX','A300001','晉誠地產獨家代理 星岸','2026-10-11','ting-kau','est-ting','propertyhk',null),
+      ('old-ting-gen','OLD-TING-GEN','A300002','星岸 售盤 #A300002','2026-10-12','ting-kau','est-ting','earnestproperty-old-site',null),
+      ('gold-unit','GOLD-UNIT','A400001','(晉誠地產獨家代理) 碧堤半島','2026-10-13','sham-tseng','est-ss','earnestproperty-old-site',null),
+      ('28-only','28-ONLY','A400002','(晉誠地產獨家代理) 非筍盤池','2026-10-14','sham-tseng','est-ss','28hse',null),
+      ('hk-proposed','HK-PROPOSED','A400003','(晉誠地產獨家代理) 未刊盤','2026-10-15','sham-tseng','est-ss','propertyhk',null),
+      ('old-inactive','OLD-INACTIVE','A400004','(晉誠地產獨家代理) 已停盤','2026-10-16','sham-tseng','est-ss','earnestproperty-old-site',null),
+      ('dup-a','DUP-A','A500001','重複公司盤 A','2026-10-17','tsing-lung-tau',NULL,'earnestproperty-old-site',null),
+      ('dup-b','DUP-B','A500001','重複公司盤 B','2026-10-18','tsing-lung-tau',NULL,'earnestproperty-old-site',null);
+    UPDATE properties SET status='inactive' WHERE id='old-inactive';
+    INSERT INTO property_public_members VALUES
+      ('old-ex-1','P-OLD-EX-1'),('hk-ex-2','P-HK-EX-2'),('old-generic','P-OLD-GENERIC'),
+      ('hk-sham-g2','P-HK-G2'),('hk-sham-g3','P-HK-G3'),('hk-sham-g4','P-HK-G4'),
+      ('old-sham-g5','P-OLD-G5'),('hk-sham-g6','P-HK-G6'),
+      ('hk-west-ex','P-WEST-EX'),('old-west-gen','P-WEST-GEN'),
+      ('hk-ting-ex','P-TING-EX'),('old-ting-gen','P-TING-GEN'),
+      ('gold-unit','P-GOLD'),('28-only','P-28-ONLY'),('hk-proposed','P-HK-PROPOSED'),
+      ('old-inactive','P-OLD-INACTIVE'),('dup-a','P-DUP-A'),('dup-b','P-DUP-B');
+    INSERT INTO property_source_links(property_id,source,external_listing_id,deal_type,status) VALUES
+      ('hk-ex-2','propertyhk','hk-ex-2','sale','active'),
+      ('hk-sham-g2','propertyhk','hk-g2','sale','active'),
+      ('hk-sham-g3','propertyhk','hk-g3','rent','active'),
+      ('hk-sham-g4','propertyhk','hk-g4','sale','active'),
+      ('hk-sham-g6','propertyhk','hk-g6','rent','active'),
+      ('hk-west-ex','propertyhk','hk-west-ex','sale','active'),
+      ('hk-ting-ex','propertyhk','hk-ting-ex','sale','active'),
+      ('28-only','28hse_agent_540','28-only','sale','active'),
+      ('hk-proposed','propertyhk','hk-proposed','sale','proposed');`);
+    await db.query(
+      `UPDATE properties SET deal_type='rent' WHERE id IN ('hk-sham-g3','hk-sham-g6')`,
+    );
+
+    const server = await loadPublicDataServer(async (text, params) => {
+      return (await db.query(text, params)).rows;
+    });
+    const scope = {
+      districtSlugs: [
+        "sham-tseng",
+        "tsing-lung-tau",
+        "castle-peak-road",
+        "ting-kau",
+        "yau-kom-tau",
+      ],
+      estateSlugs: ["bellagio", "wong-gam-hoi-ngon", "deauville"],
+      textAliases: ["深井", "汀九", "油柑頭", "青龍頭"],
+      outOfScopeTextAliases: ["屯門", "黃金海岸", "三聖"],
+    };
+    const areaFor = (districtSlugs, estateSlugs, textAliases) => ({
+      districtSlugs,
+      estateSlugs,
+      textAliases,
+      allDistrictSlugs: scope.districtSlugs,
+      allEstateSlugs: scope.estateSlugs,
+    });
+    const run = (overrides) =>
+      server.fetchSharpPromoProperties({
+        limit: 6,
+        filter: "all",
+        rotationSeed: "2026-12-16",
+        excludeListingNos: ["P-GOLD", "A400001"],
+        ...scope,
+        ...overrides,
+      });
+
+    const all = await run({});
+    assert.equal(all.length, 6);
+    const exclusiveIds = ["HK-EX-2", "HK-WEST-EX", "HK-TING-EX", "OLD-EX-1"];
+    assert.equal(
+      new Set(all.slice(0, 2).map((row) => row.listing_no)).size,
+      2,
+      "two different confirmed exclusives occupy the first two slots",
+    );
+    assert.ok(all.slice(0, 2).every((row) => exclusiveIds.includes(row.listing_no)));
+    assert.ok(all.slice(2).every((row) => !exclusiveIds.includes(row.listing_no)));
+    assert.ok(!all.some((row) => ["GOLD-UNIT", "28-ONLY", "HK-PROPOSED"].includes(row.listing_no)));
+
+    const exclusive = await run({ filter: "exclusive" });
+    assert.ok(exclusive.some((row) => row.listing_no === "OLD-EX-1"));
+    assert.ok(exclusive.some((row) => row.listing_no === "HK-EX-2"));
+    assert.ok(!exclusive.some((row) => row.listing_no === "OLD-GENERIC"));
+    assert.ok(!exclusive.some((row) => row.listing_no === "GOLD-UNIT"));
+
+    const west = await run({
+      filter: "castle-peak-road-west",
+      area: areaFor(["castle-peak-road"], ["wong-gam-hoi-ngon"], []),
+    });
+    assert.deepEqual(west.map((row) => row.listing_no).sort(), ["HK-WEST-EX", "OLD-WEST-GEN"]);
+    assert.equal(west[0].listing_no, "HK-WEST-EX", "west exclusive leads the mixed slots");
+
+    const ting = await run({
+      filter: "yau-kom-tau-ting-kau",
+      area: areaFor(["ting-kau", "yau-kom-tau"], ["deauville"], ["汀九", "星岸"]),
+    });
+    assert.deepEqual(ting.map((row) => row.listing_no).sort(), ["HK-TING-EX", "OLD-TING-GEN"]);
+
+    const duplicateCompany = await run({
+      filter: "sham-tseng",
+      area: areaFor(["tsing-lung-tau"], [], []),
+    });
+    assert.equal(duplicateCompany.length, 1, "one canonical company consumes one promo slot");
+    assert.match(duplicateCompany[0].canonical_property_no, /^A500001$/);
+
+    const nextDay = await run({ rotationSeed: "2026-12-17" });
+    assert.equal(nextDay.length, 6);
+    assert.notDeepEqual(
+      nextDay.map((row) => row.listing_no),
+      all.map((row) => row.listing_no),
+      "the deterministic rotation changes with the Hong Kong day seed",
+    );
+    const repeated = await run({});
+    assert.deepEqual(
+      repeated.map((row) => row.listing_no),
+      all.map((row) => row.listing_no),
+      "the same day seed is stable for SSR, hydration and CDN caching",
     );
   } finally {
     await db.close();

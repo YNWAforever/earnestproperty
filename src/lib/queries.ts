@@ -21,16 +21,21 @@ import {
   fetchNeonPublishedArticles,
   fetchNeonRecentTransactions,
   fetchNeonRecentTransactionsCount,
+  fetchNeonSharpPromoProperties,
   fetchNeonSimilarListings,
   searchNeonListings,
 } from "@/lib/neon/public-data";
 import type {
+  HomepagePromoAreaKey,
+  HomepagePromoFilter,
   NeonEstateOption,
   NeonListingSort,
   NeonPropertyRow,
+  NeonSharpPromoInput,
   NeonTransactionDealType,
   NeonTransactionRow,
 } from "@/lib/neon/public-data.types";
+export type { HomepagePromoAreaKey, HomepagePromoFilter } from "@/lib/neon/public-data.types";
 import {
   castlePeakRoadSegments,
   corridorRegionScope,
@@ -40,6 +45,7 @@ import { estateRegistry } from "@/content/estate-registry";
 import {
   type ClientAreaGroupKey,
   approvedPresentationEstateSlugs,
+  clientAreaGroupsInNavOrder,
   getClientAreaGroup,
 } from "@/content/client-area-presentation";
 
@@ -114,6 +120,17 @@ export type FeaturedProperty = {
 };
 
 export type FaqItem = { question: string; answer: string };
+
+export type HomepagePromoViews = Record<HomepagePromoFilter, FeaturedProperty[]>;
+
+export const HOMEPAGE_PROMO_FILTERS: ReadonlyArray<{
+  key: HomepagePromoFilter;
+  label: string;
+}> = [
+  { key: "all", label: "全部" },
+  { key: "exclusive", label: "獨家盤" },
+  ...clientAreaGroupsInNavOrder().map((group) => ({ key: group.key, label: group.label })),
+];
 
 /**
  * Backs the homepage's 深井核心屋苑 grid.
@@ -236,24 +253,102 @@ export async function fetchFeaturedProperties(): Promise<FeaturedProperty[]> {
   return loadHomepageListings(homepageListingQuery(undefined, "newest"));
 }
 
-/** 黃金必走盤: current approved sale inventory, gold then pinned in source order. */
+/** 黃金必走盤: current approved sale gold/pinned placements, latest 28Hse update first. */
 export async function fetchGoldStickyProperties(): Promise<FeaturedProperty[]> {
   return loadHomepageListings(homepageListingQuery("28hse-paid", "promotion"));
 }
 
-/** 筍盤推介: 宅谷 (Property.hk) active listings, newest first. */
-export async function fetchPropertyHkPromoProperties(): Promise<FeaturedProperty[]> {
-  return loadHomepageListings(homepageListingQuery("propertyhk", "newest"));
+const HOMEPAGE_AREA_BY_LABEL: Record<string, ClientAreaGroupKey> = {
+  深井: "sham-tseng",
+  青山公路: "castle-peak-road-west",
+  汀九: "yau-kom-tau-ting-kau",
+};
+
+function homepagePromoAreaEstateSlugs(key: ClientAreaGroupKey): string[] {
+  const group = getClientAreaGroup(key);
+  const fromGroup = [...group.primary, ...group.secondary].map((ref) => ref.slug);
+  const fromRegistry = estateRegistry
+    .filter(
+      (entry) => entry.homepageDistrict && HOMEPAGE_AREA_BY_LABEL[entry.homepageDistrict] === key,
+    )
+    .map((entry) => entry.slug);
+  return Array.from(
+    new Set([...fromGroup, ...fromRegistry].flatMap((slug) => estateSlugCandidates(slug))),
+  );
 }
 
-function homepageListingQuery(
-  selection: "28hse-paid" | "propertyhk" | undefined,
-  order: "newest" | "promotion",
-) {
+function homepagePromoAreaTextAliases(key: ClientAreaGroupKey): string[] {
+  if (key === "sham-tseng") {
+    return (
+      castlePeakRoadSegments.find((segment) => segment.slug === "sham-tseng")?.textAliases ?? []
+    );
+  }
+  if (key === "yau-kom-tau-ting-kau") {
+    return castlePeakRoadSegments.find((segment) => segment.slug === "ting-kau")?.textAliases ?? [];
+  }
+  return [];
+}
+
+const allHomepagePromoEstateSlugs = Array.from(
+  new Set(clientAreaGroupsInNavOrder().flatMap((group) => homepagePromoAreaEstateSlugs(group.key))),
+);
+
+function homepagePromoAreaScope(key: HomepagePromoAreaKey): NeonSharpPromoInput["area"] {
+  const group = getClientAreaGroup(key);
   return {
-    limit: FEATURED_DISPLAY_LIMIT,
-    order,
-    selection,
+    districtSlugs: group.districtSlugs,
+    estateSlugs: homepagePromoAreaEstateSlugs(key),
+    textAliases: homepagePromoAreaTextAliases(key),
+    allDistrictSlugs: corridorRegionScope.districtSlugs,
+    allEstateSlugs: allHomepagePromoEstateSlugs,
+  };
+}
+
+export function homepagePromoRotationSeed(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Hong_Kong",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((candidate) => candidate.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+/**
+ * 筍盤推介: five precomputed views (全部, 獨家盤, three client areas) from the
+ * Property.hk + earnestproperty.com.hk pool. The displayed 黃金必走盤 cards are
+ * passed in as exclusions so no promo view repeats them, and rotation is stable
+ * for the Hong Kong day to keep SSR, hydration and CDN caching consistent.
+ */
+export async function fetchHomepagePromoViews(
+  excludeListingNos: string[],
+  now = new Date(),
+): Promise<HomepagePromoViews> {
+  const rotationSeed = homepagePromoRotationSeed(now);
+  const scope = homepageListingScope();
+  const entries = await Promise.all(
+    HOMEPAGE_PROMO_FILTERS.map(async ({ key: filter }) => {
+      const area =
+        filter !== "all" && filter !== "exclusive" ? homepagePromoAreaScope(filter) : undefined;
+      const data: NeonSharpPromoInput = {
+        limit: FEATURED_DISPLAY_LIMIT,
+        filter,
+        rotationSeed,
+        excludeListingNos,
+        ...scope,
+        ...(area ? { area } : {}),
+      };
+      const rows = (await fetchNeonSharpPromoProperties({ data })) as FeaturedProperty[];
+      return [filter, selectHomepageListings(rows)] as const;
+    }),
+  );
+  return Object.fromEntries(entries) as HomepagePromoViews;
+}
+
+function homepageListingScope() {
+  return {
     districtSlugs: corridorRegionScope.districtSlugs,
     // The client's approved presentation estates join the corridor's own
     // estates here. This is what lets 香港黃金海岸 stock through a place-name
@@ -264,6 +359,15 @@ function homepageListingQuery(
     ),
     textAliases: corridorRegionScope.textAliases,
     outOfScopeTextAliases: corridorRegionScope.outOfScopeTextAliases,
+  };
+}
+
+function homepageListingQuery(selection: "28hse-paid" | undefined, order: "newest" | "promotion") {
+  return {
+    limit: FEATURED_DISPLAY_LIMIT,
+    order,
+    selection,
+    ...homepageListingScope(),
   };
 }
 

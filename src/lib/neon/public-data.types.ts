@@ -171,6 +171,30 @@ export type NeonCorridorInventoryResult = {
   rentRows: NeonPropertyRow[];
 };
 
+export type HomepagePromoAreaKey = "sham-tseng" | "castle-peak-road-west" | "yau-kom-tau-ting-kau";
+
+export type HomepagePromoFilter = "all" | "exclusive" | HomepagePromoAreaKey;
+
+export type NeonHomepagePromoAreaScope = {
+  districtSlugs: string[];
+  estateSlugs: string[];
+  textAliases: string[];
+  allDistrictSlugs: string[];
+  allEstateSlugs: string[];
+};
+
+export type NeonSharpPromoInput = {
+  limit: number;
+  filter: HomepagePromoFilter;
+  rotationSeed: string;
+  excludeListingNos: string[];
+  districtSlugs: string[];
+  estateSlugs: string[];
+  textAliases: string[];
+  outOfScopeTextAliases: string[];
+  area?: NeonHomepagePromoAreaScope;
+};
+
 export type NeonLegacyPropertyMatch = {
   listing_no: string;
 } | null;
