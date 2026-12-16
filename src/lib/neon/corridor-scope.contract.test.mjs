@@ -86,6 +86,27 @@ test("homepage promo filters use the client labels and rotate on the Hong Kong d
   );
   assert.equal(queries.homepagePromoRotationSeed(new Date("2026-12-16T15:59:59Z")), "2026-12-16");
   assert.equal(queries.homepagePromoRotationSeed(new Date("2026-12-16T16:00:00Z")), "2026-12-17");
+
+  const sham = new Set(queries.homepagePromoAreaEstateSlugs("sham-tseng"));
+  const west = new Set(queries.homepagePromoAreaEstateSlugs("castle-peak-road-west"));
+  const ting = new Set(queries.homepagePromoAreaEstateSlugs("yau-kom-tau-ting-kau"));
+  assert.ok(sham.has("hong-kong-garden"), "豪景花園 belongs to 深井 / 青龍頭");
+  assert.equal(
+    west.has("hong-kong-garden"),
+    false,
+    "the legacy 青山公路 display label must not leak 豪景花園 into the western chip",
+  );
+  assert.ok(sham.has("lung-tang-kok"), "unclaimed registry estates still use the legacy fallback");
+  assert.equal(
+    [...sham].filter((slug) => west.has(slug) || ting.has(slug)).length,
+    0,
+    "the three area estate sets stay disjoint",
+  );
+  assert.equal(
+    [...west].filter((slug) => ting.has(slug)).length,
+    0,
+    "the three area estate sets stay disjoint",
+  );
 });
 const read = (path) => readFileSync(join(root, path), "utf8");
 
