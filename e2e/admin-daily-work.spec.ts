@@ -683,6 +683,50 @@ for (const width of [1440, 1280, 768, 390]) {
       await expect(page).toHaveURL(/\/admin\/leads\?lead=40000000-0000-4000-8000-000000000002$/);
       await expect.poll(async () => (await calls(page, "lead-detail")).length).toBe(1);
     });
+    test("今日待辦 separates recent work from the older backlog", async ({ page }) => {
+      await open(page);
+      await page.evaluate(() => {
+        (
+          window as unknown as {
+            noLinkFixture: {
+              todayTasks: {
+                kind: "conversation" | "lead";
+                id: string;
+                title: string;
+                waitingSince: string;
+                bucket: "recent" | "backlog";
+              }[];
+            };
+          }
+        ).noLinkFixture.todayTasks = [
+          {
+            kind: "lead",
+            id: "40000000-0000-4000-8000-000000000002",
+            title: "近期查詢",
+            waitingSince: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+            bucket: "recent",
+          },
+          {
+            kind: "conversation",
+            id: "10000000-0000-4000-8000-000000000002",
+            title: "歷史客戶",
+            waitingSince: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+            bucket: "backlog",
+          },
+        ];
+      });
+      await page.getByRole("button", { name: "重新整理", exact: true }).click();
+      const today = page.locator('[aria-labelledby="overview-today"]');
+      const recent = today.getByRole("region", { name: "24 小時內", exact: true });
+      const backlog = today.getByRole("region", {
+        name: "較早積壓（超過 24 小時）",
+        exact: true,
+      });
+      await expect(recent.getByRole("link", { name: /近期查詢/ })).toBeVisible();
+      await expect(recent.getByRole("link", { name: /歷史客戶/ })).toHaveCount(0);
+      await expect(backlog.getByRole("link", { name: /歷史客戶/ })).toBeVisible();
+      await expect(backlog.getByRole("link", { name: /近期查詢/ })).toHaveCount(0);
+    });
     test("keyboard card opens the same filtered list and reload retains filter", async ({
       page,
     }) => {

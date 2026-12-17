@@ -118,6 +118,7 @@ const state = {
       id: ids.a,
       title: "合成客戶甲",
       waitingSince: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+      bucket: "recent" as const,
     },
     {
       // Resolves in the daily-work fixture's fetchAdminLead.
@@ -125,6 +126,7 @@ const state = {
       id: "40000000-0000-4000-8000-000000000002",
       title: "每日工作合成查詢1",
       waitingSince: new Date(Date.now() - 150 * 60 * 1000).toISOString(),
+      bucket: "recent" as const,
     },
   ],
   releaseLateDetail: null as null | (() => void),

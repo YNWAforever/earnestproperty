@@ -254,7 +254,7 @@ test("each read is a single statement", async () => {
   });
 });
 
-test("today's tasks follow the same scope, oldest first, at most 10", async () => {
+test("today's tasks follow the same scope, recent first within 24h, at most 10", async () => {
   await withSeed(async ({ actors, leads, conversations }) => {
     const name = new Map(
       [...Object.entries(conversations), ...Object.entries(leads)].map(([key, id]) => [id, key]),
@@ -269,6 +269,7 @@ test("today's tasks follow the same scope, oldest first, at most 10", async () =
       "conversation:C5",
       "conversation:C3",
     ]);
+    assert.ok(admin.every((task) => task.bucket === "recent"));
     assert.deepEqual(sequence(await tasks(actors.managerLido)), [
       "conversation:C1",
       "lead:L1",
@@ -291,5 +292,82 @@ test("today's tasks follow the same scope, oldest first, at most 10", async () =
     assert.equal(capped.length, 10);
     assert.deepEqual(sequence(capped.slice(0, 3)), ["conversation:C1", "lead:L1", "lead:L2"]);
     assert.ok(capped.slice(3).every((task) => task.kind === "lead"));
+    assert.ok(capped.every((task) => task.bucket === "recent"));
+  });
+});
+
+test("today's tasks place recent work ahead of the older backlog", async () => {
+  await withSeed(async ({ actors }) => {
+    const before = await tasks(actors.admin);
+    const oldLead = await addLead("new", null, 60 * 30);
+    const oldContact = (
+      await one("INSERT INTO crm_contacts (name, source) VALUES ('舊客戶', 'website') RETURNING id")
+    ).id;
+    const oldConversation = (
+      await one(
+        "INSERT INTO whatsapp_conversations (contact_id, status, assigned_agent_id) VALUES ($1, 'open', $2) RETURNING id",
+        [oldContact, actors.agentA.staffId],
+      )
+    ).id;
+    await addMessage(oldConversation, "inbound", 60 * 48);
+    const regularContactId = (
+      await one("INSERT INTO crm_contacts (name, source) VALUES ('陳測試', 'website') RETURNING id")
+    ).id;
+    const regularLead = (
+      await one(
+        "INSERT INTO crm_leads (contact_id, stage, source, created_at) VALUES ($1, 'new', 'website', now() - interval '220 minutes') RETURNING id",
+        [regularContactId],
+      )
+    ).id;
+
+    const actual = await tasks(actors.admin);
+    assert.equal(actual.length, before.length + 3);
+    assert.equal(actual.find((task) => task.id === regularLead)?.bucket, "recent");
+    assert.deepEqual(
+      actual.filter((task) => task.bucket === "backlog").map((task) => task.id),
+      [oldConversation, oldLead],
+    );
+    assert.ok(actual.slice(0, actual.length - 2).every((task) => task.bucket === "recent"));
+  });
+});
+
+test("internal test records stay out of attention counts and today's tasks", async () => {
+  await withSeed(async ({ actors }) => {
+    const beforeCounts = await counts(actors.admin);
+    const beforeTasks = await tasks(actors.admin);
+    const contact = async (name, tags = "{}") =>
+      (
+        await one(
+          "INSERT INTO crm_contacts (name, source, tags) VALUES ($1, 'website', $2::text[]) RETURNING id",
+          [name, tags],
+        )
+      ).id;
+    const lead = async (contactId, source, minutesAgo) =>
+      (
+        await one(
+          "INSERT INTO crm_leads (contact_id, stage, source, created_at) VALUES ($1, 'new', $2, now() - make_interval(mins => $3::int)) RETURNING id",
+          [contactId, source, minutesAgo],
+        )
+      ).id;
+
+    const prefixedContact = await contact("[內部測試] A065407 售盤指派驗證");
+    await lead(prefixedContact, "website", 150);
+    const sourceContact = await contact("普通姓名");
+    await lead(sourceContact, "manual_test", 120);
+    const taggedContact = await contact("內部核對", "{internal-test}");
+    await lead(taggedContact, "website", 90);
+    const testConversation = (
+      await one(
+        "INSERT INTO whatsapp_conversations (contact_id, status, assigned_agent_id) VALUES ($1, 'open', $2) RETURNING id",
+        [prefixedContact, actors.agentA.staffId],
+      )
+    ).id;
+    await addMessage(testConversation, "inbound", 15);
+
+    assert.deepEqual(await counts(actors.admin), beforeCounts);
+    assert.deepEqual(
+      (await tasks(actors.admin)).map((task) => task.id),
+      beforeTasks.map((task) => task.id),
+    );
   });
 });

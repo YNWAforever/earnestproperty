@@ -853,7 +853,9 @@ test("WhatsApp service health shows actionable status while technical details st
   const card = page.getByRole("region", { name: "WhatsApp 服務健康" });
   await expect(card).toBeVisible();
   await expect(card.getByText("自動回覆政策尚未獲批准；請管理員批核後再啟用。")).toBeVisible();
-  await expect(card.getByText("未開啟", { exact: true })).toBeVisible();
+  await expect(card.locator("p", { hasText: "全站自動回覆：" })).toContainText(
+    "未生效（全站自動回覆開關未開啟）",
+  );
   await expect(card.getByText("客戶來訊：待核實（未確認接收）")).toBeVisible();
   await expect(
     card.getByText("未知發送／分派先核對供應商證據，不直接重試；供應商接受不等於手機送達。"),
@@ -872,6 +874,25 @@ test("WhatsApp service health shows actionable status while technical details st
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
     true,
   );
+});
+
+test("channel settings shows the same effective automation status as operations", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/whatsapp-settings", role: "admin" });
+  const section = page.getByRole("region", { name: "WhatsApp 頻道" });
+  await expect(section.locator("p", { hasText: "全站自動回覆：" })).toContainText(
+    "未生效（全站自動回覆開關未開啟）",
+  );
+  const channel = section.getByRole("listitem").first();
+  await expect(channel).toContainText("Synthetic 1");
+  await expect(channel).toContainText(/此頻道自動回覆設定：\s*開/);
+  await expect(channel.locator("p", { hasText: "實際生效狀態：" })).toContainText(
+    "未生效（全站自動回覆開關未開啟）",
+  );
+  await expect(
+    channel.getByRole("button", { name: "關閉此頻道自動回覆", exact: true }),
+  ).toBeVisible();
 });
 
 const reviewedPaths = routeCases.filter(
