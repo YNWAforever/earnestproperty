@@ -302,14 +302,14 @@ export async function fetchAdminAttentionCounts() {
   );
 }
 
-const fetchAdminTodayTasksServer = createServerFn({ method: "GET" }).handler(async () => {
+const fetchAdminDailyTasksServer = createServerFn({ method: "GET" }).handler(async () => {
   const staff = await requireStaff(["admin", "manager", "agent"]);
   const data = await import("./admin-data.server");
-  return data.getAdminTodayTasks(staff);
+  return data.getAdminDailyTasks(staff);
 });
 
-export async function fetchAdminTodayTasks() {
-  return callStaffServerFn(async () => fetchAdminTodayTasksServer(await withStaffAuthHeaders()));
+export async function fetchAdminDailyTasks() {
+  return callStaffServerFn(async () => fetchAdminDailyTasksServer(await withStaffAuthHeaders()));
 }
 
 /** `fetchAdminPage` for a background poll: the same read, but a failure never reloads the page. */

@@ -244,7 +244,8 @@ test("the WhatsApp inbox hides a contact whose leads are all marked, and its cou
     const inbox = (filters = {}) => readAdminPage({ resource: "conversations", ...filters }, actor);
     assert.equal((await inbox()).total, 2);
     const before = await adminData.getAdminAttentionCounts(actor);
-    const tasksBefore = await adminData.getAdminTodayTasks(actor);
+    const dailyBefore = await adminData.getAdminDailyTasks(actor);
+    const tasksBefore = [...dailyBefore.priority, ...dailyBefore.backlog];
 
     await mark(leads.bot, "spam", actor);
     // Both the fast id-first page (no search, no status) and the filtered page drop it.
@@ -261,7 +262,8 @@ test("the WhatsApp inbox hides a contact whose leads are all marked, and its cou
     );
     const after = await adminData.getAdminAttentionCounts(actor);
     assert.equal(after.unansweredConversations, before.unansweredConversations - 1);
-    const tasksAfter = await adminData.getAdminTodayTasks(actor);
+    const dailyAfter = await adminData.getAdminDailyTasks(actor);
+    const tasksAfter = [...dailyAfter.priority, ...dailyAfter.backlog];
     assert.equal(tasksAfter.length, tasksBefore.length - 2);
     assert.ok(tasksAfter.every((task) => task.phone !== "447700900123"));
 

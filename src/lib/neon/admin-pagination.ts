@@ -8,6 +8,7 @@ import type {
   AdminFaqCmsRow,
   AdminMediaAssetRow,
 } from "./admin-data.types";
+import { isInboxConversationStatus } from "../admin/daily-work.ts";
 export type CursorPage<T> = {
   rows: T[];
   nextCursor: string | null;
@@ -95,9 +96,7 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
   if (
     input.resource === "conversations" &&
     input.status &&
-    !["all", "open", "pending", "closed", "unassigned", "mine", "awaiting", "attention"].includes(
-      input.status,
-    )
+    !isInboxConversationStatus(input.status)
   )
     invalid();
   if (input.optIn && !["all", "yes", "no"].includes(input.optIn)) invalid();

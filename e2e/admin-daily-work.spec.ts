@@ -638,7 +638,7 @@ for (const width of [1440, 1280, 768, 390]) {
     });
     test("an agent's overview skips team, health and audit reads", async ({ page }) => {
       await open(page, "agent");
-      await expect(card(page, "待處理對話")).toContainText("2");
+      await expect(card(page, "開放對話")).toContainText("2");
       await expect(card(page, "系統健康")).toHaveCount(0);
       await expect(card(page, "啟用團隊")).toHaveCount(0);
       await expect(card(page, "待處理邀請")).toHaveCount(0);
@@ -658,7 +658,19 @@ for (const width of [1440, 1280, 768, 390]) {
     test("overview tiles have accessible names", async ({ page }) => {
       await open(page);
       await expect(page.getByRole("link", { name: "開放查詢：7", exact: true })).toBeVisible();
-      await expect(page.getByRole("link", { name: "待處理對話：7", exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "開放對話：7", exact: true })).toBeVisible();
+    });
+    test("今日工作 shows waiting counts and links to the filtered inbox", async ({ page }) => {
+      await open(page);
+      await expect(page.getByRole("link", { name: "待回覆：2", exact: true })).toHaveAttribute(
+        "href",
+        /\/admin\/whatsapp\?status=awaiting$/,
+      );
+      await expect(page.getByRole("link", { name: "待接手：0", exact: true })).toHaveAttribute(
+        "href",
+        /\/admin\/whatsapp\?status=handoff$/,
+      );
+      await expect(page.locator('[data-work-tile="今日跟進"]')).toContainText("0");
     });
     test("今日待辦 is shown to every staff role and the invite panel only to admins", async ({
       page,
@@ -717,13 +729,15 @@ for (const width of [1440, 1280, 768, 390]) {
       });
       await page.getByRole("button", { name: "重新整理", exact: true }).click();
       const today = page.locator('[aria-labelledby="overview-today"]');
-      const recent = today.getByRole("region", { name: "24 小時內", exact: true });
+      const recent = today.getByRole("region", { name: "優先處理", exact: true });
       const backlog = today.getByRole("region", {
         name: "較早積壓（超過 24 小時）",
         exact: true,
       });
       await expect(recent.getByRole("link", { name: /近期查詢/ })).toBeVisible();
       await expect(recent.getByRole("link", { name: /歷史客戶/ })).toHaveCount(0);
+      await expect(backlog).toBeHidden();
+      await today.locator("summary").filter({ hasText: "較早積壓" }).click();
       await expect(backlog.getByRole("link", { name: /歷史客戶/ })).toBeVisible();
       await expect(backlog.getByRole("link", { name: /近期查詢/ })).toHaveCount(0);
     });

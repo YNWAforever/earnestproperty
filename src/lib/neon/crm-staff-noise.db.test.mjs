@@ -141,7 +141,8 @@ test("staff and notification numbers are hidden from CRM lists and counts by def
     assert.equal(counts.unassignedLeads, 2);
     assert.equal(counts.staleNewLeads, 2);
 
-    const tasks = await adminData.getAdminTodayTasks(actor);
+    const daily = await adminData.getAdminDailyTasks(actor);
+    const tasks = [...daily.priority, ...daily.backlog];
     assert.ok(tasks.length > 0);
     const staffIds = new Set([
       ids.colleague.leadId,

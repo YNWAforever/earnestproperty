@@ -52,6 +52,10 @@ export const fetchStaffSession = async () => ({
 });
 export const fetchAdminAttentionCounts = async () => ({
   unansweredConversations: 0,
+  urgentConversations: 0,
+  backlogConversations: 0,
+  awaitingHandoff: 0,
+  todayFollowups: 0,
   unassignedLeads: 0,
   staleNewLeads: 0,
   leadsNeedingAttention: 0,

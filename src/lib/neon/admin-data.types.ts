@@ -8,6 +8,7 @@ import type {
 import type { ShareAgentProfile } from "@/lib/property-share.js";
 import type { LeadPriority, WhatsappLinkStatus } from "./command-center";
 import type { StaffRole as StaffRoleName } from "@/lib/control-plane/role-permissions";
+import type { DailyTaskBucket, DailyTaskKind } from "@/lib/admin/daily-work";
 
 export type StaffRole = "admin" | "manager" | "agent";
 
@@ -209,6 +210,10 @@ export type AdminConversationRow = {
   /** Every lead of this contact is marked 垃圾／測試 (lead-quality-sql.ts). */
   marked_lead?: boolean;
   awaiting_human_response?: boolean | null;
+  waiting_since?: string | null;
+  internal_test_contact?: boolean;
+  /** Current actionable handoff state for the signed-in staff member on this conversation. */
+  handoff_state?: "pending" | "acknowledged" | null;
   association_review?: boolean;
   assigned_agent_id?: string | null;
   customer_display_name?: string;
@@ -798,7 +803,16 @@ export type CommandCenterData = {
 
 /** Waiting work within the caller's read scope (agents see only their own rows). */
 export type AdminAttentionCounts = {
+  /** All conversations awaiting a system-recorded human reply in the caller's scope. */
   unansweredConversations: number;
+  /** Awaiting conversations whose 24h reply window has less than 2h remaining. */
+  urgentConversations: number;
+  /** Awaiting conversations whose 24h reply window has expired (waited over 24h). */
+  backlogConversations: number;
+  /** Actionable unacknowledged handoffs assigned to the signed-in staff member. */
+  awaitingHandoff: number;
+  /** Open leads with an uncompleted non-note activity due by the end of today (HKT), incl. overdue. */
+  todayFollowups: number;
   unassignedLeads: number;
   staleNewLeads: number;
   /** Distinct open leads that are unassigned or stale-new; a lead that is both counts once. */
@@ -808,12 +822,25 @@ export type AdminAttentionCounts = {
 };
 
 export type AdminTodayTask = {
-  kind: "conversation" | "lead";
+  kind: DailyTaskKind;
   id: string;
   title: string;
   waitingSince: string; // ISO timestamp
-  /** recent = waiting within 24 hours; backlog = older. Recent items are returned first. */
-  bucket: "recent" | "backlog";
+  /** urgent = closing within 2h; recent = within 24h; backlog = older than 24h. */
+  bucket: DailyTaskBucket;
+  detail?: string | null;
+  leadId?: string | null;
+  conversationId?: string | null;
+  inquiryId?: string | null;
+  notificationId?: string | null;
+};
+
+export type AdminDailyTasks = {
+  priority: AdminTodayTask[];
+  backlog: AdminTodayTask[];
+  backlogTotal: number;
+  checkedAt: string;
+  scope: "own" | "all";
 };
 
 export type StaffAccessRole = StaffRoleName;

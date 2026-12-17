@@ -25,6 +25,10 @@ function counts(
 ): AdminAttentionCounts {
   return {
     unansweredConversations,
+    urgentConversations: 0,
+    backlogConversations: 0,
+    awaitingHandoff: 0,
+    todayFollowups: 0,
     unassignedLeads,
     staleNewLeads,
     leadsNeedingAttention,

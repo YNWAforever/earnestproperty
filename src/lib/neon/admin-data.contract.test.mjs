@@ -102,9 +102,9 @@ test("attention reads are staff-scoped server functions next to the overview", (
   const client = read("src/lib/neon/admin-data.ts");
   const types = read("src/lib/neon/admin-data.types.ts");
 
-  for (const name of ["fetchAdminAttentionCounts", "fetchAdminTodayTasks"])
+  for (const name of ["fetchAdminAttentionCounts", "fetchAdminDailyTasks"])
     assert.match(client, new RegExp(`export\\s+async\\s+function\\s+${name}\\b`));
-  for (const name of ["getAdminAttentionCounts", "getAdminTodayTasks"])
+  for (const name of ["getAdminAttentionCounts", "getAdminDailyTasks"])
     assert.match(server, new RegExp(`export\\s+async\\s+function\\s+${name}\\b`));
   assert.match(
     client,
@@ -112,7 +112,7 @@ test("attention reads are staff-scoped server functions next to the overview", (
   );
   assert.match(
     client,
-    /fetchAdminTodayTasksServer[\s\S]*?requireStaff\(\["admin", "manager", "agent"\]\)/,
+    /fetchAdminDailyTasksServer[\s\S]*?requireStaff\(\["admin", "manager", "agent"\]\)/,
   );
 
   // PR #222 appends at the end of these files; the attention reads sit next to the overview.
@@ -179,7 +179,7 @@ test("background inbox and command-center polls never reload the page under the 
   // PR #222 appends after fetchAdminPage at the end of the file, so the background page read
   // sits with the other background reads next to the overview, and the command-center one
   // directly after its foreground twin.
-  assert.ok(index("fetchAdminPageInBackground") > index("fetchAdminTodayTasks"));
+  assert.ok(index("fetchAdminPageInBackground") > index("fetchAdminDailyTasks"));
   assert.ok(index("fetchAdminPageInBackground") < index("fetchAdminListings"));
   assert.equal(index("fetchCommandCenterInBackground"), index("fetchCommandCenter") + 1);
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { AdminShell } from "@/components/admin/AdminShell";
+import { adminAttentionIdentity, adminAttentionStore } from "@/components/admin/admin-attention";
 import { useStaffSession } from "@/components/admin/staff-session";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,8 +26,9 @@ import {
 } from "@/lib/admin/operations/operations-client";
 import type { AuditPage, HealthData } from "@/lib/admin/operations/operations-types";
 import { formatHkDateTime } from "@/lib/format";
-import { fetchAdminOverview, fetchAdminTodayTasks } from "@/lib/neon/admin-data";
-import type { AdminTodayTask } from "@/lib/neon/admin-data.types";
+import { DAILY_TASK_KIND_LABELS } from "@/lib/admin/daily-work";
+import { fetchAdminDailyTasks, fetchAdminOverview } from "@/lib/neon/admin-data";
+import type { AdminDailyTasks, AdminTodayTask } from "@/lib/neon/admin-data.types";
 import { HEALTH_STATUS_LABELS } from "@/lib/admin/glossary";
 import { hasPermission } from "@/lib/control-plane/role-permissions";
 import { listAdminTeam } from "@/lib/neon/admin-team";
@@ -114,8 +116,16 @@ function AdminHome() {
     user && !loading && session?.status === "ok"
       ? JSON.stringify([user.id, session.staffId, [...session.roles].sort()])
       : undefined;
+  const attentionIdentity = adminAttentionIdentity(user?.id ?? null, session);
+  const attentionSnapshot = useSyncExternalStore(
+    adminAttentionStore.subscribe,
+    adminAttentionStore.getSnapshot,
+    adminAttentionStore.getSnapshot,
+  );
+  const attentionCounts =
+    attentionSnapshot.identity === attentionIdentity ? attentionSnapshot.counts : null;
   const readOverview = useCallback(() => fetchAdminOverview(), []);
-  const readToday = useCallback(() => fetchAdminTodayTasks(), []);
+  const readDaily = useCallback(() => fetchAdminDailyTasks(), []);
   const readTeam = useCallback(() => listAdminTeam({ data: { limit: 50 } }), []);
   const readHealth = useCallback(async () => (await fetchOperationsHealth()).data, []);
   const readActivity = useCallback(
@@ -123,7 +133,7 @@ function AdminHome() {
     [],
   );
   const [overview, refreshOverview] = useOverviewRead<Overview>(identity, readOverview);
-  const [today, refreshToday] = useOverviewRead<AdminTodayTask[]>(identity, readToday);
+  const [daily, refreshDaily] = useOverviewRead<AdminDailyTasks>(identity, readDaily);
   // The team directory is read by admin and manager, the activity log by whoever holds
   // audit.read. Everyone else never asks, so no card of theirs can fail with a 403.
   const roles = session?.status === "ok" ? session.roles : [];
@@ -148,18 +158,18 @@ function AdminHome() {
   const attention = team.data?.members.filter((member) => member.needsAttention) ?? [];
   const staffActivity =
     activity.data?.rows.filter((entry) => entry.action.startsWith("staff.")) ?? [];
-  const todayTasks = (today.data ?? []).slice(0, 10);
-  const recentTasks = todayTasks.filter((task) => task.bucket === "recent");
-  const backlogTasks = todayTasks.filter((task) => task.bucket === "backlog");
+  const priorityTasks = daily.data?.priority ?? [];
+  const backlogTasks = daily.data?.backlog ?? [];
 
   const refreshAll = () => {
     void Promise.all([
       refreshOverview(),
-      refreshToday(),
+      refreshDaily(),
       refreshTeam(),
       refreshHealth(),
       refreshActivity(),
     ]);
+    if (attentionIdentity) void adminAttentionStore.refresh(attentionIdentity);
   };
 
   return (
@@ -176,6 +186,46 @@ function AdminHome() {
         </Button>
       }
     >
+      <section aria-labelledby="overview-work-heading" className="mb-6 space-y-3">
+        <div>
+          <h2 id="overview-work-heading" className="text-base font-semibold text-foreground">
+            今日工作
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            「待回覆」只計系統未見經 WOZTELL 發出的人手回覆；私人
+            WhatsApp／電話跟進請記錄在客戶查詢。
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <WorkMetricCard
+            icon={MessageCircle}
+            label="待回覆"
+            value={attentionCounts?.unansweredConversations}
+            hint={
+              attentionCounts
+                ? `即將逾期 ${attentionCounts.urgentConversations ?? 0} · 超過 24 小時 ${attentionCounts.backlogConversations ?? 0}`
+                : "系統未見人手回覆"
+            }
+            to="/admin/whatsapp"
+            search={{ status: "awaiting" }}
+          />
+          <WorkMetricCard
+            icon={ClipboardList}
+            label="待接手"
+            value={attentionCounts?.awaitingHandoff}
+            hint="已指派而未確認"
+            to="/admin/whatsapp"
+            search={{ status: "handoff" }}
+          />
+          <WorkMetricCard
+            icon={ContactRound}
+            label="今日跟進"
+            value={attentionCounts?.todayFollowups}
+            hint="到期或逾期未完成"
+          />
+        </div>
+      </section>
+
       <section aria-labelledby="overview-metrics-heading">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -264,7 +314,7 @@ function AdminHome() {
           />
           <OverviewMetricCard
             icon={MessageCircle}
-            label="待處理對話"
+            label="開放對話"
             loading={overview.loading}
             error={overview.error}
             checkedAt={overview.checkedAt}
@@ -279,24 +329,24 @@ function AdminHome() {
         <OperationalCard
           id="overview-today"
           title="今日待辦"
-          description="先顯示 24 小時內的待辦，較早積壓另列；已排除內部測試；最多顯示 10 項。"
+          description="先處理即將逾期、24 小時內及到期的跟進；較早積壓另列；已排除內部測試。"
           icon={ClipboardList}
-          loading={today.loading}
-          error={today.error}
-          checkedAt={today.checkedAt}
+          loading={daily.loading}
+          error={daily.error}
+          checkedAt={daily.checkedAt}
         >
-          {todayTasks.length ? (
+          {daily.data && (priorityTasks.length || backlogTasks.length) ? (
             <div className="space-y-4">
-              {recentTasks.length ? (
-                <section aria-labelledby="overview-today-recent">
+              {priorityTasks.length ? (
+                <section aria-labelledby="overview-today-priority">
                   <h3
-                    id="overview-today-recent"
+                    id="overview-today-priority"
                     className="mb-2 text-sm font-semibold text-foreground"
                   >
-                    24 小時內
+                    優先處理
                   </h3>
                   <ul className="space-y-2 text-sm">
-                    {recentTasks.map((task) => (
+                    {priorityTasks.map((task) => (
                       <li key={`${task.kind}-${task.id}`}>
                         <TodayTaskLink task={task} />
                       </li>
@@ -305,21 +355,27 @@ function AdminHome() {
                 </section>
               ) : null}
               {backlogTasks.length ? (
-                <section aria-labelledby="overview-today-backlog">
-                  <h3
-                    id="overview-today-backlog"
-                    className="mb-2 text-sm font-semibold text-foreground"
-                  >
-                    較早積壓（超過 24 小時）
-                  </h3>
-                  <ul className="space-y-2 text-sm">
-                    {backlogTasks.map((task) => (
-                      <li key={`${task.kind}-${task.id}`}>
-                        <TodayTaskLink task={task} />
-                      </li>
-                    ))}
-                  </ul>
-                </section>
+                <details className="rounded-md border px-3 py-2">
+                  <summary className="cursor-pointer text-sm font-semibold text-foreground">
+                    較早積壓（超過 24 小時） · {daily.data.backlogTotal} 項
+                  </summary>
+                  <section aria-label="較早積壓（超過 24 小時）" className="mt-2 space-y-2">
+                    <ul className="space-y-2 text-sm">
+                      {backlogTasks.map((task) => (
+                        <li key={`${task.kind}-${task.id}`}>
+                          <TodayTaskLink task={task} />
+                        </li>
+                      ))}
+                    </ul>
+                    <Link
+                      className="inline-block text-xs underline"
+                      to="/admin/whatsapp"
+                      search={{ status: "backlog" }}
+                    >
+                      查看全部歷史積壓對話
+                    </Link>
+                  </section>
+                </details>
               ) : null}
             </div>
           ) : (
@@ -397,10 +453,7 @@ function AdminHome() {
   );
 }
 
-const todayTaskLabels: Record<AdminTodayTask["kind"], string> = {
-  conversation: "待回覆",
-  lead: "新查詢未跟進",
-};
+const todayTaskLabels = DAILY_TASK_KIND_LABELS;
 
 function TodayTaskLink({ task }: { task: AdminTodayTask }) {
   const className =
@@ -408,20 +461,87 @@ function TodayTaskLink({ task }: { task: AdminTodayTask }) {
   const content = (
     <>
       <Badge variant="secondary">{todayTaskLabels[task.kind]}</Badge>
+      {task.bucket === "urgent" ? <Badge variant="destructive">即將逾期</Badge> : null}
       <span className="min-w-0 break-words font-medium text-foreground">{task.title}</span>
-      <span className="text-xs text-muted-foreground">
-        自 {formatHkDateTime(task.waitingSince) ?? "—"}
+      {task.detail ? <span className="text-xs text-muted-foreground">{task.detail}</span> : null}
+      <span className="ml-auto text-xs text-muted-foreground">
+        {task.kind === "follow_up" ? "到期 " : "自 "}
+        {formatHkDateTime(task.waitingSince) ?? "—"}
       </span>
     </>
   );
 
-  return task.kind === "conversation" ? (
-    <Link className={className} to="/admin/whatsapp" search={{ conversation: task.id }}>
+  if (task.kind === "conversation") {
+    return (
+      <Link
+        className={className}
+        to="/admin/whatsapp"
+        search={{ conversation: task.conversationId ?? task.id }}
+      >
+        {content}
+      </Link>
+    );
+  }
+  if (task.kind === "handoff") {
+    return (
+      <Link
+        className={className}
+        to="/admin/whatsapp"
+        search={{
+          ...(task.conversationId ? { conversation: task.conversationId } : {}),
+          ...(task.inquiryId ? { enquiry: task.inquiryId } : {}),
+          ...(task.notificationId ? { notification: task.notificationId } : {}),
+        }}
+      >
+        {content}
+      </Link>
+    );
+  }
+  return (
+    <Link className={className} to="/admin/leads" search={{ lead: task.leadId ?? task.id }}>
       {content}
     </Link>
-  ) : (
-    <Link className={className} to="/admin/leads" search={{ lead: task.id }}>
-      {content}
+  );
+}
+
+function WorkMetricCard({
+  icon: Icon,
+  label,
+  value,
+  hint,
+  to,
+  search,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  value: number | undefined;
+  hint: string;
+  to?: "/admin/whatsapp";
+  search?: { status?: string };
+}) {
+  const shown = typeof value === "number" ? value.toLocaleString("zh-HK") : "—";
+  const tileName = `${label}：${shown}`;
+  const card = (
+    <Card className="h-full border-border bg-card transition hover:border-primary/50 hover:shadow-sm">
+      <CardContent className="flex items-start justify-between gap-3 p-4">
+        <div>
+          <p className="text-sm text-muted-foreground">{label}</p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{shown}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{hint}</p>
+        </div>
+        <Icon className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+      </CardContent>
+    </Card>
+  );
+  if (!to) return <div data-work-tile={label}>{card}</div>;
+  return (
+    <Link
+      to={to}
+      search={search}
+      aria-label={tileName}
+      className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {card}
     </Link>
   );
 }

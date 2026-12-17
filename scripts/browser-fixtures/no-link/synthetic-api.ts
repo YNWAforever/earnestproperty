@@ -29,7 +29,9 @@ const now = new Date().toISOString();
 const inboundAt =
   sessionStorage.getItem("no-link-fixture-window") === "expired"
     ? new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString()
-    : now;
+    : sessionStorage.getItem("no-link-fixture-window") === "urgent"
+      ? new Date(Date.now() - 23 * 60 * 60 * 1000).toISOString()
+      : now;
 const message = (n: number, id: string) => ({
   id: `${id.slice(0, 24)}${String(n).padStart(12, "0")}`,
   direction: "inbound",
@@ -62,6 +64,12 @@ const row = (id: string, name: string, external: string, phone: string) => ({
   confirmed_owner_name: "合成同事甲",
   next_action: "reply",
   capabilities: { canReply: true, canCorrect: false },
+  ...(id === ids.a && sessionStorage.getItem("no-link-fixture-handoff") === "pending"
+    ? { handoff_state: "pending" as const }
+    : {}),
+  ...(id === ids.a && sessionStorage.getItem("no-link-fixture-handoff") === "acknowledged"
+    ? { handoff_state: "acknowledged" as const }
+    : {}),
   messages: Array.from({ length: 30 }, (_, n) => message(n + 1, id)),
   // FX-12: with sessionStorage no-link-fixture-identity-review=true, 甲 awaits 身分待核對.
   ...(id === ids.a && sessionStorage.getItem("no-link-fixture-identity-review") === "true"
@@ -106,6 +114,10 @@ const state = {
   attentionMode: "ok" as "ok" | "failure" | "pending",
   attentionCounts: {
     unansweredConversations: 2,
+    urgentConversations: 0,
+    backlogConversations: 0,
+    awaitingHandoff: 0,
+    todayFollowups: 0,
     unassignedLeads: 0,
     staleNewLeads: 0,
     leadsNeedingAttention: 0,
@@ -232,7 +244,14 @@ export async function fetchAdminWhatsappTemplates() {
 export async function fetchAdminPage({
   data,
 }: {
-  data: { resource: string; conversationId?: string; q?: string; cursor?: string; stage?: string };
+  data: {
+    resource: string;
+    conversationId?: string;
+    q?: string;
+    cursor?: string;
+    stage?: string;
+    status?: string;
+  };
 }) {
   call("page", data);
   if (data.resource === "leads") {
@@ -258,11 +277,32 @@ export async function fetchAdminPage({
     return { rows: leads, total: leads.length, nextCursor: null };
   }
   if (data.resource === "conversations") {
+    const status = data.status ?? "all";
+    const matchesStatus = (item: (typeof rows)[number]) => {
+      const awaiting = item.awaiting_human_response === true;
+      const waitedMs = item.last_inbound_at
+        ? Math.max(0, Date.now() - Date.parse(item.last_inbound_at))
+        : 0;
+      if (status === "all" || !status) return true;
+      if (status === "awaiting") return awaiting;
+      if (status === "urgent")
+        return awaiting && waitedMs >= 22 * 60 * 60 * 1000 && waitedMs < 24 * 60 * 60 * 1000;
+      if (status === "backlog") return awaiting && waitedMs >= 24 * 60 * 60 * 1000;
+      if (status === "mine") return item.assigned_agent_id === ids.staff;
+      if (status === "handoff") return "handoff_state" in item && item.handoff_state === "pending";
+      if (status === "attention")
+        return awaiting || ("identity_review" in item && item.identity_review === true);
+      if (status === "unassigned") return item.assigned_agent_id == null;
+      return item.status === status;
+    };
     const allowed = ["agent-a", "manager"].includes(actor)
       ? rows.filter(
           (r) =>
-            !data.q ||
-            [r.name, r.external_listing_id, r.public_listing_no].some((s) => s.includes(data.q!)),
+            matchesStatus(r) &&
+            (!data.q ||
+              [r.name, r.external_listing_id, r.public_listing_no].some((s) =>
+                s.includes(data.q!),
+              )),
         )
       : [];
     const size = fixture().listPageSize ?? Math.max(allowed.length, 1);
@@ -728,9 +768,24 @@ export async function fetchAdminAttentionCounts() {
   if (fixture().attentionMode === "failure") throw Error("Synthetic attention read failure");
   return { ...fixture().attentionCounts };
 }
-export async function fetchAdminTodayTasks() {
+export async function fetchAdminDailyTasks() {
   call("todayTasks");
-  return fixture().todayTasks;
+  const all = fixture().todayTasks as {
+    kind: string;
+    id: string;
+    title: string;
+    waitingSince: string;
+    bucket: "urgent" | "recent" | "backlog";
+  }[];
+  const priority = all.filter((task) => task.bucket !== "backlog");
+  const backlog = all.filter((task) => task.bucket === "backlog");
+  return {
+    priority,
+    backlog,
+    backlogTotal: backlog.length,
+    checkedAt: now,
+    scope: ["admin", "manager"].includes(fixture().membershipRole) ? "all" : "own",
+  };
 }
 export async function listAdminTeam() {
   return {
