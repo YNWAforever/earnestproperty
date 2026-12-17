@@ -33,6 +33,7 @@ import { AdminConfirmDialog } from "@/components/admin/AdminConfirmDialog";
 import { AdminDetailPanel } from "@/components/admin/AdminDetailPanel";
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
+import { CustomerWorkflowNav } from "@/components/admin/CustomerWorkflowNav";
 import { AdminStatusSelect } from "@/components/admin/AdminStatusSelect";
 import { staffPhoneFilterOptions } from "@/lib/admin/crm-noise";
 import type { StaffPhoneFilter } from "@/lib/neon/staff-phone-sql";
@@ -195,7 +196,7 @@ function AdminWhatsapp() {
       <AdminShell
         contentWidth="wide"
         title="WhatsApp 收件匣"
-        description="核對查詢、跟進及回覆草稿。"
+        description="集中查看訊息、核對發送狀態及回覆對話。"
       >
         <Skeleton className="h-56 w-full" />
       </AdminShell>
@@ -1190,7 +1191,7 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
     <AdminShell
       contentWidth="wide"
       title="WhatsApp 收件匣"
-      description=""
+      description="專注處理 WhatsApp 訊息、回覆及發送狀態；查詢名單及主管跟進請用上方入口。"
       actions={
         <>
           {/* History import. Deliberately not automatic: it reaches out to
@@ -1231,9 +1232,15 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
         </>
       }
     >
+      <CustomerWorkflowNav
+        current="whatsapp"
+        showCommandCenter={Boolean(
+          staffRoles?.some((role) => role === "admin" || role === "manager"),
+        )}
+      />
       <div
         data-whatsapp-inbox
-        className="grid h-[calc(100dvh-8rem)] min-h-[28rem] min-w-0 gap-4 lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]"
+        className="grid h-[calc(100dvh-8.5rem)] min-h-[28rem] min-w-0 gap-4 lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]"
       >
         <Card className="min-h-0 min-w-0 overflow-hidden">
           <CardContent className="flex h-full min-h-0 flex-col p-0">

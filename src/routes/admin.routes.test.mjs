@@ -78,14 +78,7 @@ test("operations shell follows the approved navigation groups and exact Team sta
   for (const [label, paths] of [
     [
       "日常工作",
-      [
-        "/admin",
-        "/admin/leads",
-        "/admin/whatsapp",
-        "/admin/leads/command-center",
-        "/admin/listings",
-        "/admin/transactions",
-      ],
+      ["/admin", "/admin/leads", "/admin/whatsapp", "/admin/listings", "/admin/transactions"],
     ],
     [
       "管理與推廣",
@@ -115,6 +108,7 @@ test("operations shell follows the approved navigation groups and exact Team sta
     );
   assert.equal(entries.find((item) => item.to === "/admin/team")?.activeExact, true);
   assert.equal(entries.find((item) => item.to === "/admin/agents")?.activeExact, false);
+  assert.equal(entries.find((item) => item.to === "/admin/leads")?.activeExact, false);
   assert.equal(entries.find((item) => item.to === "/admin/operations")?.activeExact, true);
   assert.match(read("src/components/admin/AdminNavigation.tsx"), /includeSearch:\s*false/);
 });
@@ -1080,8 +1074,9 @@ test("protected owner accounts are enforced server-side, not only hidden in the 
 test("sidebar has no duplicate destinations and is fully grouped", () => {
   const entries = ADMIN_NAV_GROUPS.flatMap((group) => group.items);
   const destinations = entries.map((item) => item.to);
-  assert.equal(new Set(destinations).size, 17);
-  assert.equal(destinations.length, 17);
+  assert.equal(new Set(destinations).size, 16);
+  assert.equal(destinations.length, 16);
+  assert.ok(!destinations.includes("/admin/leads/command-center"));
   assert.equal(entries.find((item) => item.to === "/admin/property-sync")?.label, "盤源同步");
   assert.ok(
     read("src/components/admin/admin-nav-roles.ts").includes(
@@ -1090,8 +1085,8 @@ test("sidebar has no duplicate destinations and is fully grouped", () => {
   );
   for (const path of ["/admin/whatsapp-links", "/admin/whatsapp-settings", "/admin/analytics"])
     assert.ok(destinations.includes(path));
-  for (const path of ["/admin", "/admin/leads"])
-    assert.equal(entries.find((item) => item.to === path)?.activeExact, true);
+  assert.equal(entries.find((item) => item.to === "/admin")?.activeExact, true);
+  assert.equal(entries.find((item) => item.to === "/admin/leads")?.activeExact, false);
   const source = read("src/components/admin/AdminNavigation.tsx");
   assert.match(source, /activeOptions=\{\{[\s\S]*?exact: item\.activeExact/);
   assert.match(source, /includeSearch:\s*false/);

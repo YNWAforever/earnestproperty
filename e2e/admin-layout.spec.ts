@@ -537,7 +537,7 @@ test("manager team read never exposes staff management actions", async ({ page }
 });
 
 for (const [path, target] of [
-  ["/admin/leads/command-center?queue=unassigned", "/admin/leads/command-center"],
+  ["/admin/leads/command-center?queue=unassigned", "/admin/leads"],
   [
     "/admin/whatsapp-settings?staffId=60000000-0000-4000-8000-000000000001&step=2",
     "/admin/whatsapp-settings",
@@ -557,7 +557,7 @@ for (const [path, target] of [
     await expect(active).toHaveAttribute("href", target);
   });
 
-for (const width of [390, 1440]) {
+for (const width of [320, 390, 1440]) {
   test(`listing share lookup failures appear once and keep management available (${width})`, async ({
     page,
   }) => {
@@ -573,6 +573,21 @@ for (const width of [390, 1440]) {
       page,
     }) => {
       await fixture.open(page, { path: "/admin/listings", role, width, state: "share-ready" });
+      if (width < 1024) {
+        const toggle = page.locator("[data-property-share-toggle]").first();
+        await expect(page.locator("[data-agent-share-link]")).toHaveCount(0);
+        await expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        await toggle.click();
+        await expect(toggle).toHaveAttribute("aria-expanded", "true");
+        await expect(page.locator("[data-agent-share-link]")).toHaveCount(1);
+        await expect(
+          page
+            .locator("[data-property-share-panel]")
+            .first()
+            .getByRole("link", { name: "公開預覽", exact: true }),
+        ).toBeVisible();
+      }
       const share = page.locator("[data-agent-share-link]").first();
       await expect(share.getByRole("button", { name: "複製連結" })).toBeEnabled();
       await expect(share).toHaveAttribute("data-share-url-copy", /agent=alice&via=copy/);
@@ -592,9 +607,64 @@ for (const width of [390, 1440]) {
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
       ).toBe(true);
+      if (width < 1024) {
+        await page.locator("[data-property-share-toggle]").first().click();
+        await expect(page.locator("[data-agent-share-link]")).toHaveCount(0);
+      }
     });
   }
 }
+
+for (const role of ["admin", "manager"]) {
+  test(`customer work navigation links the list, supervisor priority and WhatsApp (${role})`, async ({
+    page,
+  }) => {
+    await fixture.open(page, { path: "/admin/leads", role });
+    const work = page.getByRole("navigation", { name: "客戶工作入口" });
+    await expect(work.getByRole("link")).toHaveText(["查詢名單", "主管優先跟進", "WhatsApp 對話"]);
+    await expect(work.locator('[aria-current="page"]')).toHaveText(["查詢名單"]);
+    await expect(page.locator("[data-admin-header]")).toContainText(
+      "查詢名單：搜尋、更新階段、指派代理及查看客戶跟進紀錄。",
+    );
+    await work.getByRole("link", { name: "主管優先跟進", exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/leads\/command-center$/);
+    await expect(work.locator('[aria-current="page"]')).toHaveText(["主管優先跟進"]);
+    await expect(page.getByRole("heading", { level: 1, name: "跟進工作台" })).toBeVisible();
+    await expect(page.locator("[data-admin-header]")).toContainText("主管優先跟進：");
+    await work.getByRole("link", { name: "WhatsApp 對話", exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/whatsapp$/);
+    await expect(work.locator('[aria-current="page"]')).toHaveText(["WhatsApp 對話"]);
+    await expect(page.getByRole("heading", { level: 1, name: "WhatsApp 收件匣" })).toBeVisible();
+    await expect(page.locator("[data-admin-header]")).toContainText(
+      "專注處理 WhatsApp 訊息、回覆及發送狀態",
+    );
+  });
+}
+
+test("agent customer work navigation omits the supervisor board", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/leads", role: "agent" });
+  const work = page.getByRole("navigation", { name: "客戶工作入口" });
+  await expect(work.getByRole("link")).toHaveText(["查詢名單", "WhatsApp 對話"]);
+  await expect(work.getByRole("link", { name: "主管優先跟進", exact: true })).toHaveCount(0);
+  await work.getByRole("link", { name: "WhatsApp 對話", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/whatsapp$/);
+  await expect(work.getByRole("link")).toHaveText(["查詢名單", "WhatsApp 對話"]);
+  await expect(work.locator('[aria-current="page"]')).toHaveText(["WhatsApp 對話"]);
+});
+
+test("mobile customer workflow links fit and keep 44px touch targets", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/leads", role: "manager", width: 390 });
+  const work = page.getByRole("navigation", { name: "客戶工作入口" });
+  const links = work.getByRole("link");
+  await expect(links).toHaveCount(3);
+  for (const link of await links.all()) {
+    await expect(link).toBeVisible();
+    expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  );
+});
 
 test("mobile navigation has a 44px touch target", async ({ page }) => {
   await fixture.open(page, { width: 390 });

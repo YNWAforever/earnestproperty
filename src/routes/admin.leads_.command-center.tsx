@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { AdminDetailPanel } from "@/components/admin/AdminDetailPanel";
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
+import { CustomerWorkflowNav } from "@/components/admin/CustomerWorkflowNav";
 import { AdminToolbar } from "@/components/admin/AdminToolbar";
 import { useStaffSession } from "@/components/admin/staff-session";
 import { COMMAND_CENTER_ROW_LIMIT } from "@/lib/neon/command-center";
@@ -275,7 +276,7 @@ function CommandCenter({ identity }: { identity: string }) {
   return (
     <AdminShell
       title="跟進工作台"
-      description="每日跟進工作台：誰要跟、為何重要、下一步、WhatsApp 狀態。"
+      description="主管優先跟進：按需要跟進的原因排序，查看下一步及 WhatsApp 狀態。"
       contentWidth="standard"
       breadcrumb={
         <nav aria-label="麵包屑">
@@ -286,25 +287,20 @@ function CommandCenter({ identity }: { identity: string }) {
         </nav>
       }
       actions={
-        <>
-          {" "}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-11 lg:h-9"
-            disabled={loading}
-            onClick={() => void refresh()}
-          >
-            <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-            重新整理
-          </Button>
-          <Button asChild variant="outline" size="sm" className="h-11 lg:h-9">
-            <Link to="/admin/leads">返回 CRM 列表</Link>
-          </Button>
-        </>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-11 lg:h-9"
+          disabled={loading}
+          onClick={() => void refresh()}
+        >
+          <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
+          重新整理
+        </Button>
       }
     >
+      <CustomerWorkflowNav current="command-center" showCommandCenter />
       <WhatsappEnquiryQueue />
       {data ? <KpiStrip data={data} activeQueue={filter} /> : null}
       {data && data.rows.length >= COMMAND_CENTER_ROW_LIMIT ? (

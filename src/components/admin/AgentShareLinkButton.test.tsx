@@ -7,6 +7,7 @@ import type { AgentShareLinkContext } from "@/lib/neon/admin-data.types";
 import { AGENT_SHARE_MESSAGES } from "@/lib/property-share.js";
 import type { ShareAgentProfile } from "@/lib/property-share.js";
 
+import { agentShareProfileReady } from "@/lib/admin/agent-share-profile";
 import { AgentShareLinkButton, type AgentShareLinkButtonProps } from "./AgentShareLinkButton";
 
 const SITE = "https://earnestproperty.vercel.app";
@@ -407,5 +408,32 @@ describe("AgentShareLinkButton", () => {
     expect(
       sticky('[data-agent-share-sticky] button[aria-label="分享海報與 QR Code"]'),
     ).toHaveLength(1);
+  });
+});
+
+describe("agentShareProfileReady", () => {
+  test("requires a published profile for the default sharing identity", () => {
+    expect(agentShareProfileReady(null)).toBe(false);
+    expect(
+      agentShareProfileReady({
+        roles: ["agent"],
+        me: agentProfile(),
+        selectableAgents: [],
+      }),
+    ).toBe(true);
+    expect(
+      agentShareProfileReady({
+        roles: ["agent"],
+        me: agentProfile({ public_slug: null }),
+        selectableAgents: [],
+      }),
+    ).toBe(false);
+    expect(
+      agentShareProfileReady({
+        roles: ["manager"],
+        me: null,
+        selectableAgents: [agentProfile()],
+      }),
+    ).toBe(true);
   });
 });

@@ -40,6 +40,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { AdminDetailPanel } from "@/components/admin/AdminDetailPanel";
 import { AdminEmptyState } from "@/components/admin/AdminEmptyState";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
+import { CustomerWorkflowNav } from "@/components/admin/CustomerWorkflowNav";
 import { AdminStatusSelect } from "@/components/admin/AdminStatusSelect";
 import { isSuspectedSpamLead, staffPhoneFilterOptions } from "@/lib/admin/crm-noise";
 import type { StaffPhoneFilter } from "@/lib/neon/staff-phone-sql";
@@ -227,7 +228,7 @@ function AdminLeads() {
       <AdminShell
         contentWidth="standard"
         title="客戶查詢"
-        description="集中處理買樓、租樓及業主估價查詢。"
+        description="查詢名單：搜尋、更新階段、指派代理及查看客戶跟進紀錄。"
       >
         {null}
       </AdminShell>
@@ -1032,21 +1033,14 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     <AdminShell
       contentWidth="standard"
       title="客戶查詢"
-      description="集中處理買樓、租樓及業主估價查詢。"
+      description="查詢名單：搜尋、更新階段、指派代理及查看客戶跟進紀錄。"
       actions={
-        <>
-          {" "}
-          <Button type="button" size="sm" variant="outline" onClick={() => setForwardOpen(true)}>
-            記錄人工轉交
-          </Button>
-          {canReviewIdentity ? (
-            <Button asChild size="sm" className="h-11 lg:h-9">
-              <Link to="/admin/leads/command-center">前往跟進工作台</Link>
-            </Button>
-          ) : null}
-        </>
+        <Button type="button" size="sm" variant="outline" onClick={() => setForwardOpen(true)}>
+          記錄人工轉交
+        </Button>
       }
     >
+      <CustomerWorkflowNav current="leads" showCommandCenter={canReviewIdentity} />
       <AdminToolbar
         filters={
           reviewMode ? null : (

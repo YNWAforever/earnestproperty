@@ -16,6 +16,7 @@ import { SITE_URL } from "@/content/seo";
 import { writeToClipboard } from "@/lib/clipboard";
 import { normalizePhoneDigits } from "@/lib/contact-links";
 import { formatArea, formatPrice } from "@/lib/format";
+import { resolveShareAgent } from "@/lib/admin/agent-share-profile";
 import type { AgentShareLinkContext } from "@/lib/neon/admin-data.types";
 import {
   AGENT_SHARE_MESSAGES,
@@ -79,38 +80,6 @@ function agentDisplayName(agent: {
   return (
     candidates.find((value) => typeof value === "string" && value.trim())?.trim() ?? "晉誠地產代理"
   );
-}
-
-function canPickAnyAgent(roles: AgentShareLinkContext["roles"]) {
-  return roles.includes("admin") || roles.includes("manager");
-}
-
-/** Sort guard for the admin picker: names first, then the public slug. */
-function compareAgents(
-  a: { name_zh: string | null; name_en: string | null; public_slug: string | null },
-  b: { name_zh: string | null; name_en: string | null; public_slug: string | null },
-) {
-  const nameA = a.name_zh ?? a.name_en ?? "";
-  const nameB = b.name_zh ?? b.name_en ?? "";
-  if (nameA !== nameB) return nameA.localeCompare(nameB, "zh-HK");
-  return (a.public_slug ?? "").localeCompare(b.public_slug ?? "");
-}
-
-function resolveShareAgent(context: AgentShareLinkContext | null, selectedAgentId: string | null) {
-  const managerMode = canPickAnyAgent(context?.roles ?? []);
-  const selectableAgents = managerMode
-    ? [...(context?.selectableAgents ?? [])].sort(compareAgents)
-    : [];
-  const pickedAgent = selectedAgentId
-    ? (selectableAgents.find((agent) => agent.id === selectedAgentId) ?? null)
-    : null;
-  const effectiveAgent = managerMode
-    ? (pickedAgent ?? context?.me ?? selectableAgents[0] ?? null)
-    : (context?.me ?? null);
-  const canSelect =
-    (managerMode && selectableAgents.length > 1) ||
-    (selectableAgents.length === 1 && !!context?.me && context.me.id !== selectableAgents[0].id);
-  return { managerMode, selectableAgents, effectiveAgent, canSelect };
 }
 
 function ShareActivation({
