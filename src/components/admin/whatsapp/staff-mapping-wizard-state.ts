@@ -32,8 +32,23 @@ export function canSaveReviewedMapping(
   );
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const WHATSAPP_SETTINGS_TABS = [
+  "channels",
+  "notifications",
+  "staff",
+  "policy",
+  "history",
+] as const;
+export type WhatsappSettingsTab = (typeof WHATSAPP_SETTINGS_TABS)[number];
+export type WhatsappSettingsSearch = {
+  staffId?: string;
+  step?: number;
+  draftId?: string;
+  tab?: WhatsappSettingsTab;
+};
+
 export function parseWhatsappSettingsSearch(search: Record<string, unknown>) {
-  const result: { staffId?: string; step?: number; draftId?: string } = {};
+  const result: WhatsappSettingsSearch = {};
   if (typeof search.staffId === "string" && uuid.test(search.staffId))
     result.staffId = search.staffId;
   const step = Number(search.step);
@@ -41,5 +56,19 @@ export function parseWhatsappSettingsSearch(search: Record<string, unknown>) {
     result.step = step;
   if (typeof search.draftId === "string" && uuid.test(search.draftId))
     result.draftId = search.draftId;
+  if (
+    typeof search.tab === "string" &&
+    (WHATSAPP_SETTINGS_TABS as readonly string[]).includes(search.tab)
+  )
+    result.tab = search.tab as WhatsappSettingsTab;
   return result;
+}
+
+/** Explicit URLs win; legacy staff-link deep links open 同事接收 by default. */
+export function resolveWhatsappSettingsTab(
+  search: Pick<WhatsappSettingsSearch, "tab" | "staffId" | "step" | "draftId">,
+): WhatsappSettingsTab {
+  if (search.tab) return search.tab;
+  if (search.staffId || search.step !== undefined || search.draftId) return "staff";
+  return "channels";
 }

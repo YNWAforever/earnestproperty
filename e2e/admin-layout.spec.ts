@@ -895,6 +895,51 @@ test("channel settings shows the same effective automation status as operations"
   ).toBeVisible();
 });
 
+test("WhatsApp settings tabs are URL-backed and preserve legacy staff deep links", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/whatsapp-settings", role: "admin" });
+  const tabs = page.getByRole("tablist", { name: "WhatsApp 接收設定分頁", exact: true });
+  await expect(tabs.getByRole("tab")).toHaveCount(5);
+  const channelsTab = page.getByRole("tab", { name: "頻道與電話卡", exact: true });
+  await expect(channelsTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "WhatsApp 頻道", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "查詢 WhatsApp 通知", exact: true })).toHaveCount(
+    0,
+  );
+
+  const notificationsTab = page.getByRole("tab", { name: "新查詢通知", exact: true });
+  await notificationsTab.focus();
+  await page.keyboard.press("Enter");
+  await expect(notificationsTab).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/\/admin\/whatsapp-settings\?tab=notifications$/);
+  await expect(page.getByRole("region", { name: "查詢 WhatsApp 通知", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "WhatsApp 頻道", exact: true })).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "新查詢通知", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(page.getByRole("region", { name: "查詢 WhatsApp 通知", exact: true })).toBeVisible();
+
+  await fixture.open(page, {
+    path: "/admin/whatsapp-settings?staffId=60000000-0000-4000-8000-000000000001&step=2",
+    role: "admin",
+  });
+  await expect(page.getByRole("tab", { name: "同事接收", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(page.getByRole("heading", { name: "同事接收設定", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "服務政策", exact: true }).click();
+  await expect(page).toHaveURL(/tab=policy/);
+  await expect(page).toHaveURL(/staffId=60000000-0000-4000-8000-000000000001/);
+  await expect(page.getByRole("region", { name: "服務政策及模擬器", exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "同事接收設定", exact: true })).toBeVisible();
+});
+
 const reviewedPaths = routeCases.filter(
   ({ route }) =>
     /^\/admin\/(agents|estates|transactions|cms|segments)(\/|$)/.test(route) ||

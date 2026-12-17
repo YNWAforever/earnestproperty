@@ -1176,6 +1176,20 @@ test("WhatsApp settings screen has no build-time UI flag or save guard", () => {
   assert.doesNotMatch(source, /allowReviewedSave/);
 });
 
+test("WhatsApp settings groups its tools under URL-backed accessible tabs", () => {
+  const source = read("src/routes/admin.whatsapp-settings.tsx");
+  const state = read("src/components/admin/whatsapp/staff-mapping-wizard-state.ts");
+  assert.match(
+    state,
+    /WHATSAPP_SETTINGS_TABS = \[[\s\S]*?"channels"[\s\S]*?"notifications"[\s\S]*?"staff"[\s\S]*?"policy"[\s\S]*?"history"/,
+  );
+  assert.match(source, /resolveWhatsappSettingsTab\(search\)/);
+  assert.match(source, /Tabs\.List aria-label="WhatsApp 接收設定分頁"/);
+  assert.match(source, /<Tabs\.Root value=\{activeTab\}/);
+  assert.match(source, /forceMount/);
+  assert.match(source, /data-\[state=inactive\]:hidden/);
+});
+
 // FX-17a D-13: nothing ever delivered on the schedule field, so it is gone. 已排期
 // is offered only to a campaign that already has it (so the Select is never
 // blank for such a row); a new campaign is 草稿 or 待審核 and is sent by 發送….
