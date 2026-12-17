@@ -7,6 +7,7 @@ import {
   switchWizardStaff,
   applyMappingConflict,
   parseWhatsappSettingsSearch,
+  resolveWhatsappSettingsTab,
 } from "./staff-mapping-wizard-state";
 import { InboxAccountPicker } from "./InboxAccountPicker";
 import { StaffMappingWizard } from "./StaffMappingWizard";
@@ -84,15 +85,28 @@ test("only current verified evidence can enable reviewed mapping; conflict prese
   expect(conflict.folderKey).toBe(state.folderKey);
   expect(conflict.review).toBeNull();
 });
-test("validated settings search accepts only local staff, step and opaque draft ID", () => {
+test("validated settings search accepts only local staff, step, opaque draft ID and known tabs", () => {
   expect(parseWhatsappSettingsSearch({ staffId, step: "2", draftId: review.evidenceId })).toEqual({
     staffId,
     step: 2,
     draftId: review.evidenceId,
   });
+  expect(parseWhatsappSettingsSearch({ tab: "notifications" })).toEqual({ tab: "notifications" });
   expect(
-    parseWhatsappSettingsSearch({ staffId: "https://external.test", step: "99", draftId: "../x" }),
+    parseWhatsappSettingsSearch({
+      staffId: "https://external.test",
+      step: "99",
+      draftId: "../x",
+      tab: "../notifications",
+    }),
   ).toEqual({});
+});
+test("WhatsApp settings defaults to channels while legacy staff links open 同事接收", () => {
+  expect(resolveWhatsappSettingsTab({})).toBe("channels");
+  expect(resolveWhatsappSettingsTab({ staffId })).toBe("staff");
+  expect(resolveWhatsappSettingsTab({ step: 2 })).toBe("staff");
+  expect(resolveWhatsappSettingsTab({ draftId: review.evidenceId })).toBe("staff");
+  expect(resolveWhatsappSettingsTab({ staffId, tab: "notifications" })).toBe("notifications");
 });
 test("summary labels unverified state and keeps provider IDs in advanced details", () => {
   const html = renderToStaticMarkup(

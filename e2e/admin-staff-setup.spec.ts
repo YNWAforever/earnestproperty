@@ -117,6 +117,7 @@ async function preview(page: Page) {
 async function openForwarding(page: Page, mode = "default") {
   await page.addInitScript((value) => sessionStorage.setItem("staff-forwarding-mode", value), mode);
   await open(page);
+  await page.getByRole("tab", { name: "新查詢通知", exact: true }).click();
   const section = page.getByRole("region", { name: "查詢 WhatsApp 通知", exact: true });
   await expect(section.getByRole("group", { name: "收件身份核對" })).toBeVisible();
   return section;
