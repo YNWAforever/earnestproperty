@@ -357,6 +357,8 @@ test("the WhatsApp card uses the same 未有記錄 copy for a missing heartbeat"
   expect(card.indexOf("data-wa-service-details")).toBeLessThan(card.indexOf("簽名 webhook"));
   expect(card.indexOf("data-wa-service-details")).toBeLessThan(card.indexOf("追蹤連結限流"));
   expect(card).toContain("未知發送／分派先核對供應商證據，不直接重試；供應商接受不等於手機送達。");
+  expect(card).toContain("whatsappAutomationStatusText(globalAutomation)");
+  expect(card).not.toContain("自動服務：");
 });
 
 test("WhatsApp health maps approval and safety reasons to plain actionable Chinese", () => {

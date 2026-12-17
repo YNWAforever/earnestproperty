@@ -3,6 +3,10 @@ import { useEffect, useState } from "react";
 import { fetchWhatsappServiceHealth } from "@/lib/neon/whatsapp-service-health";
 import { Button } from "@/components/ui/button";
 import { whatsappHealthReasonLabel, whatsappHealthStateLabel } from "./whatsapp-health-copy";
+import {
+  whatsappAutomationStatus,
+  whatsappAutomationStatusText,
+} from "@/lib/whatsapp-enquiries/service-automation-status";
 
 const labels: Record<string, string> = {
   opens: "連結開啟（不代表查詢）",
@@ -53,6 +57,7 @@ export function WhatsappServiceHealth({
       active = false;
     };
   }, [isCurrent]);
+  const globalAutomation = whatsappAutomationStatus(health);
   return (
     <section className="my-4 space-y-3 rounded border p-4" aria-label="WhatsApp 服務健康">
       <div className="flex items-center justify-between">
@@ -66,7 +71,8 @@ export function WhatsappServiceHealth({
         <>
           <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
             <p>
-              自動服務：<strong>{health.serviceEnabled ? "已設定開啟" : "未開啟"}</strong>
+              全站自動回覆：
+              <strong>{whatsappAutomationStatusText(globalAutomation)}</strong>
             </p>
             <p>客戶來訊：待核實（未確認接收）</p>
           </div>
@@ -107,7 +113,7 @@ export function WhatsappServiceHealth({
             <summary className="min-h-11 cursor-pointer py-2 font-medium">進階服務資料</summary>
             <div className="space-y-2 border-t pt-3 text-xs text-muted-foreground">
               <p>
-                模式：{health.mode} · 自動服務設定：
+                模式：{health.mode} · 全站自動回覆開關：
                 {health.serviceEnabled ? "已設定開啟" : "關閉"} · 必要資料表：
                 {health.schemaAvailable ? "已具備" : "缺失，服務受阻"}
               </p>

@@ -148,6 +148,9 @@ function AdminHome() {
   const attention = team.data?.members.filter((member) => member.needsAttention) ?? [];
   const staffActivity =
     activity.data?.rows.filter((entry) => entry.action.startsWith("staff.")) ?? [];
+  const todayTasks = (today.data ?? []).slice(0, 10);
+  const recentTasks = todayTasks.filter((task) => task.bucket === "recent");
+  const backlogTasks = todayTasks.filter((task) => task.bucket === "backlog");
 
   const refreshAll = () => {
     void Promise.all([
@@ -276,20 +279,49 @@ function AdminHome() {
         <OperationalCard
           id="overview-today"
           title="今日待辦"
-          description="等候回覆的 WhatsApp 對話，以及逾 2 小時未有跟進的新查詢；最多顯示 10 項。"
+          description="先顯示 24 小時內的待辦，較早積壓另列；已排除內部測試；最多顯示 10 項。"
           icon={ClipboardList}
           loading={today.loading}
           error={today.error}
           checkedAt={today.checkedAt}
         >
-          {today.data?.length ? (
-            <ul className="space-y-2 text-sm">
-              {today.data.slice(0, 10).map((task) => (
-                <li key={`${task.kind}-${task.id}`}>
-                  <TodayTaskLink task={task} />
-                </li>
-              ))}
-            </ul>
+          {todayTasks.length ? (
+            <div className="space-y-4">
+              {recentTasks.length ? (
+                <section aria-labelledby="overview-today-recent">
+                  <h3
+                    id="overview-today-recent"
+                    className="mb-2 text-sm font-semibold text-foreground"
+                  >
+                    24 小時內
+                  </h3>
+                  <ul className="space-y-2 text-sm">
+                    {recentTasks.map((task) => (
+                      <li key={`${task.kind}-${task.id}`}>
+                        <TodayTaskLink task={task} />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+              {backlogTasks.length ? (
+                <section aria-labelledby="overview-today-backlog">
+                  <h3
+                    id="overview-today-backlog"
+                    className="mb-2 text-sm font-semibold text-foreground"
+                  >
+                    較早積壓（超過 24 小時）
+                  </h3>
+                  <ul className="space-y-2 text-sm">
+                    {backlogTasks.map((task) => (
+                      <li key={`${task.kind}-${task.id}`}>
+                        <TodayTaskLink task={task} />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+            </div>
           ) : (
             <p className="text-sm text-muted-foreground">目前沒有待辦事項。</p>
           )}

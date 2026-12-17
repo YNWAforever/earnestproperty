@@ -812,6 +812,8 @@ export type AdminTodayTask = {
   id: string;
   title: string;
   waitingSince: string; // ISO timestamp
+  /** recent = waiting within 24 hours; backlog = older. Recent items are returned first. */
+  bucket: "recent" | "backlog";
 };
 
 export type StaffAccessRole = StaffRoleName;
