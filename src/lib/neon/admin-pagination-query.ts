@@ -28,7 +28,7 @@ const CMS_TABLES = {
 export function buildAdminPageQuery(
   raw: AdminPageInput,
   actor: Pick<StaffAccess, "staffId" | "roles">,
-  _options: { enquiries?: boolean } = {},
+  options: { enquiries?: boolean } = {},
 ) {
   if (!actor || !actor.roles.some((role) => ["admin", "manager", "agent"].includes(role)))
     throw Error("FORBIDDEN");
@@ -42,6 +42,7 @@ export function buildAdminPageQuery(
     return `$${params.length}`;
   };
   const own = param(actor.staffId);
+  const handoffSchema = options.enquiries === true;
   // The unfiltered inbox can page authorized conversation IDs before joining per-row details.
   const fastConversationPage =
     input.resource === "conversations" &&
@@ -60,7 +61,7 @@ export function buildAdminPageQuery(
         ${markedContactSql("w.contact_id")} AS marked_lead,
         ${conversationWaitingSinceSql("w")} AS waiting_since,
         ${internalTestContactSql("c")} AS internal_test_contact,
-        ${myHandoffStateSql("w", own)} AS handoff_state,
+        ${handoffSchema ? myHandoffStateSql("w", own) : "NULL::text"} AS handoff_state,
         COALESCE(w.last_message_at,w.created_at) AS page_at,
         COALESCE(NULLIF(c.name,''),NULLIF(c.phone,''),'WhatsApp 客戶') AS customer_display_name,
         i.public_listing_no,COALESCE(rl.source,i.placement_source,'unknown') AS source_label,
@@ -148,7 +149,8 @@ export function buildAdminPageQuery(
         `(row->>'awaiting_human_response')::boolean IS TRUE AND ${notInternalTest}
           AND (row->>'waiting_since')::timestamptz <= now() - interval '24 hours'`,
       );
-    else if (input.status === "handoff") filters.push("row->>'handoff_state' = 'pending'");
+    else if (input.status === "handoff")
+      filters.push(handoffSchema ? "row->>'handoff_state' = 'pending'" : "false");
     else if (input.status === "attention")
       filters.push(
         `${notInternalTest} AND ((row->>'association_review')::boolean IS TRUE OR (row->>'awaiting_human_response')::boolean IS TRUE)`,

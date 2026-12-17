@@ -19,7 +19,8 @@ async function fixture(fn) {
   try {
     await db.exec(`
       CREATE TABLE staff_users(id uuid PRIMARY KEY,name_zh text,name_en text);
-      CREATE TABLE crm_contacts(id uuid PRIMARY KEY,name text,phone text,opted_out_whatsapp boolean);
+      CREATE TABLE crm_contacts(id uuid PRIMARY KEY,name text,phone text,opted_out_whatsapp boolean,
+        source text,tags text[]);
       CREATE TABLE whatsapp_conversations(id uuid PRIMARY KEY,contact_id uuid,status text,
         assigned_agent_id uuid,last_message_at timestamptz,last_inbound_at timestamptz,
         created_at timestamptz,updated_at timestamptz);
@@ -43,7 +44,7 @@ async function fixture(fn) {
     await db.exec(STAFF_PHONE_SHIM);
     await query("INSERT INTO staff_users VALUES($1,'鄧錦雄','Terence Tang')", [actor.staffId]);
     await query(
-      "INSERT INTO crm_contacts VALUES('cccccccc-cccc-4ccc-8ccc-cccccccccccc','客戶甲','61234567',false)",
+      "INSERT INTO crm_contacts(id,name,phone,opted_out_whatsapp) VALUES('cccccccc-cccc-4ccc-8ccc-cccccccccccc','客戶甲','61234567',false)",
     );
     await query(
       `INSERT INTO whatsapp_conversations VALUES

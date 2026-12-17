@@ -214,7 +214,9 @@ const allTaskIds = async (actor) => {
 };
 const readConversationPage = async (input, actor) => {
   const { buildAdminPageQuery } = await import("./admin-pagination-query.ts");
-  const built = buildAdminPageQuery({ resource: "conversations", limit: 50, ...input }, actor);
+  const built = buildAdminPageQuery({ resource: "conversations", limit: 50, ...input }, actor, {
+    enquiries: true,
+  });
   const [result] = await run(built.statement, built.params);
   const rows = typeof result.rows === "string" ? JSON.parse(result.rows) : result.rows;
   return { rows, total: Number(result.total) };
