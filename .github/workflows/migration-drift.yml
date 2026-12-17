@@ -12,27 +12,20 @@
 #   1. build-time -- scripts/neon/build-migration-gate.mjs runs in `prebuild` and
 #      FAILS a production Vercel build when the database is behind the code, so
 #      the previous working deployment keeps serving.
-#   2. review-time -- this workflow, required on `main`, so the same signal is
-#      red before anything merges.
+#   2. review-time and post-merge -- this workflow runs on every pull request
+#      and every push to `main`, so drift is red before merge and remains
+#      visible on `main`.
 #
-# The pull_request trigger deliberately has NO path filter. A required check that
-# only runs for some pull requests would sit "expected" forever on every other
-# one and block the merge queue instead of protecting it. The whole check is two
-# read-only SELECTs, so running it on every PR is cheap.
+# Neither trigger has a path filter. CI and migration checks must both run on
+# every change proposed to or merged into `main`. The whole check is two
+# read-only SELECTs, so running it every time is cheap and does not depend on a
+# guessed list of files that might affect schema compatibility.
 name: Migration drift
 
 on:
   pull_request:
   push:
     branches: [main]
-    # Post-merge backstop: only when something that can change the answer moved.
-    # This one keeps the path filter -- it is not a required check, and there is
-    # no reason to wake Neon for a docs-only merge.
-    paths:
-      - "neon/migrations/**"
-      - "src/lib/control-plane/migration-versions.js"
-      - "scripts/neon/build-migration-gate.mjs"
-      - ".github/workflows/migration-drift.yml"
   workflow_dispatch:
 
 # Two runs on the same ref would otherwise race to report on the same database.

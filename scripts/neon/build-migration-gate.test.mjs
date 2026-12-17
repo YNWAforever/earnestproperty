@@ -105,17 +105,21 @@ test("prebuild runs the gate, after the existing required-env check", () => {
   assert.ok(gate > envCheck, "the gate runs after the env check, so it sees a configured env");
 });
 
-// Reported before merge instead of after deploy. The workflow already ran on
-// push to main, which is too late to stop the deployment that followed.
-test("the drift workflow also runs on pull requests", () => {
+// Reports drift on every PR and every merge. The production build gate still
+// decides whether a deploy can proceed; the workflow gives the same signal on
+// main without hiding it behind a guessed path filter.
+test("the drift workflow runs on every pull request and every main push", () => {
   const workflow = read(".github/workflows/migration-drift.yml").replace(/\r\n/g, "\n");
-  // pull_request must be a BARE trigger with no path filter. A required check
-  // that only runs for some pull requests stays "expected" forever on the rest
-  // and blocks them instead of protecting them, which is worse than no gate.
   assert.match(
     workflow,
-    /^on:\n {2}pull_request:\n {2}push:/m,
-    "pull_request must have no path filter so the required check always reports",
+    /^on:\n {2}pull_request:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:/m,
+    "both pull requests and every push to main must trigger the drift check",
+  );
+  const triggers = workflow.slice(0, workflow.indexOf("\nconcurrency:"));
+  assert.doesNotMatch(
+    triggers,
+    /^\s+paths(?:-ignore)?:/m,
+    "neither pull requests nor main pushes may filter the drift check by changed paths",
   );
   // The job id is the check name branch protection requires. Renaming it
   // silently detaches the gate.
@@ -124,15 +128,7 @@ test("the drift workflow also runs on pull requests", () => {
     /^ {2}migration-drift:\n {4}runs-on:/m,
     "the migration-drift job id must stay stable for branch protection",
   );
-  // The push trigger is the post-merge backstop, not a required check, so it
-  // keeps its path filter and does not wake Neon for a docs-only merge.
-  assert.match(
-    workflow,
-    /push:\n {4}branches: \[main\][\s\S]*?paths:/,
-    "the post-merge backstop keeps its path filter",
-  );
-  assert.match(workflow, /neon\/migrations\/\*\*/, "must still cover migration changes");
-  assert.match(workflow, /migration-versions\.js/, "must cover the manifest too");
+  assert.match(workflow, /run: npm run check:migration-drift/);
 });
 
 // CLI contract, without a database: skipping and fail-open are both silent

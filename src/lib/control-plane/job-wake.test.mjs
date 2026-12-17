@@ -110,7 +110,10 @@ test("job drains have one business-hours Cloudflare sweep and no Vercel schedule
 
 test("maintenance stays event driven while property and YouTube each have one daily refresh", () => {
   const vercel = readFileSync("vercel.ts", "utf8");
-  const migration = readFileSync(".github/workflows/migration-drift.yml", "utf8");
+  const migration = readFileSync(".github/workflows/migration-drift.yml", "utf8").replace(
+    /\r\n/g,
+    "\n",
+  );
   const properties = readFileSync(".github/workflows/property-sync-daily.yml", "utf8");
   assert.deepEqual(vercelCrons, [{ path: "/api/youtube-sync", schedule: "0 19 * * *" }]);
   assert.doesNotMatch(migration, /^\s+schedule:/m);
@@ -118,7 +121,8 @@ test("maintenance stays event driven while property and YouTube each have one da
   assert.match(properties, /cron: "0 1 \* \* \*"/);
   assert.match(properties, /vars\.PROPERTY_SYNC_DAILY_ENABLED == 'true'/);
   assert.match(migration, /workflow_dispatch:/);
-  assert.match(migration, /neon\/migrations\/\*\*/);
+  assert.match(migration, /push:\n\s+branches: \[main\]/);
+  assert.doesNotMatch(migration, /^\s+paths(?:-ignore)?:/m);
   assert.match(properties, /workflow_dispatch:/);
 });
 
