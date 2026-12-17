@@ -72,6 +72,63 @@ export function formatDriftReport(pending) {
   };
 }
 
+const TRANSIENT_DATABASE_CODES = new Set([
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENETUNREACH",
+  "ETIMEDOUT",
+  "UND_ERR_CLOSED",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+/**
+ * A hosted runner can fail to reach Neon for one request. Only connection
+ * transport failures are retryable: a migrated-database answer (including real
+ * drift) and a configuration/auth refusal must never be retried as transient.
+ */
+export function isTransientDatabaseError(error) {
+  const seen = new Set();
+  function visit(value) {
+    if (!value || (typeof value !== "object" && typeof value !== "function")) return false;
+    if (seen.has(value)) return false;
+    seen.add(value);
+    if (typeof value.code === "string" && TRANSIENT_DATABASE_CODES.has(value.code)) return true;
+    if (Array.isArray(value.errors) && value.errors.some(visit)) return true;
+    if (visit(value.cause) || visit(value.sourceError)) return true;
+    return (
+      typeof value.message === "string" &&
+      /Error connecting to database:.*fetch failed|TypeError:\s*fetch failed|socket hang up/i.test(
+        value.message,
+      )
+    );
+  }
+  return visit(error);
+}
+
+export async function withTransientDatabaseRetry(
+  run,
+  {
+    attempts = 4,
+    baseDelayMs = 1_000,
+    sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+  } = {},
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      if (!isTransientDatabaseError(error) || attempt >= attempts) throw error;
+      const delayMs = baseDelayMs * 2 ** (attempt - 1);
+      console.error(
+        `Migration drift check could not reach the database (attempt ${attempt}/${attempts}); retrying in ${delayMs}ms.`,
+      );
+      await sleep(delayMs);
+    }
+  }
+}
+
 async function main() {
   const databaseUrl = resolveDatabaseUrl(process.env);
   if (!databaseUrl) {
@@ -85,19 +142,19 @@ async function main() {
   }
 
   const { neon } = await import("@neondatabase/serverless");
-  const sql = neon(databaseUrl);
-
-  // app_migrations is created by apply-migrations.mjs on first run. Its absence
-  // means nothing has ever been applied here, which is maximum drift rather than
-  // a reason to skip the check.
-  // Aliased to table_exists, not exists: EXISTS is a reserved keyword, and this
-  // query only runs where there is a live database to fail against.
-  const [{ table_exists: tableExists }] = await sql.query(
-    "SELECT to_regclass('app_migrations') IS NOT NULL AS table_exists",
-  );
-  const applied = tableExists ? await sql.query("SELECT version FROM app_migrations") : [];
-
-  const report = formatDriftReport(pendingMigrations(applied.map((row) => String(row.version))));
+  const report = await withTransientDatabaseRetry(async () => {
+    const sql = neon(databaseUrl);
+    // app_migrations is created by apply-migrations.mjs on first run. Its absence
+    // means nothing has ever been applied here, which is maximum drift rather than
+    // a reason to skip the check.
+    // Aliased to table_exists, not exists: EXISTS is a reserved keyword, and this
+    // query only runs where there is a live database to fail against.
+    const [{ table_exists: tableExists }] = await sql.query(
+      "SELECT to_regclass('app_migrations') IS NOT NULL AS table_exists",
+    );
+    const applied = tableExists ? await sql.query("SELECT version FROM app_migrations") : [];
+    return formatDriftReport(pendingMigrations(applied.map((row) => String(row.version))));
+  });
   if (!report.ok) {
     console.error(report.message);
     process.exit(1);
