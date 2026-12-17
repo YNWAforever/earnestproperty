@@ -1100,11 +1100,17 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
        count(*) FILTER (WHERE open_leads.unassigned OR open_leads.stale_new)::int AS leads_needing_attention,
        CASE WHEN $3::boolean THEN (SELECT count(*)::int FROM crm_contact_identity_reviews
          WHERE status = 'open') ELSE 0 END AS identity_reviews_open,
-       (SELECT count(*)::int
+       (SELECT count(DISTINCT handoff_n.conversation_id)::int
           FROM staff_notification_intents handoff_n
           JOIN inquiries handoff_i ON handoff_i.id = handoff_n.inquiry_id
           JOIN whatsapp_conversations handoff_w ON handoff_w.id = handoff_n.conversation_id
+          LEFT JOIN crm_contacts handoff_c ON handoff_c.id = handoff_w.contact_id
          WHERE handoff_n.recipient_staff_id = $1::uuid
+           AND wa_can_read_conversation($1::uuid, handoff_w.id)
+           AND ($2::uuid IS NULL OR handoff_w.assigned_agent_id = $2::uuid)
+           AND NOT ${staffPhoneSql("handoff_c.phone")}
+           AND NOT ${markedContactSql("handoff_w.contact_id")}
+           AND NOT ${internalTestContactSql("handoff_c")}
            AND ${actionableHandoffConditionsSql({
              w: "handoff_w",
              n: "handoff_n",
@@ -1227,7 +1233,8 @@ export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDaily
     [scope],
   );
   const handoffRows = await queryRows(
-    `SELECT n.id AS notification_id, n.inquiry_id, n.conversation_id, n.created_at,
+    `SELECT DISTINCT ON (n.conversation_id)
+         n.id AS notification_id, n.inquiry_id, n.conversation_id, n.created_at,
          i.public_listing_no,
          COALESCE(NULLIF(c.name,''), NULLIF(i.public_listing_no,''), 'WhatsApp 查詢') AS title
        FROM staff_notification_intents n
@@ -1235,8 +1242,12 @@ export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDaily
        JOIN whatsapp_conversations w ON w.id = n.conversation_id
        LEFT JOIN crm_contacts c ON c.id = w.contact_id
        WHERE n.recipient_staff_id = $1::uuid
+         AND wa_can_read_conversation($1::uuid, w.id)
+         AND NOT ${staffPhoneSql("c.phone")}
+         AND NOT ${markedContactSql("w.contact_id")}
+         AND NOT ${internalTestContactSql("c")}
          AND ${actionableHandoffConditionsSql({ w: "w", n: "n", i: "i" })}
-       ORDER BY n.created_at ASC, n.id ASC
+       ORDER BY n.conversation_id, n.created_at ASC, n.id ASC
        LIMIT 100`,
     [actor.staffId],
   );
