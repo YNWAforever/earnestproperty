@@ -74,7 +74,8 @@ export function myHandoffStateSql(w: string, ownExpr: string): string {
       AND handoff_n.recipient_staff_id = ${ownExpr}::uuid
       AND ${actionableHandoffConditionsSql({ w: "handoff_w", n: "handoff_n", i: "handoff_i", onlyPending: false })}
       AND handoff_n.work_state IN ('pending','acknowledged')
-    ORDER BY handoff_n.created_at DESC, handoff_n.id DESC
+    ORDER BY CASE WHEN handoff_n.work_state = 'pending' THEN 0 ELSE 1 END,
+      handoff_n.created_at DESC, handoff_n.id DESC
     LIMIT 1)`;
 }
 

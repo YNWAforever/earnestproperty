@@ -541,6 +541,44 @@ test("pending actionable handoffs are counted for their staff member and appear 
     assert.equal(handoff?.id, notificationId);
     assert.equal(handoff?.conversationId, conversations.C1);
     assert.equal(handoff?.inquiryId, inquiryId);
+
+    // A newer acknowledged notification must not hide the pending one, and an internal test
+    // handoff excluded by the inbox default filters must not inflate the count.
+    await run(
+      `INSERT INTO staff_notification_intents
+        (inquiry_id, conversation_id, recipient_staff_id, assignment_version, activation_generation, purpose, acknowledgement_required, work_state, created_at)
+       VALUES ($1, $2, $3, 1, $4, 'action_required', true, 'acknowledged', now() + interval '1 minute')`,
+      [inquiryId, conversations.C1, actors.agentA.staffId, activationId],
+    );
+    const testContact = await one(
+      "INSERT INTO crm_contacts (name, source) VALUES ('[內部測試] 接手', 'manual_test') RETURNING id",
+    );
+    const testConversation = await one(
+      `INSERT INTO whatsapp_conversations
+        (contact_id, status, assigned_agent_id, assignment_version, confirmed_staff_id, channel_id)
+       VALUES ($1, 'open', $2, 1, $2, 'test-channel') RETURNING id`,
+      [testContact.id, actors.agentA.staffId],
+    );
+    const testInquiry = await one(
+      "INSERT INTO inquiries (conversation_id, source, status, name) VALUES ($1, 'whatsapp', 'open', '合成') RETURNING id",
+      [testConversation.id],
+    );
+    await run(
+      `INSERT INTO staff_notification_intents
+        (inquiry_id, conversation_id, recipient_staff_id, assignment_version, activation_generation, purpose, acknowledgement_required, work_state)
+       VALUES ($1, $2, $3, 1, $4, 'action_required', true, 'pending')`,
+      [testInquiry.id, testConversation.id, actors.agentA.staffId, activationId],
+    );
+    assert.equal((await counts(actors.agentA)).awaitingHandoff, 1);
+    const filteredHandoff = await readConversationPage({ status: "handoff" }, actors.agentA);
+    assert.equal(filteredHandoff.total, 1);
+    assert.equal(filteredHandoff.rows[0].id, conversations.C1);
+    assert.equal(filteredHandoff.rows[0].handoff_state, "pending");
+    assert.equal(
+      (await tasks(actors.agentA)).priority.filter((task) => task.kind === "handoff").length,
+      1,
+    );
+
     await run("UPDATE staff_notification_intents SET work_state='acknowledged' WHERE id=$1", [
       notificationId,
     ]);
