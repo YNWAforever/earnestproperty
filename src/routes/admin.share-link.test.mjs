@@ -29,6 +29,7 @@ function sliceBetween(source, startMarker, endMarker) {
 
 const buttonFile = "src/components/admin/AgentShareLinkButton.tsx";
 const tableFile = "src/components/admin/AdminPropertyTable.tsx";
+const shareProfileFile = "src/lib/admin/agent-share-profile.ts";
 const hookFile = "src/components/admin/use-agent-share-context.ts";
 const clientFile = "src/lib/neon/admin-data.ts";
 const serverFile = "src/lib/neon/admin-data.server.ts";
@@ -187,19 +188,28 @@ test("the share button builds the branded URL from the shared helper", () => {
 
 test("the share button enforces agent / admin / manager role behaviour", () => {
   const button = read(buttonFile);
+  const shareProfile = read(shareProfileFile);
 
   // Agent -> own profile only.
-  assert.match(button, /const managerMode = canPickAnyAgent\(context\?\.roles \?\? \[\]\)/);
-  assert.match(button, /pickedAgent \?\? context\?\.me \?\? selectableAgents\[0\] \?\? null/);
+  assert.match(shareProfile, /const managerMode = canPickAnyAgent\(context\?\.roles \?\? \[\]\)/);
+  assert.match(shareProfile, /pickedAgent \?\? context\?\.me \?\? selectableAgents\[0\] \?\? null/);
   // Dropdown only for admin/manager with more than one selectable agent.
-  assert.match(button, /managerMode && selectableAgents\.length > 1/);
+  assert.match(shareProfile, /managerMode && selectableAgents\.length > 1/);
+  assert.match(shareProfile, /function canPickAnyAgent\(roles: AgentShareLinkContext\["roles"\]\)/);
+  assert.match(button, /resolveShareAgent\(\s*context,\s*selectedAgentId,?\s*\)/);
   assert.match(button, /selectableAgents\.map\(\(agent\) => \(/);
-  assert.match(button, /function canPickAnyAgent\(roles: AgentShareLinkContext\["roles"\]\)/);
 });
 
 test("both listing table layouts and the property workspace expose branded links", () => {
   const table = read(tableFile);
-  assert.equal(table.split("<Actions").length - 1, 2);
+  assert.match(table, /function Actions\(/);
+  assert.match(table, /function MobileActions\(/);
+  assert.equal((table.match(/<ShareButton\b/g) ?? []).length, 2);
+  assert.match(table, /<Actions row=\{row\} context=\{shareContext\}/);
+  assert.match(table, /<MobileActions row=\{row\} context=\{shareContext\}/);
+  assert.match(table, /agentShareProfileReady\(context\)/);
+  assert.match(table, /data-property-share-toggle/);
+  assert.match(table, /data-property-share-panel/);
   assert.match(table, /useAgentShareContext\(\)/);
   assert.match(table, /<AgentShareLinkButton[\s\S]*?listingNo=\{row.propertyNo\}/);
   assert.match(table, /listingTitle=\{neutralPropertyTitle\(row\.title\)\}/);

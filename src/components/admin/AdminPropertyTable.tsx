@@ -1,10 +1,11 @@
-import { useSyncExternalStore } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import { formatHkDateTime } from "@/lib/format";
 import {
   AgentShareLinkButton,
   AgentShareTableNotice,
 } from "@/components/admin/AgentShareLinkButton";
 import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
+import { agentShareProfileReady } from "@/lib/admin/agent-share-profile";
 import type { AgentShareLinkContext } from "@/lib/neon/admin-data.types";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
@@ -73,6 +74,38 @@ function Identity({ row }: { row: ManagedPropertySummary }) {
     </div>
   );
 }
+function ShareButton({
+  row,
+  context,
+}: {
+  row: ManagedPropertySummary;
+  context: AgentShareLinkContext | null;
+}) {
+  const sale = row.offerings.sale;
+  const rent = row.offerings.rent;
+  const saleActive = sale?.status === "active";
+  const rentActive = rent?.status === "active";
+  if (!saleActive && !rentActive) return null;
+  if (!context) return null;
+  return (
+    <AgentShareLinkButton
+      context={context}
+      listingNo={row.propertyNo}
+      listingTitle={neutralPropertyTitle(row.title)}
+      estateName={row.estateName}
+      saleableArea={row.saleableArea}
+      salePrice={saleActive ? sale.price : null}
+      rentPrice={rentActive ? rent.rent : null}
+      saleActive={saleActive}
+      rentActive={rentActive}
+      status="active"
+      size="sm"
+      className="max-lg:gap-1 max-lg:px-2"
+      compact
+    />
+  );
+}
+
 function Actions({
   row,
   context,
@@ -99,22 +132,65 @@ function Actions({
           </Link>
         </Button>
       )}
-      {publicOffer && context ? (
-        <AgentShareLinkButton
-          context={context}
-          listingNo={row.propertyNo}
-          listingTitle={neutralPropertyTitle(row.title)}
-          estateName={row.estateName}
-          saleableArea={row.saleableArea}
-          salePrice={saleActive ? sale.price : null}
-          rentPrice={rentActive ? rent.rent : null}
-          saleActive={saleActive}
-          rentActive={rentActive}
-          status="active"
-          size="sm"
-          className="max-lg:gap-1 max-lg:px-2"
-          compact
-        />
+      {publicOffer && context ? <ShareButton row={row} context={context} /> : null}
+    </div>
+  );
+}
+function MobileActions({
+  row,
+  context,
+}: {
+  row: ManagedPropertySummary;
+  context: AgentShareLinkContext | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const saleActive = row.offerings.sale?.status === "active";
+  const rentActive = row.offerings.rent?.status === "active";
+  const publicOffer = saleActive || rentActive;
+  const shareReady = publicOffer && agentShareProfileReady(context);
+  return (
+    <div className="flex items-start gap-2 lg:hidden">
+      <Button asChild size="sm" variant="outline">
+        <Link to="/admin/listings/$id" params={{ id: row.propertyNo }}>
+          管理
+        </Link>
+      </Button>
+      {shareReady ? (
+        <div className="min-w-0 flex-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="w-full"
+            aria-expanded={open}
+            aria-controls={panelId}
+            data-property-share-toggle
+            onClick={() => setOpen((value) => !value)}
+          >
+            分享
+          </Button>
+          {open ? (
+            <div
+              id={panelId}
+              data-property-share-panel
+              className="mt-2 min-w-0 rounded-lg border bg-muted/20 p-2"
+            >
+              <Button asChild size="sm" variant="ghost" className="mb-1">
+                <Link to="/property/$listingNo" params={{ listingNo: row.propertyNo }}>
+                  公開預覽
+                </Link>
+              </Button>
+              <ShareButton row={row} context={context} />
+            </div>
+          ) : null}
+        </div>
+      ) : publicOffer ? (
+        <Button asChild size="sm" variant="ghost">
+          <Link to="/property/$listingNo" params={{ listingNo: row.propertyNo }}>
+            公開預覽
+          </Link>
+        </Button>
       ) : null}
     </div>
   );
@@ -253,7 +329,7 @@ export function AdminPropertyTable({
                 {row.saleableArea === null ? "面積未填" : `${row.saleableArea} 實呎`} · 更新{" "}
                 {formatHkDateTime(row.updatedAt) ?? "—"}
               </p>
-              <Actions row={row} context={shareContext} />
+              <MobileActions row={row} context={shareContext} />
             </article>
           ))}
         </div>

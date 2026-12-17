@@ -85,11 +85,23 @@ function rolesAcceptedByServer(spec) {
   return [...match[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
 }
 
-test("the table names every sidebar entry exactly once", () => {
+test("role guards cover every destination while presentation omits the workflow-only shortcut", () => {
   assert.deepEqual(Object.keys(FIRST_READ).sort(), NAV_ENTRIES.map((e) => e.to).sort());
   const shellTargets = ADMIN_NAV_GROUPS.flatMap((group) => group.items.map((item) => item.to));
-  assert.equal(new Set(shellTargets).size, 17);
-  assert.deepEqual([...shellTargets].sort(), NAV_ENTRIES.map((e) => e.to).sort());
+  assert.equal(new Set(shellTargets).size, 16);
+  assert.deepEqual(
+    [...shellTargets].sort(),
+    NAV_ENTRIES.map((entry) => entry.to)
+      .filter((to) => to !== "/admin/leads/command-center")
+      .sort(),
+  );
+  assert.match(
+    read("src/components/admin/CustomerWorkflowNav.tsx"),
+    /to: "\/admin\/leads\/command-center"/,
+  );
+  assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "daily")?.items.length, 5);
+  assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "management")?.collapsible, true);
+  assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "settings")?.collapsible, true);
 });
 
 test("an agent sees five daily destinations and no locked entries", () => {
@@ -104,6 +116,9 @@ test("an agent sees five daily destinations and no locked entries", () => {
   }
   assert.match(shell, /visibleNavEntries\(roles\)/);
   assert.match(shell, /border-primary bg-primary\/10 font-semibold text-foreground/);
+  assert.match(shell, /aria-expanded=\{expanded\}/);
+  assert.match(shell, /aria-controls=\{itemsId\}/);
+  assert.match(shell, /earnest:admin-nav-open-groups/);
 });
 
 test("navigation matches server reads except the agent operations shortcut", () => {

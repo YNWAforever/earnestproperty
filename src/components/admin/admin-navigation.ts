@@ -6,19 +6,25 @@ export type AdminNavItem = {
   activeExact: boolean;
   attention?: "leads" | "inbox";
 };
-export type AdminNavGroup = { id: string; label: string; items: readonly AdminNavItem[] };
+export type AdminNavGroup = {
+  id: string;
+  label: string;
+  collapsible: boolean;
+  items: readonly AdminNavItem[];
+};
 
 export const ADMIN_NAV_GROUPS = [
   {
     id: "daily",
     label: "日常工作",
+    collapsible: false,
     items: [
       { to: "/admin", label: "總覽", icon: "overview", activeExact: true },
       {
         to: "/admin/leads",
         label: "客戶查詢",
         icon: "leads",
-        activeExact: true,
+        activeExact: false,
         attention: "leads",
       },
       {
@@ -28,7 +34,6 @@ export const ADMIN_NAV_GROUPS = [
         activeExact: true,
         attention: "inbox",
       },
-      { to: "/admin/leads/command-center", label: "跟進工作台", icon: "work", activeExact: true },
       { to: "/admin/listings", label: "樓盤管理", icon: "property", activeExact: false },
       { to: "/admin/transactions", label: "成交管理", icon: "transaction", activeExact: false },
     ],
@@ -36,6 +41,7 @@ export const ADMIN_NAV_GROUPS = [
   {
     id: "management",
     label: "管理與推廣",
+    collapsible: true,
     items: [
       { to: "/admin/analytics", label: "營運與轉換", icon: "overview", activeExact: true },
       { to: "/admin/blasts", label: "推廣活動", icon: "campaign", activeExact: true },
@@ -48,6 +54,7 @@ export const ADMIN_NAV_GROUPS = [
   {
     id: "settings",
     label: "設定與處理問題",
+    collapsible: true,
     items: [
       { to: "/admin/team", label: "團隊成員", icon: "team", activeExact: true },
       { to: "/admin/agents", label: "經紀檔案", icon: "agent", activeExact: false },

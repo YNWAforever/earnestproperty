@@ -74,11 +74,11 @@ function Auth() {
           <a href="/" className="text-lg font-semibold text-primary">
             晉誠地產
           </a>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <h1 className="mt-1 text-sm font-normal text-muted-foreground">
             {locale === "zh-HK"
               ? "職員登入 · 只供已授權團隊使用"
               : "Staff sign-in · Authorized team only"}
-          </p>
+          </h1>
           <button
             type="button"
             onClick={toggleLocale}

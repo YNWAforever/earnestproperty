@@ -16,6 +16,11 @@ test("staff sign-in offers zh-HK labels and English without exposing provider ja
   assert.doesNotMatch(adminShell, /請先使用 Neon Auth 登入/);
 });
 
+test("staff sign-in exposes the page purpose as its single semantic h1", () => {
+  assert.equal((authRoute.match(/<h1\b/g) ?? []).length, 1);
+  assert.match(authRoute, /<h1[^>]*>\s*\{locale === "zh-HK"\s*\? "職員登入 · 只供已授權團隊使用"/);
+});
+
 test("installed AuthView localization includes actionable sign-in and recovery labels", () => {
   assert.equal(staffAuthZhHK.SIGN_IN, "職員登入");
   assert.equal(staffAuthZhHK.EMAIL, "電郵地址");
