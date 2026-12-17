@@ -73,6 +73,26 @@ function writeGroupPreferences(openGroups: Record<string, boolean>) {
   }
 }
 
+function revealActiveLink(nav: HTMLElement | null) {
+  const link = nav?.querySelector<HTMLElement>('a[aria-current="page"]');
+  if (!link) return;
+  let scroller = link.parentElement;
+  while (scroller) {
+    const overflowY = getComputedStyle(scroller).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll") break;
+    scroller = scroller.parentElement;
+  }
+  if (!scroller) return;
+  const box = scroller.getBoundingClientRect();
+  const target = link.getBoundingClientRect();
+  const inset = 4;
+  if (target.top < box.top + inset) {
+    scroller.scrollTop -= box.top + inset - target.top;
+  } else if (target.bottom > box.bottom - inset) {
+    scroller.scrollTop += target.bottom - (box.bottom - inset);
+  }
+}
+
 export function AdminNavigation({
   roles,
   attention,
@@ -104,11 +124,7 @@ export function AdminNavigation({
 
   useEffect(() => {
     setAutoOpenActive(true);
-    const frame = requestAnimationFrame(() => {
-      navRef.current
-        ?.querySelector('a[aria-current="page"]')
-        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    });
+    const frame = requestAnimationFrame(() => revealActiveLink(navRef.current));
     return () => cancelAnimationFrame(frame);
   }, [activeGroupId, pathname, collapsed]);
 
@@ -177,7 +193,7 @@ export function AdminNavigation({
                       }}
                       aria-label={item.label}
                       aria-describedby={descriptionId}
-                      className={`relative flex min-h-11 min-w-0 scroll-my-1 items-center gap-2 rounded-md border-l-2 text-sm transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${collapsed ? "justify-center px-1" : "px-3 py-2"}`}
+                      className={`relative flex min-h-11 min-w-0 items-center gap-2 rounded-md border-l-2 text-sm transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${collapsed ? "justify-center px-1" : "px-3 py-2"}`}
                       activeProps={{
                         className: "border-primary bg-primary/10 font-semibold text-foreground",
                         "aria-current": "page",
