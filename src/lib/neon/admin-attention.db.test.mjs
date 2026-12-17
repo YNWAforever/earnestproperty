@@ -12,11 +12,51 @@ const BASE = [
   "20260623090000_neon_admin_crm_whatsapp.sql",
   "20260830160000_branches_entity.sql",
 ].map(sql);
-// Real column: 20260912130000_whatsapp_enquiry_episodes.sql:42-43. Needed only because the access
-// migration's SQL functions are validated at CREATE time; nothing here reads inquiries.
-const SHIM =
-  "ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS conversation_id uuid REFERENCES whatsapp_conversations(id);";
+// Minimal columns/tables the unified attention and daily-task reads rely on. Real-schema
+// coverage lives in the full-migration tests (crm-staff-noise, contact-identity).
+const SHIM = `
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS conversation_id uuid REFERENCES whatsapp_conversations(id);
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS first_human_response_at timestamptz;
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS association_review boolean NOT NULL DEFAULT false;
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS public_listing_no text;
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS provider_thread_review boolean NOT NULL DEFAULT false;
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS requested_staff_id uuid;
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS enquiry_owner_staff_id uuid;
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS placement_source text;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS assignment_version bigint NOT NULL DEFAULT 0;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS confirmed_staff_id uuid;
+CREATE TABLE IF NOT EXISTS whatsapp_enquiry_reference_links (
+  event_id uuid,
+  ref_index int,
+  conversation_id uuid,
+  inquiry_id uuid,
+  source text,
+  external_listing_id text,
+  created_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS staff_notification_intents (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  inquiry_id uuid,
+  conversation_id uuid,
+  recipient_staff_id uuid,
+  assignment_version bigint DEFAULT 0,
+  activation_generation uuid,
+  purpose text DEFAULT 'action_required',
+  acknowledgement_required boolean DEFAULT true,
+  work_state text DEFAULT 'pending',
+  created_at timestamptz DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS whatsapp_enquiry_activations (id uuid PRIMARY KEY, ended_at timestamptz);
+CREATE TABLE IF NOT EXISTS whatsapp_staff_channels (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  staff_id uuid,
+  channel_id text,
+  eligible boolean DEFAULT true,
+  retired_at timestamptz
+);`;
 const ACCESS = sql("20260929104000_whatsapp_enquiry_access.sql");
+const REPLY_SHIM =
+  "CREATE OR REPLACE FUNCTION wa_can_reply_enquiry(p_actor uuid,p_inquiry uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_inquiry IS NOT NULL $$;";
 // FX-12: the 可能重複客戶 count reads the review table (real migration).
 const REVIEWS = sql("20261013100000_contact_identity_review.sql");
 
@@ -38,7 +78,7 @@ const adminData = await import("./admin-data.server.ts");
 
 async function freshDb() {
   db = new PGlite({ extensions: { pgcrypto } });
-  for (const statement of [...BASE, SHIM, STAFF_PHONE_SHIM, ACCESS, REVIEWS])
+  for (const statement of [...BASE, SHIM, STAFF_PHONE_SHIM, ACCESS, REPLY_SHIM, REVIEWS])
     await db.exec(statement);
   queryCount = 0;
 }
@@ -167,52 +207,68 @@ test("migrations and the real wa_can_read_conversation load on PGlite", async ()
 });
 
 const counts = (actor) => adminData.getAdminAttentionCounts(actor);
-const tasks = (actor) => adminData.getAdminTodayTasks(actor);
+const tasks = (actor) => adminData.getAdminDailyTasks(actor);
+const allTaskIds = async (actor) => {
+  const data = await tasks(actor);
+  return [...data.priority, ...data.backlog].map((task) => task.id);
+};
+const readConversationPage = async (input, actor) => {
+  const { buildAdminPageQuery } = await import("./admin-pagination-query.ts");
+  const built = buildAdminPageQuery({ resource: "conversations", limit: 50, ...input }, actor);
+  const [result] = await run(built.statement, built.params);
+  const rows = typeof result.rows === "string" ? JSON.parse(result.rows) : result.rows;
+  return { rows, total: Number(result.total) };
+};
+const baseCounts = {
+  urgentConversations: 0,
+  backlogConversations: 0,
+  awaitingHandoff: 0,
+  todayFollowups: 0,
+  identityReviewsOpen: 0,
+};
 
-test("counts follow each role's read scope", async () => {
+test("counts follow each role's read scope and the unified awaiting rule", async () => {
   await withSeed(async ({ actors }) => {
-    // admin: C1, C3, C5 · unassigned L1, L5 · stale L1, L2, L7 · distinct L1, L2, L5, L7.
+    // C1/C3/C4/C5 await a human reply: C4 is closed but has a fresh inbound message.
     assert.deepEqual(await counts(actors.admin), {
-      unansweredConversations: 3,
+      ...baseCounts,
+      unansweredConversations: 4,
       unassignedLeads: 2,
       staleNewLeads: 3,
       leadsNeedingAttention: 4,
-      identityReviewsOpen: 0,
     });
-    // manager: C1 only; C3 is another branch and C5 is unassigned. Leads are unscoped.
+    // managerLido can read C1/C4 only; leads are unscoped.
     assert.deepEqual(await counts(actors.managerLido), {
-      unansweredConversations: 1,
+      ...baseCounts,
+      unansweredConversations: 2,
       unassignedLeads: 2,
       staleNewLeads: 3,
       leadsNeedingAttention: 4,
-      identityReviewsOpen: 0,
     });
-    // agentA: C1 · L2; never C3, C5, L1 or L7.
+    // agentA: C1/C4 · L2.
     assert.deepEqual(await counts(actors.agentA), {
-      unansweredConversations: 1,
+      ...baseCounts,
+      unansweredConversations: 2,
       unassignedLeads: 0,
       staleNewLeads: 1,
       leadsNeedingAttention: 1,
-      identityReviewsOpen: 0,
     });
     // agentB: C3 · L7.
     assert.deepEqual(await counts(actors.agentB), {
+      ...baseCounts,
       unansweredConversations: 1,
       unassignedLeads: 0,
       staleNewLeads: 1,
       leadsNeedingAttention: 1,
-      identityReviewsOpen: 0,
     });
   });
 });
 
 test("a lead that is both unassigned and stale counts once in leadsNeedingAttention", async () => {
   await withSeed(async ({ actors, leads }) => {
-    // L1 is new, unassigned and 300 minutes old, so it is in both parts.
     const before = await counts(actors.admin);
     assert.equal(before.unassignedLeads + before.staleNewLeads, 5);
     assert.equal(before.leadsNeedingAttention, 4);
-    // Closing L1 removes it from both parts, but only one lead from the distinct total.
     await run("UPDATE crm_leads SET stage = 'closed_lost' WHERE id = $1", [leads.L1]);
     const after = await counts(actors.admin);
     assert.equal(after.unassignedLeads + after.staleNewLeads, 3);
@@ -220,13 +276,35 @@ test("a lead that is both unassigned and stale counts once in leadsNeedingAttent
   });
 });
 
-test("a conversation counts as unanswered only while its latest message is inbound", async () => {
+test("an awaiting conversation follows the shared rule regardless of last direction", async () => {
   await withSeed(async ({ actors, conversations }) => {
+    assert.equal((await counts(actors.admin)).unansweredConversations, 4);
+    assert.equal((await counts(actors.agentA)).unansweredConversations, 2);
+
+    // C1 is answered by a human: no active inquiry, latest message outbound → no longer awaiting.
     await addMessage(conversations.C1, "outbound", 0);
-    assert.equal((await counts(actors.admin)).unansweredConversations, 2);
-    assert.equal((await counts(actors.agentA)).unansweredConversations, 0);
-    await addMessage(conversations.C2, "inbound", 0);
     assert.equal((await counts(actors.admin)).unansweredConversations, 3);
+    assert.equal((await counts(actors.agentA)).unansweredConversations, 1);
+
+    // C2 gets a new inbound message → awaiting again.
+    await addMessage(conversations.C2, "inbound", 0);
+    assert.equal((await counts(actors.admin)).unansweredConversations, 4);
+    assert.equal((await counts(actors.agentA)).unansweredConversations, 2);
+  });
+});
+
+test("an active inquiry stays awaiting after an auto outbound greeting until a human reply is recorded", async () => {
+  await withSeed(async ({ actors, conversations }) => {
+    const { id: inquiryId } = await one(
+      "INSERT INTO inquiries (conversation_id, source, status, name) VALUES ($1, 'whatsapp', 'open', '合成') RETURNING id",
+      [conversations.C2],
+    );
+    // C2's latest message is outbound; an active inquiry without a human response still counts.
+    assert.equal((await counts(actors.admin)).unansweredConversations, 5);
+    await addMessage(conversations.C2, "outbound", 0);
+    assert.equal((await counts(actors.admin)).unansweredConversations, 5);
+    await run("UPDATE inquiries SET first_human_response_at = now() WHERE id = $1", [inquiryId]);
+    assert.equal((await counts(actors.admin)).unansweredConversations, 4);
   });
 });
 
@@ -238,65 +316,78 @@ test("any activity in the last 2 hours keeps a new lead off the stale count", as
   });
 });
 
-test("each read is a single statement", async () => {
+test("each count read is a single statement and rejects missing actors", async () => {
   await withSeed(async ({ actors }) => {
     queryCount = 0;
     await counts(actors.agentA);
     assert.equal(queryCount, 1);
     await tasks(actors.agentA);
-    assert.equal(queryCount, 2);
+    assert.equal(queryCount, 5);
     for (const read of [counts, tasks])
       await assert.rejects(
         read(null),
         (error) => error instanceof Response && error.status === 403,
       );
-    assert.equal(queryCount, 2);
+    assert.equal(queryCount, 5);
   });
 });
 
-test("today's tasks follow the same scope, recent first within 24h, at most 10", async () => {
+test("daily tasks follow the same scope and split priority from the older backlog", async () => {
   await withSeed(async ({ actors, leads, conversations }) => {
     const name = new Map(
       [...Object.entries(conversations), ...Object.entries(leads)].map(([key, id]) => [id, key]),
     );
     const sequence = (list) => list.map((task) => `${task.kind}:${name.get(task.id) ?? "?"}`);
     const admin = await tasks(actors.admin);
-    assert.deepEqual(sequence(admin), [
+    assert.deepEqual(sequence(admin.priority), [
       "conversation:C1",
-      "lead:L1",
-      "lead:L2",
-      "lead:L7",
       "conversation:C5",
       "conversation:C3",
-    ]);
-    assert.ok(admin.every((task) => task.bucket === "recent"));
-    assert.deepEqual(sequence(await tasks(actors.managerLido)), [
-      "conversation:C1",
+      "conversation:C4",
+      "lead:L5",
       "lead:L1",
       "lead:L2",
       "lead:L7",
     ]);
-    assert.deepEqual(sequence(await tasks(actors.agentA)), ["conversation:C1", "lead:L2"]);
-    assert.deepEqual(sequence(await tasks(actors.agentB)), ["lead:L7", "conversation:C3"]);
+    assert.equal(admin.backlog.length, 0);
+    assert.equal(admin.scope, "all");
+    assert.ok(admin.priority.every((task) => task.bucket === "recent"));
+    assert.deepEqual(sequence((await tasks(actors.managerLido)).priority), [
+      "conversation:C1",
+      "conversation:C4",
+      "lead:L5",
+      "lead:L1",
+      "lead:L2",
+      "lead:L7",
+    ]);
+    assert.deepEqual(sequence((await tasks(actors.agentA)).priority), [
+      "conversation:C1",
+      "conversation:C4",
+      "lead:L2",
+    ]);
+    assert.equal((await tasks(actors.agentA)).scope, "own");
+    assert.deepEqual(sequence((await tasks(actors.agentB)).priority), [
+      "conversation:C3",
+      "lead:L7",
+    ]);
 
-    const title = (id) => admin.find((task) => task.id === id)?.title;
+    const title = (id) => admin.priority.find((task) => task.id === id)?.title;
     assert.equal(title(conversations.C1), "合成客戶甲");
     assert.equal(title(conversations.C5), "61234567");
     assert.equal(title(conversations.C3), "WhatsApp 客戶");
     assert.equal(title(leads.L1), "未命名客戶");
-    for (const task of admin)
+    for (const task of admin.priority)
       assert.ok(Number.isFinite(Date.parse(task.waitingSince)), task.waitingSince);
 
     for (let n = 0; n < 12; n += 1) await addLead("new", null, 210);
-    const capped = await tasks(actors.admin);
-    assert.equal(capped.length, 10);
-    assert.deepEqual(sequence(capped.slice(0, 3)), ["conversation:C1", "lead:L1", "lead:L2"]);
-    assert.ok(capped.slice(3).every((task) => task.kind === "lead"));
-    assert.ok(capped.every((task) => task.bucket === "recent"));
+    const expanded = await tasks(actors.admin);
+    assert.equal(expanded.priority.length, 20);
+    assert.equal(expanded.backlog.length, 0);
+    assert.ok(expanded.priority.every((task) => task.bucket === "recent"));
   });
 });
 
-test("today's tasks place recent work ahead of the older backlog", async () => {
+test("daily tasks place older backlog separately from priority work", async () => {
   await withSeed(async ({ actors }) => {
     const before = await tasks(actors.admin);
     const oldLead = await addLead("new", null, 60 * 30);
@@ -321,20 +412,54 @@ test("today's tasks place recent work ahead of the older backlog", async () => {
     ).id;
 
     const actual = await tasks(actors.admin);
-    assert.equal(actual.length, before.length + 3);
-    assert.equal(actual.find((task) => task.id === regularLead)?.bucket, "recent");
+    assert.equal(actual.priority.length, before.priority.length + 1);
+    assert.ok(actual.priority.some((task) => task.id === regularLead));
     assert.deepEqual(
-      actual.filter((task) => task.bucket === "backlog").map((task) => task.id),
+      actual.backlog.map((task) => task.id),
       [oldConversation, oldLead],
     );
-    assert.ok(actual.slice(0, actual.length - 2).every((task) => task.bucket === "recent"));
+    assert.ok(actual.backlog.every((task) => task.bucket === "backlog"));
+    assert.ok(actual.priority.every((task) => task.bucket !== "backlog"));
   });
 });
 
-test("internal test records stay out of attention counts and today's tasks", async () => {
+test("urgent and backlog conversation counts match the reply window", async () => {
+  await withSeed(async ({ actors }) => {
+    const contact = async (name) =>
+      (await one("INSERT INTO crm_contacts (name) VALUES ($1) RETURNING id", [name])).id;
+    const urgent = (
+      await one(
+        "INSERT INTO whatsapp_conversations (contact_id, status, assigned_agent_id) VALUES ($1,'open',$2) RETURNING id",
+        [await contact("緊急客戶"), actors.agentA.staffId],
+      )
+    ).id;
+    const backlog = (
+      await one(
+        "INSERT INTO whatsapp_conversations (contact_id, status, assigned_agent_id) VALUES ($1,'open',$2) RETURNING id",
+        [await contact("積壓客戶"), actors.agentA.staffId],
+      )
+    ).id;
+    await addMessage(urgent, "inbound", 23 * 60);
+    await addMessage(backlog, "inbound", 30 * 60);
+    const result = await counts(actors.admin);
+    assert.equal(result.urgentConversations, 1);
+    assert.equal(result.backlogConversations, 1);
+    const daily = await tasks(actors.admin);
+    assert.equal(daily.priority.find((task) => task.id === urgent)?.bucket, "urgent");
+    assert.equal(daily.backlog.find((task) => task.id === backlog)?.bucket, "backlog");
+    const urgentPage = await readConversationPage({ status: "urgent" }, actors.admin);
+    assert.equal(urgentPage.total, 1);
+    assert.equal(urgentPage.rows[0].id, urgent);
+    const backlogPage = await readConversationPage({ status: "backlog" }, actors.admin);
+    assert.equal(backlogPage.total, 1);
+    assert.equal(backlogPage.rows[0].id, backlog);
+  });
+});
+
+test("internal test records stay out of attention counts and daily tasks", async () => {
   await withSeed(async ({ actors }) => {
     const beforeCounts = await counts(actors.admin);
-    const beforeTasks = await tasks(actors.admin);
+    const beforeTasks = await allTaskIds(actors.admin);
     const contact = async (name, tags = "{}") =>
       (
         await one(
@@ -365,9 +490,92 @@ test("internal test records stay out of attention counts and today's tasks", asy
     await addMessage(testConversation, "inbound", 15);
 
     assert.deepEqual(await counts(actors.admin), beforeCounts);
-    assert.deepEqual(
-      (await tasks(actors.admin)).map((task) => task.id),
-      beforeTasks.map((task) => task.id),
+    assert.deepEqual(await allTaskIds(actors.admin), beforeTasks);
+
+    // The inbox default and awaiting filter exclude the same internal test conversation.
+    assert.equal((await readConversationPage({}, actors.admin)).total, 6);
+    assert.equal((await readConversationPage({ status: "awaiting" }, actors.admin)).total, 4);
+    assert.equal((await readConversationPage({ quality: "show" }, actors.admin)).total, 7);
+    const shown = await readConversationPage({ quality: "show" }, actors.admin);
+    assert.equal(
+      shown.rows.find((row) => row.id === testConversation)?.internal_test_contact,
+      true,
     );
+  });
+});
+
+test("pending actionable handoffs are counted for their staff member and appear as daily tasks", async () => {
+  await withSeed(async ({ actors, conversations }) => {
+    const { id: inquiryId } = await one(
+      "INSERT INTO inquiries (conversation_id, source, status, name) VALUES ($1, 'whatsapp', 'open', '合成') RETURNING id",
+      [conversations.C1],
+    );
+    const { id: activationId } = await one(
+      "INSERT INTO whatsapp_enquiry_activations (id) VALUES (gen_random_uuid()) RETURNING id",
+    );
+    await run(
+      "UPDATE whatsapp_conversations SET assignment_version=1, confirmed_staff_id=$2, assigned_agent_id=$2, channel_id='test-channel' WHERE id=$1",
+      [conversations.C1, actors.agentA.staffId],
+    );
+    await run(
+      "INSERT INTO whatsapp_staff_channels (staff_id, channel_id, eligible) VALUES ($1, 'test-channel', true)",
+      [actors.agentA.staffId],
+    );
+    const { id: notificationId } = await one(
+      `INSERT INTO staff_notification_intents
+        (inquiry_id, conversation_id, recipient_staff_id, assignment_version, activation_generation, purpose, acknowledgement_required, work_state)
+       VALUES ($1, $2, $3, 1, $4, 'action_required', true, 'pending') RETURNING id`,
+      [inquiryId, conversations.C1, actors.agentA.staffId, activationId],
+    );
+    assert.equal((await counts(actors.agentA)).awaitingHandoff, 1);
+    assert.equal((await counts(actors.admin)).awaitingHandoff, 0);
+    const handoffPage = await readConversationPage({ status: "handoff" }, actors.agentA);
+    assert.equal(handoffPage.total, 1);
+    assert.equal(handoffPage.rows[0].id, conversations.C1);
+    assert.equal(handoffPage.rows[0].handoff_state, "pending");
+    assert.equal((await readConversationPage({ status: "handoff" }, actors.admin)).total, 0);
+    const agentDaily = await tasks(actors.agentA);
+    const handoff = agentDaily.priority.find((task) => task.kind === "handoff");
+    assert.equal(handoff?.id, notificationId);
+    assert.equal(handoff?.conversationId, conversations.C1);
+    assert.equal(handoff?.inquiryId, inquiryId);
+    await run("UPDATE staff_notification_intents SET work_state='acknowledged' WHERE id=$1", [
+      notificationId,
+    ]);
+    assert.equal((await counts(actors.agentA)).awaitingHandoff, 0);
+    assert.equal((await readConversationPage({ status: "handoff" }, actors.agentA)).total, 0);
+    assert.equal(
+      (await tasks(actors.agentA)).priority.some((task) => task.kind === "handoff"),
+      false,
+    );
+  });
+});
+
+test("due follow-ups count distinct leads and surface as daily follow-up tasks", async () => {
+  await withSeed(async ({ actors, leads }) => {
+    await run(
+      "INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at) VALUES ($1, $2, 'follow_up', '致電確認', now() - interval '1 hour')",
+      [leads.L1, actors.agentA.staffId],
+    );
+    // Notes and future-due activities are not today's follow-ups.
+    await run(
+      "INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at) VALUES ($1, $2, 'note', '備註', now() - interval '1 hour')",
+      [leads.L2, actors.agentA.staffId],
+    );
+    await run(
+      "INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at) VALUES ($1, $2, 'follow_up', '明日再問', now() + interval '30 hours')",
+      [leads.L1, actors.agentA.staffId],
+    );
+    assert.equal((await counts(actors.admin)).todayFollowups, 1);
+    assert.equal((await counts(actors.agentA)).todayFollowups, 0);
+    const adminDaily = await tasks(actors.admin);
+    const due = adminDaily.priority.find((task) => task.kind === "follow_up");
+    assert.equal(due?.leadId, leads.L1);
+    assert.equal(due?.detail, "今日跟進：致電確認");
+    await run(
+      "UPDATE crm_activities SET completed_at = now() WHERE lead_id = $1 AND activity_type = 'follow_up' AND due_at < now()",
+      [leads.L1],
+    );
+    assert.equal((await counts(actors.admin)).todayFollowups, 0);
   });
 });

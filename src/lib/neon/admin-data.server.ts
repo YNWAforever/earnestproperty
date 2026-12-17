@@ -22,6 +22,13 @@ import type { StaffAccess } from "./auth.server";
 import { staffPhoneSql } from "./staff-phone-sql";
 import { markedContactSql } from "./lead-quality-sql";
 import { internalTestContactSql, internalTestLeadSql } from "./lead-test-data-sql";
+import { compareDailyTasks, URGENT_REPLY_MS, waitingBucket } from "../admin/daily-work";
+import {
+  actionableHandoffConditionsSql,
+  conversationAwaitingHumanReplySql,
+  conversationWaitingSinceSql,
+  todayFollowupCutoffSql,
+} from "./conversation-work-sql";
 import {
   decideAgentProfileMutation,
   type AgentProfileIdentityInput,
@@ -48,6 +55,7 @@ import type {
   AdminConversationAiAssist,
   AdminConversationRow,
   AdminConversationUpdateInput,
+  AdminDailyTasks,
   AdminFaqInput,
   AdminLeadActivityInput,
   AdminLeadRow,
@@ -56,6 +64,7 @@ import type {
   AdminTransactionFiltersInput,
   AdminTransactionInput,
   AdminTransactionRow,
+  AdminTodayTask,
   AdminAudiencePreview,
   AdminAiKnowledgeRebuildResult,
   AdminAiKnowledgeStatus,
@@ -1050,38 +1059,68 @@ export async function getAdminOverview(actor: StaffAccess) {
 }
 
 /**
- * Waiting work for the nav badges, in one read-only statement. $1 is the caller's staff id and
- * $2 is agentScope(actor): conversations follow the inbox rule (an agent's own, and only what
- * wa_can_read_conversation allows), leads follow the leads list rule (an agent's own).
- * - unanswered: an open conversation whose latest message is inbound;
+ * Waiting work for the nav badges, overview workbench, and inbox chips, in one read-only
+ * statement. $1 is the caller's staff id and $2 is agentScope(actor): conversations follow the
+ * inbox rule (an agent's own, and only what wa_can_read_conversation allows), leads follow the
+ * leads list rule (an agent's own).
+ * - unanswered: a conversation awaiting a system-recorded human reply, using the same rule as
+ *   the inbox (an active WhatsApp enquiry without first_human_response_at wins over last speaker);
+ * - urgent/backlog: awaiting conversations with under 2h left / over 24h waited;
  * - unassigned: an open lead with no assignee (always 0 for an agent);
  * - stale new: a `new` lead with no activity of any kind for 2 hours;
  * - leads needing attention: distinct open leads that are unassigned OR stale new, so the
- *   客戶查詢 badge never counts one lead twice.
+ *   客戶查詢 badge never counts one lead twice;
+ * - awaiting handoff: the signed-in staff member's actionable unacknowledged handoffs;
+ * - today followups: open leads with an uncompleted non-note activity due by the end of today
+ *   in Hong Kong (including overdue).
  */
 export async function getAdminAttentionCounts(actor: StaffAccess) {
   if (!actor) throw new Response("Forbidden", { status: 403 });
   const rows = await queryRows(
-    `SELECT
-       (SELECT count(*)::int
-          FROM whatsapp_conversations w
-          LEFT JOIN crm_contacts c ON c.id = w.contact_id
-          JOIN LATERAL (
-            SELECT m.direction FROM whatsapp_messages m
-            WHERE m.conversation_id = w.id
-            ORDER BY m.created_at DESC, m.id DESC LIMIT 1
-          ) latest ON latest.direction = 'inbound'
-         WHERE w.status = 'open'
-           AND ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
-           AND wa_can_read_conversation($1::uuid, w.id)
-           AND NOT ${staffPhoneSql("c.phone")}
-           AND NOT ${markedContactSql("w.contact_id")}
-           AND NOT ${internalTestContactSql("c")}) AS unanswered_conversations,
+    `WITH awaiting AS (
+       SELECT w.id, ${conversationWaitingSinceSql("w")} AS waiting_since
+       FROM whatsapp_conversations w
+       LEFT JOIN crm_contacts c ON c.id = w.contact_id
+       WHERE ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
+         AND wa_can_read_conversation($1::uuid, w.id)
+         AND NOT ${staffPhoneSql("c.phone")}
+         AND NOT ${markedContactSql("w.contact_id")}
+         AND NOT ${internalTestContactSql("c")}
+         AND ${conversationAwaitingHumanReplySql("w")}
+     )
+     SELECT
+       (SELECT count(*)::int FROM awaiting) AS unanswered_conversations,
+       (SELECT count(*)::int FROM awaiting
+         WHERE waiting_since <= now() - interval '22 hours'
+           AND waiting_since > now() - interval '24 hours') AS urgent_conversations,
+       (SELECT count(*)::int FROM awaiting
+         WHERE waiting_since <= now() - interval '24 hours') AS backlog_conversations,
        count(*) FILTER (WHERE open_leads.unassigned)::int AS unassigned_leads,
        count(*) FILTER (WHERE open_leads.stale_new)::int AS stale_new_leads,
        count(*) FILTER (WHERE open_leads.unassigned OR open_leads.stale_new)::int AS leads_needing_attention,
        CASE WHEN $3::boolean THEN (SELECT count(*)::int FROM crm_contact_identity_reviews
-         WHERE status = 'open') ELSE 0 END AS identity_reviews_open
+         WHERE status = 'open') ELSE 0 END AS identity_reviews_open,
+       (SELECT count(*)::int
+          FROM staff_notification_intents handoff_n
+          JOIN inquiries handoff_i ON handoff_i.id = handoff_n.inquiry_id
+          JOIN whatsapp_conversations handoff_w ON handoff_w.id = handoff_n.conversation_id
+         WHERE handoff_n.recipient_staff_id = $1::uuid
+           AND ${actionableHandoffConditionsSql({
+             w: "handoff_w",
+             n: "handoff_n",
+             i: "handoff_i",
+           })}) AS awaiting_handoff,
+       (SELECT count(DISTINCT l.id)::int
+          FROM crm_leads l
+          LEFT JOIN crm_contacts c ON c.id = l.contact_id
+         WHERE l.stage NOT IN ('closed_won', 'closed_lost')
+           AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
+           AND l.quality IS NULL
+           AND NOT ${staffPhoneSql("c.phone")}
+           AND NOT ${internalTestLeadSql("l", "c")}
+           AND EXISTS(SELECT 1 FROM crm_activities a
+             WHERE a.lead_id = l.id AND a.completed_at IS NULL AND a.due_at IS NOT NULL
+               AND a.activity_type <> 'note' AND a.due_at < ${todayFollowupCutoffSql()})) AS today_followups
      FROM (
        SELECT l.assigned_agent_id IS NULL AS unassigned,
          l.stage = 'new' AND COALESCE(
@@ -1105,6 +1144,10 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
   const row = rows[0] ?? {};
   return {
     unansweredConversations: numberOrNull(row.unanswered_conversations) ?? 0,
+    urgentConversations: numberOrNull(row.urgent_conversations) ?? 0,
+    backlogConversations: numberOrNull(row.backlog_conversations) ?? 0,
+    awaitingHandoff: numberOrNull(row.awaiting_handoff) ?? 0,
+    todayFollowups: numberOrNull(row.today_followups) ?? 0,
     unassignedLeads: numberOrNull(row.unassigned_leads) ?? 0,
     staleNewLeads: numberOrNull(row.stale_new_leads) ?? 0,
     leadsNeedingAttention: numberOrNull(row.leads_needing_attention) ?? 0,
@@ -1114,64 +1157,162 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
 }
 
 /**
- * 今日待辦: the unanswered conversations and stale new leads of getAdminAttentionCounts, in the
- * same scope, excluding internal test records. Waiting within the last 24 hours comes first
- * (longest wait first within that bucket), then older backlog; at most 10. One read-only
- * statement.
+ * 今日待辦: the same waiting work as getAdminAttentionCounts in the same scope, plus actionable
+ * handoffs and due follow-ups. Returns priority and older backlog separately; rendering caps the
+ * lists, not the SQL (each source has a generous safety cap).
  */
-export async function getAdminTodayTasks(actor: StaffAccess) {
+export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDailyTasks> {
   if (!actor) throw new Response("Forbidden", { status: 403 });
-  const rows = await queryRows(
-    `SELECT kind, id, name, phone, waiting_since,
-       CASE WHEN waiting_since >= now() - interval '24 hours' THEN 'recent' ELSE 'backlog' END AS bucket
-     FROM (
-       SELECT 'conversation' AS kind, w.id, c.name, c.phone, latest.created_at AS waiting_since
+  const scope = agentScope(actor);
+  const conversationRows = await queryRows(
+    `SELECT w.id,
+         COALESCE(NULLIF(c.name,''), NULLIF(c.phone,''), 'WhatsApp 客戶') AS title,
+         ${conversationWaitingSinceSql("w")} AS waiting_since,
+         (SELECT li.public_listing_no FROM inquiries li
+           WHERE li.conversation_id = w.id AND li.source = 'whatsapp'
+             AND li.status NOT IN ('closed','resolved','spam')
+           ORDER BY li.created_at DESC LIMIT 1) AS listing_no
        FROM whatsapp_conversations w
-       JOIN LATERAL (
-         SELECT m.direction, m.created_at FROM whatsapp_messages m
-         WHERE m.conversation_id = w.id
-         ORDER BY m.created_at DESC, m.id DESC LIMIT 1
-       ) latest ON latest.direction = 'inbound'
        LEFT JOIN crm_contacts c ON c.id = w.contact_id
-       WHERE w.status = 'open'
-         AND ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
+       WHERE ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
          AND wa_can_read_conversation($1::uuid, w.id)
          AND NOT ${staffPhoneSql("c.phone")}
          AND NOT ${markedContactSql("w.contact_id")}
          AND NOT ${internalTestContactSql("c")}
-       UNION ALL
-       SELECT 'lead' AS kind, l.id, c.name, c.phone,
-         COALESCE(la.last_activity_at, l.created_at) AS waiting_since
+         AND ${conversationAwaitingHumanReplySql("w")}
+       ORDER BY waiting_since ASC NULLS LAST, w.id ASC
+       LIMIT 300`,
+    [actor.staffId, scope],
+  );
+  const leadRows = await queryRows(
+    `SELECT l.id,
+         COALESCE(NULLIF(c.name,''), NULLIF(c.phone,''), '未命名客戶') AS title,
+         COALESCE(la.last_activity_at, l.created_at) AS waiting_since,
+         CASE WHEN l.assigned_agent_id IS NULL THEN '未指派' ELSE '逾 2 小時未跟進' END AS detail
        FROM crm_leads l
        LEFT JOIN crm_contacts c ON c.id = l.contact_id
        LEFT JOIN LATERAL (
          SELECT max(a.created_at) AS last_activity_at FROM crm_activities a WHERE a.lead_id = l.id
        ) la ON true
-       WHERE l.stage = 'new'
-         AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
-         AND COALESCE(la.last_activity_at, l.created_at) <= now() - interval '2 hours'
-         AND NOT ${staffPhoneSql("c.phone")}
+       WHERE l.stage NOT IN ('closed_won', 'closed_lost')
+         AND ($1::uuid IS NULL OR l.assigned_agent_id = $1::uuid)
          AND l.quality IS NULL
+         AND NOT ${staffPhoneSql("c.phone")}
          AND NOT ${internalTestLeadSql("l", "c")}
-     ) t
-     ORDER BY CASE WHEN waiting_since >= now() - interval '24 hours' THEN 0 ELSE 1 END,
-       waiting_since ASC, kind ASC, id ASC
-     LIMIT 10`,
-    [actor.staffId, agentScope(actor)],
+         AND (l.assigned_agent_id IS NULL OR (l.stage = 'new'
+           AND COALESCE(la.last_activity_at, l.created_at) <= now() - interval '2 hours'))
+       ORDER BY waiting_since ASC, l.id ASC
+       LIMIT 200`,
+    [scope],
   );
-  return rows.map((row) => {
-    const kind = row.kind === "lead" ? ("lead" as const) : ("conversation" as const);
-    return {
-      kind,
+  const followupRows = await queryRows(
+    `WITH due AS (
+         SELECT DISTINCT ON (l.id)
+           a.id AS activity_id, l.id AS lead_id, a.body, a.due_at,
+           COALESCE(NULLIF(c.name,''), NULLIF(c.phone,''), '未命名客戶') AS title
+         FROM crm_activities a
+         JOIN crm_leads l ON l.id = a.lead_id
+         LEFT JOIN crm_contacts c ON c.id = l.contact_id
+         WHERE a.completed_at IS NULL AND a.due_at IS NOT NULL AND a.activity_type <> 'note'
+           AND a.due_at < ${todayFollowupCutoffSql()}
+           AND l.stage NOT IN ('closed_won', 'closed_lost')
+           AND ($1::uuid IS NULL OR l.assigned_agent_id = $1::uuid)
+           AND l.quality IS NULL
+           AND NOT ${staffPhoneSql("c.phone")}
+           AND NOT ${internalTestLeadSql("l", "c")}
+         ORDER BY l.id, a.due_at ASC, a.created_at ASC, a.id ASC
+       )
+       SELECT activity_id, lead_id, title, body, due_at
+       FROM due ORDER BY due_at ASC, activity_id ASC LIMIT 200`,
+    [scope],
+  );
+  const handoffRows = await queryRows(
+    `SELECT n.id AS notification_id, n.inquiry_id, n.conversation_id, n.created_at,
+         i.public_listing_no,
+         COALESCE(NULLIF(c.name,''), NULLIF(i.public_listing_no,''), 'WhatsApp 查詢') AS title
+       FROM staff_notification_intents n
+       JOIN inquiries i ON i.id = n.inquiry_id
+       JOIN whatsapp_conversations w ON w.id = n.conversation_id
+       LEFT JOIN crm_contacts c ON c.id = w.contact_id
+       WHERE n.recipient_staff_id = $1::uuid
+         AND ${actionableHandoffConditionsSql({ w: "w", n: "n", i: "i" })}
+       ORDER BY n.created_at ASC, n.id ASC
+       LIMIT 100`,
+    [actor.staffId],
+  );
+  const now = new Date();
+  const tasks: AdminTodayTask[] = [];
+  for (const row of conversationRows) {
+    const waitingSince = dateOrNull(row.waiting_since) ?? "";
+    const listing = stringOrNull(row.listing_no);
+    tasks.push({
+      kind: "conversation",
       id: String(row.id),
-      bucket: row.bucket === "backlog" ? ("backlog" as const) : ("recent" as const),
-      title:
-        stringOrNull(row.name)?.trim() ||
-        stringOrNull(row.phone)?.trim() ||
-        (kind === "lead" ? "未命名客戶" : "WhatsApp 客戶"),
-      waitingSince: dateOrNull(row.waiting_since) ?? "",
-    };
-  });
+      conversationId: String(row.id),
+      title: stringOrNull(row.title)?.trim() || "WhatsApp 客戶",
+      waitingSince,
+      bucket: waitingBucket(waitingSince, now),
+      detail: listing ? `樓盤 ${listing}` : null,
+    });
+  }
+  for (const row of leadRows) {
+    const waitingSince = dateOrNull(row.waiting_since) ?? "";
+    tasks.push({
+      kind: "lead",
+      id: String(row.id),
+      leadId: String(row.id),
+      title: stringOrNull(row.title)?.trim() || "未命名客戶",
+      waitingSince,
+      bucket: waitingBucket(waitingSince, now),
+      detail: stringOrNull(row.detail),
+    });
+  }
+  for (const row of followupRows) {
+    const due = dateOrNull(row.due_at) ?? "";
+    const dueMs = Date.parse(due);
+    const dueSoon = Number.isFinite(dueMs) && dueMs <= now.getTime() + URGENT_REPLY_MS;
+    const body = stringOrNull(row.body)?.trim();
+    tasks.push({
+      kind: "follow_up",
+      id: String(row.activity_id),
+      leadId: String(row.lead_id),
+      title: stringOrNull(row.title)?.trim() || "未命名客戶",
+      waitingSince: due,
+      bucket: dueSoon ? "urgent" : "recent",
+      detail: body ? `今日跟進：${body}` : "今日跟進到期",
+    });
+  }
+  for (const row of handoffRows) {
+    const waitingSince = dateOrNull(row.created_at) ?? "";
+    const listing = stringOrNull(row.public_listing_no);
+    tasks.push({
+      kind: "handoff",
+      id: String(row.notification_id),
+      notificationId: String(row.notification_id),
+      conversationId: String(row.conversation_id),
+      inquiryId: String(row.inquiry_id),
+      title: stringOrNull(row.title)?.trim() || "WhatsApp 查詢",
+      waitingSince,
+      bucket: waitingBucket(waitingSince, now),
+      detail: listing ? `樓盤 ${listing} · 待確認接手` : "已指派，待確認接手",
+    });
+  }
+  const priority = tasks.filter((task) => task.bucket !== "backlog").sort(compareDailyTasks);
+  const backlog = tasks
+    .filter((task) => task.bucket === "backlog")
+    .sort((a, b) => {
+      const at = Date.parse(a.waitingSince);
+      const bt = Date.parse(b.waitingSince);
+      if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return at - bt;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+  return {
+    priority,
+    backlog,
+    backlogTotal: backlog.length,
+    checkedAt: now.toISOString(),
+    scope: scope ? "own" : "all",
+  };
 }
 
 export async function listAdminListings(input: AdminListingInput = {}, actor?: StaffAccess) {

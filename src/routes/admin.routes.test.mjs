@@ -127,7 +127,7 @@ test("Overview reads operational sources independently without polling", () => {
 
   for (const source of [
     "fetchAdminOverview",
-    "fetchAdminTodayTasks",
+    "fetchAdminDailyTasks",
     "listAdminTeam",
     "fetchOperationsHealth",
     "fetchOperationsAudit",

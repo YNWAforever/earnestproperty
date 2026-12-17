@@ -10,6 +10,13 @@ import { identityReviewOpenSql } from "../woztell/identity-review-sql.ts";
 import { cmsRowVersionSql } from "./cms-row-version.ts";
 import { staffPhoneSql } from "./staff-phone-sql.ts";
 import { markedContactSql } from "./lead-quality-sql.ts";
+import { internalTestContactSql } from "./lead-test-data-sql.ts";
+import {
+  conversationAwaitingHumanReplySql,
+  conversationWaitingSinceSql,
+  internalTestConversationSql,
+  myHandoffStateSql,
+} from "./conversation-work-sql.ts";
 const CMS_TABLES = {
   estates: "estates",
   articles: "articles",
@@ -51,6 +58,9 @@ export function buildAdminPageQuery(
         c.name,c.phone,c.opted_out_whatsapp,m.text AS last_text,m.direction AS last_direction,
         ${staffPhoneSql("c.phone")} AS staff_phone,
         ${markedContactSql("w.contact_id")} AS marked_lead,
+        ${conversationWaitingSinceSql("w")} AS waiting_since,
+        ${internalTestContactSql("c")} AS internal_test_contact,
+        ${myHandoffStateSql("w", own)} AS handoff_state,
         COALESCE(w.last_message_at,w.created_at) AS page_at,
         COALESCE(NULLIF(c.name,''),NULLIF(c.phone,''),'WhatsApp 客戶') AS customer_display_name,
         i.public_listing_no,COALESCE(rl.source,i.placement_source,'unknown') AS source_label,
@@ -58,12 +68,7 @@ export function buildAdminPageQuery(
         COALESCE(NULLIF(requested.name_zh,''),NULLIF(requested.name_en,'')) AS requested_staff_name,
         CASE WHEN wa_can_reply_enquiry(${own}::uuid,i.id) THEN
           COALESCE(NULLIF(owner.name_zh,''),NULLIF(owner.name_en,'')) END AS confirmed_owner_name,
-        CASE WHEN EXISTS(SELECT 1 FROM inquiries active_i WHERE active_i.conversation_id=w.id
-          AND active_i.source='whatsapp' AND active_i.status NOT IN ('closed','resolved','spam'))
-          THEN EXISTS(SELECT 1 FROM inquiries awaiting_i WHERE awaiting_i.conversation_id=w.id
-            AND awaiting_i.source='whatsapp' AND awaiting_i.status NOT IN ('closed','resolved','spam')
-            AND awaiting_i.first_human_response_at IS NULL)
-          ELSE COALESCE(m.direction::text='inbound',false) END AS awaiting_human_response,
+        ${conversationAwaitingHumanReplySql("w")} AS awaiting_human_response,
         EXISTS(SELECT 1 FROM inquiries review_i WHERE review_i.conversation_id=w.id
           AND review_i.source='whatsapp' AND review_i.status NOT IN ('closed','resolved','spam')
           AND (review_i.association_review OR review_i.provider_thread_review)) AS association_review,
@@ -74,7 +79,7 @@ export function buildAdminPageQuery(
           AND idr.reason='whatsapp_identity_conflict' AND idr.status='open' LIMIT 1) AS identity_review_id,
         CASE WHEN ${identityReviewOpenSql("w.id")} THEN 'review'
           WHEN i.association_review OR i.provider_thread_review THEN 'review'
-          WHEN i.id IS NOT NULL AND i.first_human_response_at IS NULL THEN 'reply'
+          WHEN ${conversationAwaitingHumanReplySql("w")} THEN 'reply'
           WHEN w.assigned_agent_id IS NULL THEN 'triage'
           ELSE 'follow_up' END AS next_action,
         jsonb_build_object('canReply',COALESCE(wa_can_reply_enquiry(${own}::uuid,i.id),false),
@@ -129,11 +134,24 @@ export function buildAdminPageQuery(
   equal("source", input.source);
   equal("scope", input.scope);
   if (input.resource === "conversations") {
+    const notInternalTest = "(row->>'internal_test_contact')::boolean IS NOT TRUE";
     if (input.status === "awaiting")
-      filters.push("(row->>'awaiting_human_response')::boolean IS TRUE");
+      filters.push(`(row->>'awaiting_human_response')::boolean IS TRUE AND ${notInternalTest}`);
+    else if (input.status === "urgent")
+      filters.push(
+        `(row->>'awaiting_human_response')::boolean IS TRUE AND ${notInternalTest}
+          AND (row->>'waiting_since')::timestamptz <= now() - interval '22 hours'
+          AND (row->>'waiting_since')::timestamptz > now() - interval '24 hours'`,
+      );
+    else if (input.status === "backlog")
+      filters.push(
+        `(row->>'awaiting_human_response')::boolean IS TRUE AND ${notInternalTest}
+          AND (row->>'waiting_since')::timestamptz <= now() - interval '24 hours'`,
+      );
+    else if (input.status === "handoff") filters.push("row->>'handoff_state' = 'pending'");
     else if (input.status === "attention")
       filters.push(
-        "((row->>'association_review')::boolean IS TRUE OR (row->>'awaiting_human_response')::boolean IS TRUE)",
+        `${notInternalTest} AND ((row->>'association_review')::boolean IS TRUE OR (row->>'awaiting_human_response')::boolean IS TRUE)`,
       );
     else if (input.status === "unassigned") filters.push("row->>'assigned_agent_id' IS NULL");
     else if (input.status === "mine") filters.push(`row->>'assigned_agent_id'=${own}::text`);
@@ -142,9 +160,15 @@ export function buildAdminPageQuery(
   if (input.staff === "hide") filters.push("(row->>'staff_phone')::boolean IS NOT TRUE");
   if (input.staff === "only") filters.push("(row->>'staff_phone')::boolean IS TRUE");
   if (input.resource === "conversations") {
-    // A conversation is hidden when every lead of its contact is marked 垃圾／測試.
-    if (input.quality === "hide") filters.push("(row->>'marked_lead')::boolean IS NOT TRUE");
-    if (input.quality === "only") filters.push("(row->>'marked_lead')::boolean IS TRUE");
+    // Hidden when every lead of its contact is marked 垃圾／測試, or it is an internal test contact.
+    if (input.quality === "hide")
+      filters.push(
+        "(row->>'marked_lead')::boolean IS NOT TRUE AND (row->>'internal_test_contact')::boolean IS NOT TRUE",
+      );
+    if (input.quality === "only")
+      filters.push(
+        "((row->>'marked_lead')::boolean IS TRUE OR (row->>'internal_test_contact')::boolean IS TRUE)",
+      );
   } else {
     if (input.quality === "hide") filters.push("row->>'quality' IS NULL");
     if (input.quality === "only") filters.push("row->>'quality' IS NOT NULL");
@@ -233,11 +257,12 @@ export function buildAdminPageQuery(
         ? ` AND ${fastStaffMatch}`
         : "";
   const fastMarkedMatch = markedContactSql("w.contact_id");
+  const fastInternalTestMatch = internalTestConversationSql("w");
   const fastQualityFilter =
     input.quality === "hide"
-      ? ` AND NOT ${fastMarkedMatch}`
+      ? ` AND NOT ${fastMarkedMatch} AND NOT ${fastInternalTestMatch}`
       : input.quality === "only"
-        ? ` AND ${fastMarkedMatch}`
+        ? ` AND (${fastMarkedMatch} OR ${fastInternalTestMatch})`
         : "";
   const statement = fastConversationPage
     ? `WITH scoped AS NOT MATERIALIZED (SELECT w.id,COALESCE(w.last_message_at,w.created_at) AS page_at FROM whatsapp_conversations w WHERE ${scope ? `w.assigned_agent_id=${own}::uuid AND ` : ""}wa_can_read_conversation(${own}::uuid,w.id)${fastStaffFilter}${fastQualityFilter}), page AS MATERIALIZED (SELECT id,page_at FROM scoped ${boundary} ORDER BY page_at DESC,id DESC LIMIT ${limit}), authorized AS NOT MATERIALIZED (${source}) SELECT COALESCE((SELECT jsonb_agg(row||jsonb_build_object('_cursor_at',to_char(page_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) ORDER BY page_at DESC,id DESC) FROM authorized),'[]'::jsonb) AS rows,(SELECT count(*)::int FROM scoped) AS total`

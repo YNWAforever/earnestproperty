@@ -12,6 +12,7 @@ import { NoLinkInboxSummary } from "@/components/admin/whatsapp/NoLinkInbox";
 import { EnquiryOnlyPanel } from "@/components/admin/whatsapp/EnquiryOnlyPanel";
 import { useStaffSession } from "@/components/admin/staff-session";
 import { adminAttentionIdentity, adminAttentionStore } from "@/components/admin/admin-attention";
+import { INBOX_PRIMARY_FILTERS, isInboxConversationStatus } from "@/lib/admin/daily-work";
 import { WhatsappAiSuggestions } from "@/components/admin/WhatsappAiSuggestions";
 import { mergeMessagePages } from "@/lib/neon/admin-pagination";
 import { WhatsappConsentDialog } from "@/components/admin/WhatsappConsentDialog";
@@ -24,6 +25,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AlertTriangle, History, MessageCircle, RefreshCw, Send } from "lucide-react";
@@ -105,6 +107,9 @@ const inboxStatusFilterOptions = [
   // Not a stored status -- derived from who spoke last. Listed first because it
   // is the only entry that answers "what do I have to do now".
   { value: "awaiting", label: "待回覆" },
+  { value: "urgent", label: "即將逾期" },
+  { value: "backlog", label: "歷史積壓" },
+  { value: "handoff", label: "待接手" },
   { value: "attention", label: "需處理" },
   { value: "mine", label: "我的對話" },
   { value: "unassigned", label: "未指派" },
@@ -173,7 +178,12 @@ function parseWhatsappSearch(search: Record<string, unknown>) {
   const query =
     typeof search.q === "number" && Number.isSafeInteger(search.q) ? String(search.q) : search.q;
   if (typeof query === "string" && query.trim()) result.q = query;
-  if (typeof search.status === "string" && search.status !== "all") result.status = search.status;
+  if (
+    typeof search.status === "string" &&
+    search.status !== "all" &&
+    isInboxConversationStatus(search.status)
+  )
+    result.status = search.status;
   // Staff/notification numbers are hidden unless asked for (see staff-phone-sql.ts).
   if (search.staff === "show" || search.staff === "only") result.staff = search.staff;
   // Conversations whose contact has only 垃圾／測試 leads are hidden unless asked for.
@@ -308,6 +318,14 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
   // once rather than up to a minute later. A poll never moves this key, so it adds no count read,
   // and the page's first load leaves the counts to the shell's own read.
   const attentionIdentity = adminAttentionIdentity(user?.id ?? null, staffSession);
+  const attentionSnapshot = useSyncExternalStore(
+    adminAttentionStore.subscribe,
+    adminAttentionStore.getSnapshot,
+    adminAttentionStore.getSnapshot,
+  );
+  const attentionCounts =
+    attentionSnapshot.identity === attentionIdentity ? attentionSnapshot.counts : null;
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const firstListLoadRef = useRef(true);
   useEffect(() => {
     if (handoffRefreshKey === null) return;
@@ -1111,22 +1129,6 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
     inboxStaff !== "hide" ||
     inboxQuality !== "hide";
 
-  // Counted over every loaded conversation rather than the filtered view: this
-  // is the number staff use to decide what to look at, so it must not change
-  // when they narrow the list to look at something else.
-  const awaitingCount = useMemo(
-    () =>
-      (rows ?? []).filter(
-        (row) =>
-          conversationAttention({
-            lastDirection: row.last_direction,
-            awaitingHumanResponse: row.awaiting_human_response,
-            lastInboundAt: row.last_inbound_at,
-          }).awaitingReply,
-      ).length,
-    [rows],
-  );
-
   const replyBody = selectedId ? (replyDrafts[selectedId] ?? "") : "";
   const setReplyBody = useCallback((value: string) => {
     const id = selectedIdRef.current;
@@ -1267,51 +1269,111 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
                 </details>
               ) : null}
               <div className="space-y-3">
+                <Input
+                  value={queryDraft}
+                  onChange={(event) => setQueryDraft(event.target.value)}
+                  onCompositionStart={() => {
+                    queryCompositionActive.current = true;
+                    setQueryIsComposing(true);
+                  }}
+                  onCompositionEnd={(event) => {
+                    queryCompositionActive.current = false;
+                    setQueryDraft(event.currentTarget.value);
+                    setQueryIsComposing(false);
+                  }}
+                  placeholder="搜尋客戶、電話、樓盤編號或訊息"
+                  aria-label="搜尋 WhatsApp 對話"
+                  className="h-11 w-full lg:h-9"
+                />
+                <div
+                  role="group"
+                  aria-label="快速篩選"
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  {INBOX_PRIMARY_FILTERS.map((filter) => {
+                    const active =
+                      filter.value === "all" ? inboxStatus === "all" : inboxStatus === filter.value;
+                    const count =
+                      filter.value === "awaiting"
+                        ? attentionCounts?.unansweredConversations
+                        : filter.value === "handoff"
+                          ? attentionCounts?.awaitingHandoff
+                          : filter.value === "backlog"
+                            ? attentionCounts?.backlogConversations
+                            : undefined;
+                    return (
+                      <Button
+                        key={filter.value}
+                        type="button"
+                        size="sm"
+                        variant={active ? "default" : "outline"}
+                        aria-pressed={active}
+                        className="h-11 lg:h-9"
+                        onClick={() =>
+                          setWhatsappSearch({
+                            status: filter.value === "all" ? undefined : filter.value,
+                          })
+                        }
+                      >
+                        {filter.label}
+                        {typeof count === "number" ? (
+                          <>
+                            {" "}
+                            <span className="tabular-nums">{count}</span>
+                          </>
+                        ) : null}
+                      </Button>
+                    );
+                  })}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-expanded={showMoreFilters}
+                    aria-controls="inbox-more-filters"
+                    className="h-11 lg:h-9"
+                    onClick={() => setShowMoreFilters((open) => !open)}
+                  >
+                    {showMoreFilters ? "收合篩選" : "更多篩選"}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  「待回覆」只計系統未見經 WOZTELL 發出的人手回覆；私人
+                  WhatsApp／電話跟進請記錄在客戶查詢。
+                </p>
+                {showMoreFilters ? (
+                  <div id="inbox-more-filters" className="grid gap-2 sm:grid-cols-3">
+                    <AdminStatusSelect
+                      ariaLabel="按對話狀態篩選"
+                      value={inboxStatus}
+                      options={inboxStatusFilterOptions}
+                      onChange={(value) =>
+                        setWhatsappSearch({ status: value === "all" ? undefined : value })
+                      }
+                    />
+                    <AdminStatusSelect
+                      ariaLabel="同事號碼篩選"
+                      value={inboxStaff}
+                      options={staffPhoneFilterOptions}
+                      onChange={(value) =>
+                        setWhatsappSearch({
+                          staff: value === "hide" ? undefined : (value as StaffPhoneFilter),
+                        })
+                      }
+                    />
+                    <AdminStatusSelect
+                      ariaLabel="垃圾／測試篩選"
+                      value={inboxQuality}
+                      options={leadQualityFilterOptions}
+                      onChange={(value) =>
+                        setWhatsappSearch({
+                          quality: value === "hide" ? undefined : (value as LeadQualityFilter),
+                        })
+                      }
+                    />
+                  </div>
+                ) : null}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    value={queryDraft}
-                    onChange={(event) => setQueryDraft(event.target.value)}
-                    onCompositionStart={() => {
-                      queryCompositionActive.current = true;
-                      setQueryIsComposing(true);
-                    }}
-                    onCompositionEnd={(event) => {
-                      queryCompositionActive.current = false;
-                      setQueryDraft(event.currentTarget.value);
-                      setQueryIsComposing(false);
-                    }}
-                    placeholder="搜尋姓名、電話、樓盤或訊息"
-                    aria-label="搜尋 WhatsApp 對話"
-                    className="h-11 w-full lg:h-9"
-                  />
-                  <AdminStatusSelect
-                    ariaLabel="按對話狀態篩選"
-                    value={inboxStatus}
-                    options={inboxStatusFilterOptions}
-                    onChange={(value) =>
-                      setWhatsappSearch({ status: value === "all" ? undefined : value })
-                    }
-                  />
-                  <AdminStatusSelect
-                    ariaLabel="同事號碼篩選"
-                    value={inboxStaff}
-                    options={staffPhoneFilterOptions}
-                    onChange={(value) =>
-                      setWhatsappSearch({
-                        staff: value === "hide" ? undefined : (value as StaffPhoneFilter),
-                      })
-                    }
-                  />
-                  <AdminStatusSelect
-                    ariaLabel="垃圾／測試篩選"
-                    value={inboxQuality}
-                    options={leadQualityFilterOptions}
-                    onChange={(value) =>
-                      setWhatsappSearch({
-                        quality: value === "hide" ? undefined : (value as LeadQualityFilter),
-                      })
-                    }
-                  />
                   {/* Staff-facing wording: this used to read "WOZTELL_ENABLED: false",
                 which tells a non-technical agent neither what is wrong nor what
                 to do. The variable name stays in the title for support. */}
@@ -1333,8 +1395,6 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
                         ? "可用"
                         : "暫停（請聯絡技術支援）"}
                   </Badge>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
                   {listUpdatedAt ? (
                     <span className="text-xs text-muted-foreground">
                       最後更新 {formatClock(listUpdatedAt)}
@@ -1370,12 +1430,10 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
               <ConversationList
                 rows={filteredRows}
                 totalLoaded={listTotal}
-                awaitingCount={awaitingCount}
-                showingAwaitingOnly={inboxStatus === "awaiting"}
-                onShowAwaiting={() => setWhatsappSearch({ status: "awaiting" })}
                 hasFilters={hasInboxFilters}
                 onClearFilters={() => {
                   setQueryDraft("");
+                  setShowMoreFilters(false);
                   setWhatsappSearch({
                     q: undefined,
                     status: undefined,
@@ -1537,9 +1595,6 @@ function AdminWhatsappWorkspace({ identity }: { identity: string }) {
 function ConversationList({
   rows,
   totalLoaded,
-  awaitingCount,
-  showingAwaitingOnly,
-  onShowAwaiting,
   hasFilters,
   onClearFilters,
   selectedId,
@@ -1548,9 +1603,6 @@ function ConversationList({
 }: {
   rows: AdminConversationRow[] | null;
   totalLoaded: number;
-  awaitingCount: number;
-  showingAwaitingOnly: boolean;
-  onShowAwaiting: () => void;
   hasFilters: boolean;
   onClearFilters: () => void;
   selectedId: string | null;
@@ -1565,7 +1617,7 @@ function ConversationList({
           title={hasFilters ? "沒有符合條件的對話" : "未有 WhatsApp 對話"}
           description={
             hasFilters
-              ? "請調整搜尋字詞或狀態篩選。留意收件匣只載入最近 100 個對話。"
+              ? "請調整搜尋字詞或篩選，或清除篩選查看全部對話。"
               : "Woztell webhook 收到客戶訊息後會在這裡建立對話。"
           }
           action={
@@ -1582,22 +1634,6 @@ function ConversationList({
 
   return (
     <div className="divide-y">
-      {/* The one number staff need before anything else: how many people are
-          waiting on us. It doubles as the control that narrows the list to
-          them, because reading a count you then have to hunt through is barely
-          better than not having it. Hidden once that filter is already on --
-          at that point every visible row is one of these. */}
-      {awaitingCount > 0 && !showingAwaitingOnly ? (
-        <button
-          type="button"
-          onClick={onShowAwaiting}
-          className="flex w-full items-center gap-2 bg-amber-100 px-4 py-2.5 text-left text-sm font-semibold text-amber-950 transition hover:bg-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-amber-950/50 dark:text-amber-100 dark:hover:bg-amber-950/80"
-        >
-          <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>本頁 {awaitingCount} 個對話待回覆</span>
-          <span className="ml-auto text-xs font-medium underline">只看待回覆</span>
-        </button>
-      ) : null}
       {/* The inbox silently capped at 100 with no count anywhere, so a busy day
           looked identical to a quiet one and older conversations simply did not
           exist as far as the UI was concerned. */}
@@ -1685,6 +1721,14 @@ function ConversationList({
                 <Badge variant="outline" title="此客戶的查詢已全部標為垃圾／測試">
                   已標為垃圾／測試
                 </Badge>
+              ) : null}
+              {conversation.handoff_state === "pending" ? (
+                <Badge className="border-transparent bg-amber-600 text-white hover:bg-amber-600">
+                  待接手
+                </Badge>
+              ) : null}
+              {conversation.handoff_state === "acknowledged" ? (
+                <Badge variant="outline">已確認接手</Badge>
               ) : null}
 
               {/* Only worth showing while someone is actually waiting: on a

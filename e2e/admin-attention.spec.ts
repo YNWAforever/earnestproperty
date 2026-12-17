@@ -12,6 +12,11 @@ type AttentionCounts = {
   unassignedLeads: number;
   staleNewLeads: number;
   leadsNeedingAttention: number;
+  identityReviewsOpen?: number;
+  urgentConversations?: number;
+  backlogConversations?: number;
+  awaitingHandoff?: number;
+  todayFollowups?: number;
 };
 type FixtureWindow = {
   noLinkFixture: {
@@ -703,4 +708,87 @@ test("a hung background list read is dropped after 30 s and the next tick reads 
   // ...so polling did not stall behind it: the next tick, a period after the first, reads again.
   await page.clock.runFor(POLL - 30_000);
   await expect.poll(() => listReads(page)).toBe(list + 2);
+});
+
+test("inbox quick filters are URL-backed, filter handoff work, and hold advanced filters", async ({
+  page,
+}) => {
+  await page.addInitScript(() => sessionStorage.setItem("no-link-fixture-handoff", "pending"));
+  await open(page);
+  await setFixture(page, {
+    attentionCounts: {
+      unansweredConversations: 2,
+      urgentConversations: 0,
+      backlogConversations: 1,
+      awaitingHandoff: 1,
+      todayFollowups: 0,
+      unassignedLeads: 0,
+      staleNewLeads: 0,
+      leadsNeedingAttention: 0,
+      identityReviewsOpen: 0,
+    },
+  });
+  await refreshButton(page).click();
+  const filters = page.getByRole("group", { name: "快速篩選", exact: true });
+  await expect(filters.getByRole("button", { name: "全部", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(filters.getByRole("button", { name: /^待回覆\s*2$/ })).toBeVisible();
+  await expect(filters.getByRole("button", { name: /^待接手\s*1$/ })).toBeVisible();
+  await expect(filters.getByRole("button", { name: /^歷史積壓\s*1$/ })).toBeVisible();
+
+  await filters.getByRole("button", { name: /^待接手\s*1$/ }).click();
+  await expect(page).toHaveURL((url) => url.searchParams.get("status") === "handoff");
+  await expect(listRow(page, "合成客戶甲")).toBeVisible();
+  await expect(listRow(page, "合成客戶乙")).toHaveCount(0);
+
+  await page.reload();
+  const reloadedFilters = page.getByRole("group", { name: "快速篩選", exact: true });
+  await expect(reloadedFilters.getByRole("button", { name: /^待接手/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(listRow(page, "合成客戶甲")).toBeVisible();
+  await expect(listRow(page, "合成客戶乙")).toHaveCount(0);
+
+  await reloadedFilters.getByRole("button", { name: /^歷史積壓/ }).click();
+  await expect(page).toHaveURL((url) => url.searchParams.get("status") === "backlog");
+  await expect(page.getByText("沒有符合條件的對話")).toBeVisible();
+
+  const more = reloadedFilters.getByRole("button", { name: "更多篩選", exact: true });
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  await expect(
+    reloadedFilters.getByRole("button", { name: "收合篩選", exact: true }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("combobox", { name: "按對話狀態篩選", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "同事號碼篩選", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "垃圾／測試篩選", exact: true })).toBeVisible();
+
+  await reloadedFilters.getByRole("button", { name: "全部", exact: true }).click();
+  await expect(page).not.toHaveURL(/status=/);
+  await expect(listRow(page, "合成客戶甲")).toBeVisible();
+  await expect(listRow(page, "合成客戶乙")).toBeVisible();
+});
+
+test.describe("mobile quick filters", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test("chips wrap without hiding the list or page overflow", async ({ page }) => {
+    await open(page);
+    await page
+      .getByRole("button", { name: "關閉", exact: true })
+      .filter({ visible: true })
+      .first()
+      .click();
+    const filters = page.getByRole("group", { name: "快速篩選", exact: true });
+    await expect(filters.getByRole("button", { name: /^待回覆/ })).toBeVisible();
+    await expect(filters.getByRole("button", { name: /^歷史積壓/ })).toBeVisible();
+    await filters.getByRole("button", { name: /^待回覆/ }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.get("status") === "awaiting");
+    await expect(listRow(page, "合成客戶甲")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  });
 });
