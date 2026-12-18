@@ -15,6 +15,8 @@ test("page input rejects invalid filters and clamps response size to 50", () => 
 test("share results filters are validated and only allowed on leads", () => {
   for (const filters of [
     { share: "someone" },
+    { privateRecorder: "direct" },
+    { privateRecorder: "00000000-0000-4000-8000-000000000001", share: "direct" },
     { outcome: "lost" },
     { outcome: "share", period: "year" },
     { period: "week" },
@@ -24,7 +26,12 @@ test("share results filters are validated and only allowed on leads", () => {
       /INVALID_ADMIN_PAGE/,
     );
   }
-  for (const filters of [{ share: "direct" }, { outcome: "won" }, { period: "all" }]) {
+  for (const filters of [
+    { share: "direct" },
+    { privateRecorder: "00000000-0000-4000-8000-000000000001" },
+    { outcome: "won" },
+    { period: "all" },
+  ]) {
     assert.throws(
       () => parseAdminPageInput({ resource: "contacts", ...filters }),
       /INVALID_ADMIN_PAGE/,

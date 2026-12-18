@@ -28,6 +28,9 @@ import {
   adminFaqSchema,
   adminLeadActivitySchema,
   adminLeadViewingSchema,
+  privateEnquirySchema,
+  type PrivateEnquiryInput,
+  type PrivateEnquiryResult,
   adminLeadUpdateSchema,
   adminMediaAssetUpdateSchema,
   adminPropertySchema,
@@ -1420,6 +1423,27 @@ const createAdminLeadActivityServer = createServerFn({ method: "POST" })
 export async function createAdminLeadActivity(options: { data: AdminLeadActivityInput }) {
   return callStaffServerFn(async () =>
     createAdminLeadActivityServer(await withStaffAuthHeaders(options)),
+  );
+}
+
+const recordPrivateEnquiryServer = createServerFn({ method: "POST" })
+  .inputValidator((data: PrivateEnquiryInput) => privateEnquirySchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager", "agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.recordPrivateEnquiry(data, staff);
+  });
+
+export async function recordPrivateEnquiry(
+  options: { data: PrivateEnquiryInput },
+  isCurrent?: () => boolean,
+): Promise<PrivateEnquiryResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => recordPrivateEnquiryServer(prepared),
+      isCurrent,
+    ),
   );
 }
 

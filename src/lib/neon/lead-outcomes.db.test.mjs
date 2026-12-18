@@ -14,7 +14,9 @@ const BASE = [
   "20260830160000_branches_entity.sql",
   "20261210160000_crm_lead_quality.sql",
   "20261129190000_inquiry_share_attribution.sql",
+  "20261216130000_share_channel_attribution.sql",
   "20261218130000_crm_lead_closed_won_at.sql",
+  "20261219090000_crm_private_enquiries.sql",
 ].map(sql);
 const SHIM = `
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS public_listing_no text;

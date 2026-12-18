@@ -1,4 +1,5 @@
 import "@tanstack/react-start/server-only";
+export { recordPrivateEnquiry } from "./private-enquiry.server.ts";
 import { conversationDeadline } from "@/lib/admin/ai-result-presentation";
 
 import {
@@ -27,6 +28,7 @@ import { followUpWrite, type FollowUpAction } from "../admin/follow-up-actions";
 import {
   DIRECT_SHARE_ROW_KEY,
   isShareResultsPeriod,
+  normalizePrivateResultsRows,
   normalizeShareResultsRows,
   type ShareResultRow,
   type ShareResultsData,
@@ -3056,7 +3058,7 @@ export async function listAdminLeads(actor?: StaffAccess): Promise<AdminLeadRow[
       c.phone,
       c.email,
       c.opt_in_whatsapp,
-      p.listing_no,
+      COALESCE(to_jsonb(l)->>'private_listing_no', p.listing_no) AS listing_no,
       p.title_zh AS property_title
     FROM crm_leads l
     LEFT JOIN crm_contacts c ON c.id = l.contact_id
@@ -3105,6 +3107,7 @@ export async function fetchAdminLead(id: string, actor?: StaffAccess) {
       c.opt_in_whatsapp,
       -- C-15: an enquiry about an unknown listing still shows the number it was about.
       COALESCE(
+        to_jsonb(l)->>'private_listing_no',
         p.listing_no,
         (SELECT i.public_listing_no FROM inquiries i
           WHERE i.crm_lead_id = l.id AND i.public_listing_no IS NOT NULL
@@ -5757,14 +5760,16 @@ export async function getShareResults(
   assertManager(actor);
   if (!isShareResultsPeriod(period)) throw new Response("Invalid period", { status: 400 });
   const rows = await queryRows<{
-    share_agent_id: string | null;
+    credited_staff_id: string | null;
+    is_private: boolean;
     name: string | null;
     share_enquiries: number;
     viewings: number;
     closed_won: number;
   }>(
     `WITH lead_flags AS (
-       SELECT l.share_agent_id,
+       SELECT COALESCE(l.private_recorded_by, l.share_agent_id) AS credited_staff_id,
+              l.private_recorded_by IS NOT NULL AS is_private,
               ${shareResultOutcomeSql(period, "share")} AS share_in_period,
               ${shareResultOutcomeSql(period, "viewing")} AS viewed_in_period,
               ${shareResultOutcomeSql(period, "won")} AS won_in_period
@@ -5772,28 +5777,30 @@ export async function getShareResults(
          LEFT JOIN crm_contacts c ON c.id = l.contact_id
         WHERE l.quality IS NULL
           AND NOT ${staffPhoneSql("c.phone")}
+          AND NOT ${internalTestLeadSql("l", "c")}
      )
-     SELECT f.share_agent_id::text AS share_agent_id,
+     SELECT f.credited_staff_id::text AS credited_staff_id, f.is_private,
             COALESCE(NULLIF(trim(s.name_zh), ''), NULLIF(trim(s.name_en), '')) AS name,
             count(*) FILTER (WHERE f.share_in_period)::int AS share_enquiries,
             count(*) FILTER (WHERE f.viewed_in_period)::int AS viewings,
             count(*) FILTER (WHERE f.won_in_period)::int AS closed_won
        FROM lead_flags f
-       LEFT JOIN staff_users s ON s.id = f.share_agent_id
-      GROUP BY f.share_agent_id, s.name_zh, s.name_en`,
+       LEFT JOIN staff_users s ON s.id = f.credited_staff_id
+      GROUP BY f.credited_staff_id, f.is_private, s.name_zh, s.name_en`,
   );
-  const mapped: ShareResultRow[] = rows.map((row) => ({
-    key: row.share_agent_id ?? DIRECT_SHARE_ROW_KEY,
-    staffId: row.share_agent_id,
+  const mapRow = (row: (typeof rows)[number]): ShareResultRow => ({
+    key: row.credited_staff_id ?? DIRECT_SHARE_ROW_KEY,
+    staffId: row.credited_staff_id,
     name: row.name ?? "",
     shareEnquiries: numberOrNull(row.share_enquiries) ?? 0,
     viewings: numberOrNull(row.viewings) ?? 0,
     closedWon: numberOrNull(row.closed_won) ?? 0,
-  }));
+  });
   return {
     period,
     generatedAt: new Date().toISOString(),
-    rows: normalizeShareResultsRows(mapped),
+    rows: normalizeShareResultsRows(rows.filter((row) => !row.is_private).map(mapRow)),
+    privateRows: normalizePrivateResultsRows(rows.filter((row) => row.is_private).map(mapRow)),
   };
 }
 

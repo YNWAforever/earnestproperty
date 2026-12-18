@@ -73,6 +73,7 @@ export type AdminPageInput = {
    */
   quality?: "hide" | "show" | "only";
   share?: string;
+  privateRecorder?: string;
   outcome?: ShareResultOutcome;
   period?: ShareResultsPeriod;
 };
@@ -115,6 +116,13 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
   if (input.staff != null && !["hide", "show", "only"].includes(input.staff)) invalid();
   if (input.quality != null && !["hide", "show", "only"].includes(input.quality)) invalid();
   if (input.share != null && !isShareResultKey(input.share)) invalid();
+  if (
+    input.privateRecorder != null &&
+    (typeof input.privateRecorder !== "string" ||
+      !uuid.test(input.privateRecorder) ||
+      input.share != null)
+  )
+    invalid();
   if (input.outcome != null && !isShareResultOutcome(input.outcome)) invalid();
   if (input.period != null && !isShareResultsPeriod(input.period)) invalid();
   if (input.outcome && input.period == null) input.period = "week";
@@ -141,6 +149,7 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
       "staff",
       "quality",
       "share",
+      "privateRecorder",
       "outcome",
       "period",
     ],
@@ -169,6 +178,7 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
     "staff",
     "quality",
     "share",
+    "privateRecorder",
     "outcome",
     "period",
   ])
