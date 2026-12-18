@@ -24,6 +24,8 @@ async function fixture(fn) {
       CREATE TABLE whatsapp_conversations(id uuid PRIMARY KEY,contact_id uuid,status text,
         assigned_agent_id uuid,last_message_at timestamptz,last_inbound_at timestamptz,
         created_at timestamptz,updated_at timestamptz);
+      CREATE TABLE conversation_work_acknowledgements(conversation_id uuid NOT NULL,
+        acknowledged_at timestamptz NOT NULL,undone_at timestamptz);
       CREATE TABLE whatsapp_messages(id uuid PRIMARY KEY,conversation_id uuid,text text,
         direction text,created_at timestamptz);
       CREATE TABLE inquiries(id uuid PRIMARY KEY,conversation_id uuid,source text,status text,
