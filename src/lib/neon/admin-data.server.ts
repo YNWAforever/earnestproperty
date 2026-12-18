@@ -69,6 +69,7 @@ import type {
   AdminDailyTasks,
   AdminFaqInput,
   AdminLeadActivityInput,
+  AdminLeadViewingResult,
   AdminLeadRow,
   AdminLeadUpdateInput,
   AdminListingFiltersInput,
@@ -3587,6 +3588,82 @@ export async function createAdminLeadActivity(input: AdminLeadActivityInput, act
   if (!rows[0]) throw new Response("Not found", { status: 404 });
   const id = stringOrEmpty(rows[0]?.id);
   return { id };
+}
+
+/**
+ * Record the single 已約睇樓 fact for one lead. The row lock serializes two
+ * quick clicks or two tabs, so the second call sees the first viewing and
+ * returns it without writing another. It never changes lead fields or sends a
+ * message. Only a scoped owner (or admin/manager) can write.
+ */
+export async function recordAdminLeadViewing(
+  input: { lead_id: string },
+  actor: StaffAccess,
+): Promise<AdminLeadViewingResult> {
+  if (
+    !actor?.roles ||
+    !actor.roles.some((role) => role === "admin" || role === "manager" || role === "agent")
+  )
+    throw new Response("Forbidden", { status: 403 });
+  const scope = agentScope(actor);
+  const results = await transactionRows([
+    {
+      statement: `SELECT l.id, l.assigned_agent_id
+        FROM crm_leads l
+        WHERE l.id = $1::uuid
+          AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
+        FOR UPDATE`,
+      params: [input.lead_id, scope],
+    },
+    {
+      statement: `WITH target AS (
+          SELECT l.id, l.contact_id
+          FROM crm_leads l
+          WHERE l.id = $1::uuid
+            AND ($4::uuid IS NULL OR l.assigned_agent_id = $4::uuid)
+        ), existing AS (
+          SELECT a.id
+          FROM crm_activities a
+          JOIN target t ON t.id = a.lead_id
+          WHERE a.activity_type = 'viewing'
+          ORDER BY a.created_at ASC, a.id ASC
+          LIMIT 1
+        ), ins AS (
+          INSERT INTO crm_activities (
+            lead_id, contact_id, staff_user_id, activity_type, body, due_at, completed_at
+          )
+          SELECT t.id, t.contact_id, $2::uuid, 'viewing', $3, NULL, NULL
+          FROM target t
+          WHERE NOT EXISTS (SELECT 1 FROM existing)
+          RETURNING id, lead_id
+        ), audit AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $2::uuid, 'lead.viewing.record', 'lead', ins.lead_id,
+            jsonb_build_object('activityId', ins.id::text, 'activity_type', 'viewing')
+          FROM ins
+          RETURNING id
+        )
+        SELECT id, false AS already_recorded FROM ins
+        UNION ALL
+        SELECT id, true AS already_recorded FROM existing
+        LIMIT 1`,
+      params: [input.lead_id, actor.staffId, "已約睇樓", scope],
+    },
+  ]);
+  const locked = Array.isArray(results[0]) ? results[0][0] : undefined;
+  if (!locked) {
+    if (scope !== null) throw new Response("Forbidden", { status: 403 });
+    throw new Response("Not found", { status: 404 });
+  }
+  if (scope !== null && stringOrNull(locked.assigned_agent_id) !== scope)
+    throw new Response("Forbidden", { status: 403 });
+  const recorded = Array.isArray(results[1]) ? results[1][0] : undefined;
+  if (!recorded) throw new Response("Not found", { status: 404 });
+  return {
+    ok: true,
+    id: stringOrEmpty(recorded.id),
+    alreadyRecorded: recorded.already_recorded === true,
+  };
 }
 
 export async function completeAdminLeadActivity(

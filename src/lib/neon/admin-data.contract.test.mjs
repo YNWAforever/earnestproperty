@@ -25,6 +25,7 @@ test("admin data layer exposes CMS, listing, CRM, WhatsApp, and blast mutations"
     "fetchAdminLead",
     "updateAdminLead",
     "createAdminLeadActivity",
+    "recordAdminLeadViewing",
     "fetchAdminConversation",
     "updateAdminConversation",
     "fetchAdminBlastOptions",

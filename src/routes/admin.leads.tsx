@@ -27,6 +27,7 @@ import { aiResultPresentation } from "@/lib/admin/ai-result-presentation";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   Ban,
+  CalendarCheck,
   CheckCircle2,
   RotateCcw,
   Save,
@@ -107,6 +108,7 @@ import {
   rejectAdminAiTag,
   bulkUpdateAdminLeads,
   markAdminLeadQuality,
+  recordAdminLeadViewing,
   updateAdminLead,
 } from "@/lib/neon/admin-data";
 import type {
@@ -917,6 +919,48 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     }
   }
 
+  async function recordViewing() {
+    if (!detail || !isWorkspaceCurrent()) return;
+    const targetLeadId = detail.id;
+    const requestId = detailRequestRef.current;
+    const lifetime = workspaceLifetimeRef.current;
+    let saved = false;
+    let alreadyRecorded = false;
+    setMutatingAction("viewing");
+    try {
+      const result = await recordAdminLeadViewing({ data: { lead_id: targetLeadId } });
+      if (!isWorkspaceCurrent(lifetime)) return;
+      assertNoMutationError(result);
+      if (!result.ok) throw new Error("更新失敗");
+      saved = true;
+      alreadyRecorded = result.alreadyRecorded;
+      if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
+      const refreshed = await fetchAdminLead({ data: { id: targetLeadId } });
+      if (
+        !isWorkspaceCurrent(lifetime) ||
+        !canApplyLeadDetail(targetLeadId) ||
+        requestId !== detailRequestRef.current
+      )
+        return;
+      if (!refreshed) throw new Error("未能重新載入查詢");
+      setDetail(refreshed as AdminLeadDetail);
+      setDetailError(null);
+      toast.success(alreadyRecorded ? "此查詢已有睇樓紀錄" : "已記錄睇樓");
+    } catch (err) {
+      if (isWorkspaceCurrent(lifetime) && canApplyLeadDetail(targetLeadId)) {
+        toast.error(
+          saved
+            ? alreadyRecorded
+              ? "此查詢已有睇樓紀錄，但未能重新載入查詢。"
+              : "睇樓紀錄已儲存，但未能重新載入查詢。"
+            : errorText(err),
+        );
+      }
+    } finally {
+      if (isWorkspaceCurrent(lifetime)) setMutatingAction(null);
+    }
+  }
+
   async function markStage(stage: LeadStage, label: string) {
     if (!draft) return;
     await saveLead({ ...draft, stage }, `客戶查詢已標記為${label}`);
@@ -1057,6 +1101,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   }
 
   const isMutating = mutatingAction !== null;
+  const hasRecordedViewing =
+    detail?.activities.some((activity) => activity.activity_type === "viewing") ?? false;
   const panelTitle = detail?.name ?? detail?.phone ?? "客戶查詢詳情";
   const panelDescription = detail
     ? `${stageLabels[detail.stage] ?? detail.stage} · ${formatIntent(detail.intent)} · ${formatDate(
@@ -1451,11 +1497,25 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
               <Button
                 type="button"
                 variant="outline"
+                disabled={isMutating || hasRecordedViewing}
+                title={hasRecordedViewing ? "此查詢已有睇樓紀錄，不會重複新增" : undefined}
+                onClick={() => void recordViewing()}
+              >
+                {hasRecordedViewing ? (
+                  <CheckCircle2 className="h-4 w-4" />
+                ) : (
+                  <CalendarCheck className="h-4 w-4" />
+                )}
+                {hasRecordedViewing ? "已記錄睇樓" : "已約睇樓"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
                 disabled={isMutating || draft.stage === "closed_won"}
                 onClick={() => requestMarkStage("closed_won", stageLabels.closed_won)}
               >
                 <Trophy className="h-4 w-4" />
-                標記已成交
+                已成交
               </Button>
               {canMarkQuality ? (
                 <Button

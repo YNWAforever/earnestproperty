@@ -126,6 +126,11 @@ const cases: Case[] = [
     ],
   },
   {
+    name: "recordAdminLeadViewing",
+    schema: schemas.adminLeadViewingSchema,
+    accepts: [{ lead_id: LEAD }],
+  },
+  {
     name: "completeAdminLeadActivity",
     schema: schemas.completeAdminLeadActivitySchema,
     // No UI caller; the wrapper's type is { activity_id, lead_id }.
@@ -670,6 +675,7 @@ describe("no staff write keeps a pass-through validator", () => {
       rejectAdminAiTagServer: "adminAiTagDecisionSchema",
       updateAdminLeadServer: "adminLeadUpdateSchema",
       createAdminLeadActivityServer: "adminLeadActivitySchema",
+      recordAdminLeadViewingServer: "adminLeadViewingSchema",
       saveAdminAudienceServer: "adminAudienceSchema",
       deleteAdminAudienceServer: "adminRowIdSchema",
       saveAdminCampaignServer: "adminCampaignSchema",

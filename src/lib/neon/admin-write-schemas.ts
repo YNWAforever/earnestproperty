@@ -77,6 +77,12 @@ export const adminLeadActivitySchema = z
   })
   .strict() satisfies z.ZodType<AdminLeadActivityInput>;
 
+export const adminLeadViewingSchema = z
+  .object({
+    lead_id: z.string().uuid(),
+  })
+  .strict();
+
 export const conversationFollowUpSchema = z
   .object({
     conversationId: text,

@@ -31,7 +31,7 @@ export function AdminDetailPanel({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       {/* The scroll container is the children wrapper, not SheetContent: when
-          the whole column scrolled, the footer's 儲存 / 標記成交 buttons scrolled
+          the whole column scrolled, the footer's 儲存 / 已成交 buttons scrolled
           away with it, so on a lead with a long AI section and activity history
           the save controls were unreachable without scrolling back down. The
           footer now stays pinned to the bottom of the panel. */}

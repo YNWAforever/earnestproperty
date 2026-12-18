@@ -27,6 +27,7 @@ import {
   adminCrmSegmentSaveSchema,
   adminFaqSchema,
   adminLeadActivitySchema,
+  adminLeadViewingSchema,
   adminLeadUpdateSchema,
   adminMediaAssetUpdateSchema,
   adminPropertySchema,
@@ -59,6 +60,7 @@ import type {
   AdminCmsVideoInput,
   AdminFaqInput,
   AdminLeadActivityInput,
+  AdminLeadViewingResult,
   AdminLeadUpdateInput,
   AdminListingFiltersInput,
   AdminPropertyInput,
@@ -1418,6 +1420,22 @@ const createAdminLeadActivityServer = createServerFn({ method: "POST" })
 export async function createAdminLeadActivity(options: { data: AdminLeadActivityInput }) {
   return callStaffServerFn(async () =>
     createAdminLeadActivityServer(await withStaffAuthHeaders(options)),
+  );
+}
+
+const recordAdminLeadViewingServer = createServerFn({ method: "POST" })
+  .inputValidator((data: { lead_id: string }) => adminLeadViewingSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager", "agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.recordAdminLeadViewing(data, staff);
+  });
+
+export async function recordAdminLeadViewing(options: {
+  data: { lead_id: string };
+}): Promise<AdminLeadViewingResult> {
+  return callStaffServerFn(async () =>
+    recordAdminLeadViewingServer(await withStaffAuthHeaders(options)),
   );
 }
 
