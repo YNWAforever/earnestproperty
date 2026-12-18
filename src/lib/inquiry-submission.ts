@@ -1,6 +1,17 @@
 /** Retain only an opaque ID and payload digest, never contact text. */
 const pending = new Map<string, string>();
 
+// These fields can change between attempts (attribution or click context), while the
+// server replay hash intentionally keeps the original committed enquiry identity.
+const RETRY_CONTEXT_KEYS = new Set([
+  "submissionId",
+  "listingNo",
+  "share_channel",
+  "shared_agent_id",
+  "agentId",
+  "website",
+]);
+
 export async function submitWithInquiryIdentity<T extends object, R extends { id?: string }>(
   payload: T,
   submit: (input: T & { submissionId: string }) => Promise<R>,
@@ -17,8 +28,7 @@ export async function submitWithInquiryIdentity<T extends object, R extends { id
 ): Promise<R> {
   const normalized = Object.fromEntries(
     Object.entries(payload)
-      // Match the server replay hash: labels and attribution can change on retry.
-      .filter(([key]) => key !== "submissionId" && key !== "listingNo" && key !== "share_channel")
+      .filter(([key]) => !RETRY_CONTEXT_KEYS.has(key))
       .sort(([a], [b]) => a.localeCompare(b)),
   );
   const digest = Array.from(

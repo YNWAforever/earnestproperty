@@ -8,7 +8,8 @@ test("branded and organic enquiries retain distinct attribution in the agent's l
   await migrateTestDatabase(url);
   process.env.DATABASE_URL = process.env.DATABASE_URL_UNPOOLED = url;
   const { queryRows } = await import("./db.server.ts");
-  const { createWebsiteInquiry, listAdminLeads } = await import("./admin-data.server.ts");
+  const { createWebsiteInquiry, getShareResults, listAdminLeads } =
+    await import("./admin-data.server.ts");
   const { readAdminPage } = await import("./admin-pagination.server.ts");
   const sharingAgent = randomUUID();
   const listingOwner = randomUUID();
@@ -16,6 +17,7 @@ test("branded and organic enquiries retain distinct attribution in the agent's l
   const propertyId = randomUUID();
   const email = `${randomUUID()}@example.test`;
   const phone = `852${randomInt(60000000, 70000000)}`;
+  const manager = { staffId: randomUUID(), roles: ["manager"] };
   try {
     await queryRows(
       `INSERT INTO staff_users (id, name_en, active, show_on_website)
@@ -27,9 +29,10 @@ test("branded and organic enquiries retain distinct attribution in the agent's l
        VALUES ($1, $2, '測試', 'sale', 'test', 'active', $3)`,
       [propertyId, listingNo, listingOwner],
     );
-    for (const [message, shareId, assignee] of [
-      ["branded", sharingAgent, sharingAgent],
-      ["organic", null, listingOwner],
+    const boardBefore = await getShareResults("all", manager);
+    for (const [message, shareId, channel, assignee] of [
+      ["branded", sharingAgent, "poster", sharingAgent],
+      ["organic", null, null, listingOwner],
     ]) {
       const { id } = await createWebsiteInquiry({
         name: "Test visitor",
@@ -40,17 +43,43 @@ test("branded and organic enquiries retain distinct attribution in the agent's l
         listingNo,
         message,
         shared_agent_id: shareId,
+        ...(channel ? { share_channel: channel } : {}),
       });
       const [inquiry] = await queryRows(
-        "SELECT property_id, assigned_agent_id, share_agent_id FROM inquiries WHERE id = $1",
+        `SELECT i.property_id, i.assigned_agent_id, i.share_agent_id, i.share_channel,
+                l.id AS lead_id, l.assigned_agent_id AS lead_assigned_agent_id,
+                l.share_agent_id AS lead_share_agent_id, l.share_channel AS lead_share_channel
+           FROM inquiries i JOIN crm_leads l ON l.id = i.crm_lead_id
+          WHERE i.id = $1`,
         [id],
       );
+      const { lead_id: leadId } = inquiry;
+      assert.match(leadId, /^[0-9a-f-]{36}$/i);
       assert.deepEqual(inquiry, {
         property_id: propertyId,
         assigned_agent_id: assignee,
         share_agent_id: shareId,
+        share_channel: channel,
+        lead_id: leadId,
+        lead_assigned_agent_id: assignee,
+        lead_share_agent_id: shareId,
+        lead_share_channel: channel,
       });
     }
+    const boardAfter = await getShareResults("all", manager);
+    const sharedBefore = boardBefore.rows.find((row) => row.staffId === sharingAgent);
+    const sharedAfter = boardAfter.rows.find((row) => row.staffId === sharingAgent);
+    assert.equal(sharedAfter?.name, "Share Agent");
+    assert.equal(
+      sharedAfter.shareEnquiries,
+      (sharedBefore?.shareEnquiries ?? 0) + 1,
+      "the shared-agent website enquiry adds one board row count",
+    );
+    assert.equal(
+      boardAfter.rows.find((row) => row.key === "direct").shareEnquiries,
+      (boardBefore.rows.find((row) => row.key === "direct")?.shareEnquiries ?? 0) + 1,
+      "the organic website enquiry stays in direct",
+    );
     for (const [staffId, expected] of [
       [sharingAgent, ["branded", sharingAgent, "Share Agent"]],
       [listingOwner, ["organic", null, null]],
