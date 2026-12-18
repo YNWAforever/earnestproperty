@@ -21,6 +21,7 @@ const NAME = "陳大文";
 const PHONE = "91234567";
 const ADDRESS = "合成測試花園 1座 10樓 A室";
 const PROPERTY_ID = "00000000-0000-4000-8000-000000000001";
+const SHARED_AGENT_ID = "22222222-2222-4222-8222-222222222222";
 
 const COPY = {
   RATE_LIMITED: "提交次數太多，請一分鐘後再試，或直接 WhatsApp 我們。",
@@ -109,7 +110,7 @@ const calls = (page: Page) => page.evaluate(() => window.publicFormsFixture.call
 const setMode = (page: Page, mode: FixtureMode) =>
   page.evaluate((mode) => (window.publicFormsFixture.mode = mode), mode);
 
-async function open(page: Page) {
+async function open(page: Page, path = "/") {
   pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.route("**/*", (route) =>
@@ -118,7 +119,7 @@ async function open(page: Page) {
       ? route.continue()
       : route.abort(),
   );
-  await page.goto(origin + "/");
+  await page.goto(origin + path);
   for (const form of FORMS) await expect(submitButton(page, form)).toBeVisible();
   expect(await calls(page)).toEqual([]);
 }
@@ -228,6 +229,37 @@ for (const viewport of [
         },
       ]);
       await expectNoRawServerText(page);
+    });
+
+    test("property form sends the shared agent and channel from its page link", async ({
+      page,
+    }) => {
+      await open(
+        page,
+        `/?sharedAgentId=${SHARED_AGENT_ID}&sharedAgentName=${encodeURIComponent("合成同事")}&via=poster`,
+      );
+      const s = section(page, "property");
+      await expect(
+        s.getByText("你正在向 合成同事 查詢，回覆會直接交俾佢。", { exact: true }),
+      ).toBeVisible();
+      await fill(page, "property");
+      await submitButton(page, "property").click();
+      await expect(s.getByRole("status")).toHaveText(SUCCESS_LINE.property);
+      expect(await calls(page)).toEqual([
+        {
+          name: "createWebsiteInquiry",
+          input: {
+            data: expect.objectContaining({
+              name: NAME,
+              phone: PHONE,
+              property_id: PROPERTY_ID,
+              shared_agent_id: SHARED_AGENT_ID,
+              share_channel: "poster",
+              consentWhatsapp: false,
+            }),
+          },
+        },
+      ]);
     });
 
     test("success shows contact success copy in role=status and clears the form (contact)", async ({

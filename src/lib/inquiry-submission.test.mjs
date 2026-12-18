@@ -49,6 +49,53 @@ test("a lost response keeps one ID across channels until a confirmed save", asyn
   assert.notEqual(next.submissionId, first.submissionId);
 });
 
+test("retrying with changed attribution, chosen agent or honeypot keeps one pending identity", async () => {
+  const saved = new Map();
+  const storage = {
+    getItem: (key) => saved.get(key),
+    setItem: (key, value) => saved.set(key, value),
+    removeItem: (key) => saved.delete(key),
+  };
+  const attempts = [];
+  const base = {
+    name: "Synthetic",
+    phone: "85260000000",
+    property_id: "shared-property",
+    shared_agent_id: "agent-a",
+    agentId: "chosen-a",
+    share_channel: "copy",
+    website: "",
+  };
+  await assert.rejects(
+    submitWithInquiryIdentity(
+      base,
+      async (input) => {
+        attempts.push(input);
+        throw new Error("response lost");
+      },
+      storage,
+    ),
+  );
+  await submitWithInquiryIdentity(
+    {
+      ...base,
+      shared_agent_id: "agent-b",
+      agentId: undefined,
+      share_channel: "poster",
+      website: "https://spam.example",
+    },
+    async (input) => {
+      attempts.push(input);
+      return { id: "saved" };
+    },
+    storage,
+  );
+  assert.equal(attempts[0].submissionId, attempts[1].submissionId);
+  assert.equal(attempts[1].shared_agent_id, "agent-b");
+  assert.equal(attempts[1].share_channel, "poster");
+  assert.equal(saved.size, 0);
+});
+
 test("pending persistence stores only digest keys and opaque identity", async () => {
   const saved = new Map();
   const storage = {
