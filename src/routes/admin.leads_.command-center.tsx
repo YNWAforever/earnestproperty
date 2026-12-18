@@ -193,8 +193,8 @@ function CommandCenter({ identity }: { identity: string }) {
           };
           if (!canApplyBackgroundRead(started, current)) return;
           setData(result);
-          setExceptions(await fetchManagerExceptionCounts());
           setError(null);
+          setExceptions(await fetchManagerExceptionCounts());
         } catch (err) {
           if (!isWorkspaceCurrent()) return;
 
@@ -213,9 +213,9 @@ function CommandCenter({ identity }: { identity: string }) {
 
         if (requestId !== requestIdRef.current) return;
         setData(result);
-        setExceptions(await fetchManagerExceptionCounts());
         setError(null);
         pollGate.foregroundSucceeded();
+        setExceptions(await fetchManagerExceptionCounts());
       } catch (err) {
         if (!isWorkspaceCurrent()) return;
 
