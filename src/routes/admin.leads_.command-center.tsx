@@ -312,7 +312,7 @@ function CommandCenter({ identity }: { identity: string }) {
         <nav aria-label="主管例外" className="mb-3 flex flex-wrap gap-2">
           {" "}
           <a href="/admin/leads?agent_id=unassigned">
-            未分派查詢：{exceptions.unassignedLeads}
+            未指派查詢：{exceptions.unassignedLeads}
           </a>{" "}
           <a href="/admin/whatsapp?status=handoff&staff=show">
             已分派但未接手：{exceptions.companyPendingHandoffs}
@@ -606,3 +606,4 @@ function formatClock(value: string) {
 function errorText(error: unknown) {
   return adminErrorMessage(error);
 }
+
