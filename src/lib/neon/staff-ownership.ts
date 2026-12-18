@@ -85,6 +85,9 @@ export const STAFF_HISTORICAL_COLUMNS = [
   // 標為垃圾／測試 (crm_lead_quality): who marked the lead. The mark stays with the lead when
   // that colleague leaves; a deactivation handover must not rewrite it.
   "quality_marked_by",
+  // Quick private enquiries: the Sales member who self-reported the enquiry.
+  // Transferring it during staff handover would falsify the results-board credit.
+  "private_recorded_by",
   "property_responsible_staff_id_at_intake",
   "requested_staff_id_snapshot",
   "recipient_staff_id",
