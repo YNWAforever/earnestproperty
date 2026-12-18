@@ -84,6 +84,8 @@ import {
   sendAdminConversationReply,
   sendAdminConversationTemplate,
   updateAdminConversation,
+  recordConversationFollowUp,
+  undoConversationFollowUp,
 } from "@/lib/neon/admin-data";
 import { canReplyToConversation, conversationAttention } from "@/lib/neon/admin-workflow";
 import { describeTemplateParameters } from "@/lib/woztell/template-preview";
@@ -1647,112 +1649,143 @@ function ConversationList({
           lastInboundAt: conversation.last_inbound_at,
         });
         const waited = formatDuration(attention.waitedMs);
+        const followUpActions = [
+          ["phone", "已電話聯絡"],
+          ["external_whatsapp", "已另行 WhatsApp"],
+          ["later", "稍後跟進"],
+        ] as const;
         return (
-          <button
-            key={conversation.id}
-            type="button"
-            className={[
-              "grid w-full gap-2 border-l-2 px-4 py-3 text-left transition hover:bg-muted/50",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              // The accent bar is the thing that makes a queue scannable at a
-              // glance -- badges alone all sit at different x positions once
-              // names wrap, so the eye has to read each row to find the ones
-              // that need work.
-              attention.awaitingReply
-                ? "border-l-amber-500 bg-amber-50/50 dark:bg-amber-950/20"
-                : "border-l-transparent",
-              selectedId === conversation.id ? "bg-muted/70" : "",
-            ].join(" ")}
-            aria-current={selectedId === conversation.id ? "true" : undefined}
-            onClick={() => onOpen(conversation.id)}
-          >
-            <span className="flex items-start justify-between gap-3">
-              <span className="flex min-w-0 items-start gap-2">
-                {attention.awaitingReply ? (
-                  <span
-                    className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-amber-500"
-                    aria-hidden="true"
-                  />
-                ) : null}
-                <span className="min-w-0">
-                  <span
-                    className={[
-                      "block truncate text-sm",
-                      attention.awaitingReply ? "font-bold" : "font-semibold",
-                    ].join(" ")}
-                  >
-                    {conversation.customer_display_name ?? conversation.name ?? "WhatsApp 客戶"}
-                  </span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {conversation.phone ?? "未有電話"}
+          <div key={conversation.id} className="border-b">
+            <button
+              type="button"
+              className={[
+                "grid w-full gap-2 border-l-2 px-4 py-3 text-left transition hover:bg-muted/50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                // The accent bar is the thing that makes a queue scannable at a
+                // glance -- badges alone all sit at different x positions once
+                // names wrap, so the eye has to read each row to find the ones
+                // that need work.
+                attention.awaitingReply
+                  ? "border-l-amber-500 bg-amber-50/50 dark:bg-amber-950/20"
+                  : "border-l-transparent",
+                selectedId === conversation.id ? "bg-muted/70" : "",
+              ].join(" ")}
+              aria-current={selectedId === conversation.id ? "true" : undefined}
+              onClick={() => onOpen(conversation.id)}
+            >
+              <span className="flex items-start justify-between gap-3">
+                <span className="flex min-w-0 items-start gap-2">
+                  {attention.awaitingReply ? (
+                    <span
+                      className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <span className="min-w-0">
+                    <span
+                      className={[
+                        "block truncate text-sm",
+                        attention.awaitingReply ? "font-bold" : "font-semibold",
+                      ].join(" ")}
+                    >
+                      {conversation.customer_display_name ?? conversation.name ?? "WhatsApp 客戶"}
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {conversation.phone ?? "未有電話"}
+                    </span>
                   </span>
                 </span>
+                <StatusBadge status={conversation.status} />
               </span>
-              <StatusBadge status={conversation.status} />
-            </span>
 
-            <span
-              className={[
-                "line-clamp-2 text-sm",
-                attention.awaitingReply ? "text-foreground" : "text-muted-foreground",
-              ].join(" ")}
-            >
-              {/* last_text is only ever the TEXT of the latest message. A
+              <span
+                className={[
+                  "line-clamp-2 text-sm",
+                  attention.awaitingReply ? "text-foreground" : "text-muted-foreground",
+                ].join(" ")}
+              >
+                {/* last_text is only ever the TEXT of the latest message. A
                   photo/voice/sticker message leaves it null too, which used to
                   render as "未有訊息內容" (no message at all) -- indistinguishable
                   from a conversation with nothing to see, so a real unread
                   message could read as an empty row in a busy queue. Mirrors
                   the same fallback MessageTimeline already uses for a message
                   with no text. */}
-              {conversation.last_text ??
-                (conversation.last_message_at ? "（非文字訊息）" : "未有訊息內容")}
-            </span>
-
-            <NoLinkInboxSummary row={conversation} />
-            <span className="flex flex-wrap items-center gap-2">
-              {attention.awaitingReply ? (
-                <Badge className="border-transparent bg-amber-500 text-amber-950 hover:bg-amber-500">
-                  待回覆{waited ? ` · 已等 ${waited}` : ""}
-                </Badge>
-              ) : (
-                <Badge variant="outline">{formatDirection(conversation.last_direction)}</Badge>
-              )}
-              {conversation.marked_lead ? (
-                <Badge variant="outline" title="此客戶的查詢已全部標為垃圾／測試">
-                  已標為垃圾／測試
-                </Badge>
-              ) : null}
-              {conversation.handoff_state === "pending" ? (
-                <Badge className="border-transparent bg-amber-600 text-white hover:bg-amber-600">
-                  待接手
-                </Badge>
-              ) : null}
-              {conversation.handoff_state === "acknowledged" ? (
-                <Badge variant="outline">已確認接手</Badge>
-              ) : null}
-
-              {/* Only worth showing while someone is actually waiting: on a
-                  conversation we already answered, the window is not a task. */}
-              {attention.awaitingReply && attention.windowState === "expired" ? (
-                <Badge variant="outline" className="border-destructive/40 text-destructive">
-                  已過 24 小時回覆窗口
-                </Badge>
-              ) : null}
-              {attention.awaitingReply && attention.windowState === "closing" ? (
-                <Badge variant="destructive">
-                  回覆窗口剩 {formatDuration(attention.windowRemainingMs)}
-                </Badge>
-              ) : null}
-
-              {conversation.opted_out_whatsapp ? <Badge variant="destructive">已拒收</Badge> : null}
-              {conversation.identity_review ? (
-                <Badge variant="destructive">{IDENTITY_REVIEW_BADGE}</Badge>
-              ) : null}
-              <span className="ml-auto text-xs text-muted-foreground">
-                {formatDate(conversation.last_message_at)}
+                {conversation.last_text ??
+                  (conversation.last_message_at ? "（非文字訊息）" : "未有訊息內容")}
               </span>
-            </span>
-          </button>
+
+              <NoLinkInboxSummary row={conversation} />
+              <span className="flex flex-wrap items-center gap-2">
+                {attention.awaitingReply ? (
+                  <Badge className="border-transparent bg-amber-500 text-amber-950 hover:bg-amber-500">
+                    待回覆{waited ? ` · 已等 ${waited}` : ""}
+                  </Badge>
+                ) : (
+                  <Badge variant="outline">{formatDirection(conversation.last_direction)}</Badge>
+                )}
+                {conversation.marked_lead ? (
+                  <Badge variant="outline" title="此客戶的查詢已全部標為垃圾／測試">
+                    已標為垃圾／測試
+                  </Badge>
+                ) : null}
+                {conversation.handoff_state === "pending" ? (
+                  <Badge className="border-transparent bg-amber-600 text-white hover:bg-amber-600">
+                    待接手
+                  </Badge>
+                ) : null}
+                {conversation.handoff_state === "acknowledged" ? (
+                  <Badge variant="outline">已確認接手</Badge>
+                ) : null}
+
+                {/* Only worth showing while someone is actually waiting: on a
+                  conversation we already answered, the window is not a task. */}
+                {attention.awaitingReply && attention.windowState === "expired" ? (
+                  <Badge variant="outline" className="border-destructive/40 text-destructive">
+                    已過 24 小時回覆窗口
+                  </Badge>
+                ) : null}
+                {attention.awaitingReply && attention.windowState === "closing" ? (
+                  <Badge variant="destructive">
+                    回覆窗口剩 {formatDuration(attention.windowRemainingMs)}
+                  </Badge>
+                ) : null}
+
+                {conversation.opted_out_whatsapp ? (
+                  <Badge variant="destructive">已拒收</Badge>
+                ) : null}
+                {conversation.identity_review ? (
+                  <Badge variant="destructive">{IDENTITY_REVIEW_BADGE}</Badge>
+                ) : null}
+                <span className="ml-auto text-xs text-muted-foreground">
+                  {formatDate(conversation.last_message_at)}
+                </span>
+              </span>
+            </button>
+            <div className="flex flex-wrap gap-1 px-4 pb-3">
+              {followUpActions.map(([action, label]) => (
+                <Button
+                  key={action}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void recordConversationFollowUp({
+                      data: {
+                        conversationId: conversation.id,
+                        action,
+                        reason: null,
+                        dueAt:
+                          action === "later" ? new Date(Date.now() + 86400000).toISOString() : null,
+                      },
+                    })
+                  }
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </div>
         );
       })}
     </div>

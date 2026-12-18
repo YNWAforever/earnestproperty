@@ -39,6 +39,7 @@ import {
   analyzeAdminLeadAiProfile,
   fetchCommandCenter,
   fetchCommandCenterInBackground,
+  fetchManagerExceptionCounts,
 } from "@/lib/neon/admin-data";
 import type {
   CommandCenterData,
@@ -140,6 +141,9 @@ function CommandCenter({ identity }: { identity: string }) {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const [data, setData] = useState<CommandCenterData | null>(null);
+  const [exceptions, setExceptions] = useState<Awaited<
+    ReturnType<typeof fetchManagerExceptionCounts>
+  > | null>(null);
   const filter = search.queue ?? DEFAULT_QUEUE;
   const setFilter = (next: CommandCenterFilterKey) =>
     void navigate({
@@ -190,6 +194,7 @@ function CommandCenter({ identity }: { identity: string }) {
           if (!canApplyBackgroundRead(started, current)) return;
           setData(result);
           setError(null);
+          setExceptions(await fetchManagerExceptionCounts());
         } catch (err) {
           if (!isWorkspaceCurrent()) return;
 
@@ -210,6 +215,7 @@ function CommandCenter({ identity }: { identity: string }) {
         setData(result);
         setError(null);
         pollGate.foregroundSucceeded();
+        setExceptions(await fetchManagerExceptionCounts());
       } catch (err) {
         if (!isWorkspaceCurrent()) return;
 
@@ -302,6 +308,22 @@ function CommandCenter({ identity }: { identity: string }) {
     >
       <CustomerWorkflowNav current="command-center" showCommandCenter />
       <WhatsappEnquiryQueue />
+      {exceptions ? (
+        <nav aria-label="主管例外" className="mb-3 flex flex-wrap gap-2">
+          {" "}
+          <a href="/admin/leads?agent_id=unassigned">
+            未指派查詢：{exceptions.unassignedLeads}
+          </a>{" "}
+          <a href="/admin/whatsapp?status=handoff&staff=show">
+            已分派但未接手：{exceptions.companyPendingHandoffs}
+          </a>{" "}
+          <a href="/admin/whatsapp?status=urgent">
+            即將超過回覆窗口：{exceptions.closingReplyWindow}
+          </a>{" "}
+          <a href="/admin/leads">Sales 要求協助：{exceptions.managerHelp}</a>{" "}
+          <a href="/admin/whatsapp?status=backlog">歷史積壓：{exceptions.historicalBacklog}</a>{" "}
+        </nav>
+      ) : null}
       {data ? <KpiStrip data={data} activeQueue={filter} /> : null}
       {data && data.rows.length >= COMMAND_CENTER_ROW_LIMIT ? (
         <p className="mb-3 text-xs text-muted-foreground">

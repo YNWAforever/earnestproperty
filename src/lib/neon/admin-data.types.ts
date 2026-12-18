@@ -805,6 +805,8 @@ export type CommandCenterData = {
 export type AdminAttentionCounts = {
   /** All conversations awaiting a system-recorded human reply in the caller's scope. */
   unansweredConversations: number;
+  /** Awaiting conversations not covered by a current private follow-up. */
+  actionableUnansweredConversations: number;
   /** Awaiting conversations whose 24h reply window has less than 2h remaining. */
   urgentConversations: number;
   /** Awaiting conversations whose 24h reply window has expired (waited over 24h). */

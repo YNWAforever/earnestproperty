@@ -17,6 +17,7 @@ import { adminAttentionIdentity, adminAttentionStore } from "@/components/admin/
 import { useStaffSession } from "@/components/admin/staff-session";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
@@ -27,7 +28,16 @@ import {
 import type { AuditPage, HealthData } from "@/lib/admin/operations/operations-types";
 import { formatHkDateTime } from "@/lib/format";
 import { DAILY_TASK_KIND_LABELS } from "@/lib/admin/daily-work";
-import { fetchAdminDailyTasks, fetchAdminOverview } from "@/lib/neon/admin-data";
+import {
+  fetchAdminDailyTasks,
+  fetchAdminOverview,
+  recordConversationFollowUp,
+} from "@/lib/neon/admin-data";
+import {
+  FOLLOW_UP_ACTIONS,
+  FOLLOW_UP_ACTION_LABELS,
+  type FollowUpAction,
+} from "@/lib/admin/follow-up-actions";
 import type { AdminDailyTasks, AdminTodayTask } from "@/lib/neon/admin-data.types";
 import { HEALTH_STATUS_LABELS } from "@/lib/admin/glossary";
 import { hasPermission } from "@/lib/control-plane/role-permissions";
@@ -348,7 +358,15 @@ function AdminHome() {
                   <ul className="space-y-2 text-sm">
                     {priorityTasks.map((task) => (
                       <li key={`${task.kind}-${task.id}`}>
-                        <TodayTaskLink task={task} />
+                        <>
+                          <TodayTaskLink task={task} onFollowedUp={refreshDaily} />
+                          {task.kind === "conversation" && task.conversationId ? (
+                            <FollowUpActions
+                              conversationId={task.conversationId}
+                              onDone={refreshDaily}
+                            />
+                          ) : null}
+                        </>
                       </li>
                     ))}
                   </ul>
@@ -363,7 +381,15 @@ function AdminHome() {
                     <ul className="space-y-2 text-sm">
                       {backlogTasks.map((task) => (
                         <li key={`${task.kind}-${task.id}`}>
-                          <TodayTaskLink task={task} />
+                          <>
+                            <TodayTaskLink task={task} onFollowedUp={refreshDaily} />
+                            {task.kind === "conversation" && task.conversationId ? (
+                              <FollowUpActions
+                                conversationId={task.conversationId}
+                                onDone={refreshDaily}
+                              />
+                            ) : null}
+                          </>
                         </li>
                       ))}
                     </ul>
@@ -455,7 +481,79 @@ function AdminHome() {
 
 const todayTaskLabels = DAILY_TASK_KIND_LABELS;
 
-function TodayTaskLink({ task }: { task: AdminTodayTask }) {
+function FollowUpActions({
+  conversationId,
+  onDone,
+}: {
+  conversationId: string;
+  onDone: () => void;
+}) {
+  const [action, setAction] = useState<FollowUpAction | null>(null);
+  const [reason, setReason] = useState("");
+  const [dueAt, setDueAt] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  async function save() {
+    if (!action) return;
+    setError(null);
+    try {
+      await recordConversationFollowUp({
+        data: {
+          conversationId,
+          action,
+          reason: reason || null,
+          dueAt: dueAt ? new Date(dueAt).toISOString() : null,
+        },
+      });
+      setAction(null);
+      setReason("");
+      setDueAt("");
+      onDone();
+    } catch {
+      setError("未能記錄跟進，請再試。");
+    }
+  }
+  return (
+    <div className="flex flex-wrap gap-2">
+      {FOLLOW_UP_ACTIONS.map((item) => (
+        <Button
+          key={item}
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setAction(item)}
+        >
+          {FOLLOW_UP_ACTION_LABELS[item]}
+        </Button>
+      ))}
+      {action ? (
+        <form
+          className="flex w-full flex-wrap gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <Input
+            aria-label="跟進原因"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="原因"
+          />
+          <Input
+            aria-label="跟進時間"
+            type="datetime-local"
+            value={dueAt}
+            onChange={(event) => setDueAt(event.target.value)}
+          />
+          <Button type="submit">儲存</Button>
+          {error ? <span role="alert">{error}</span> : null}
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+function TodayTaskLink({ task, onFollowedUp }: { task: AdminTodayTask; onFollowedUp: () => void }) {
   const className =
     "flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted px-3 py-2 transition hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const content = (

@@ -77,6 +77,33 @@ export const adminLeadActivitySchema = z
   })
   .strict() satisfies z.ZodType<AdminLeadActivityInput>;
 
+export const conversationFollowUpSchema = z
+  .object({
+    conversationId: text,
+    action: z.enum([
+      "phone",
+      "external_whatsapp",
+      "viewing",
+      "later",
+      "manager_help",
+      "not_needed",
+    ]),
+    reason: nullableText,
+    dueAt: nullableText,
+  })
+  .strict();
+
+export const undoConversationFollowUpSchema = z
+  .object({
+    conversationId: text,
+  })
+  .strict();
+
+export const conversationFollowUpBatchSchema = z
+  .object({
+    conversationIds: z.array(text).min(1).max(100),
+  })
+  .strict();
 export const completeAdminLeadActivitySchema = z
   .object({ activity_id: text, lead_id: text })
   .strict();

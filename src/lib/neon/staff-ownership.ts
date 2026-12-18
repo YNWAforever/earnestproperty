@@ -89,6 +89,7 @@ export const STAFF_HISTORICAL_COLUMNS = [
   "requested_staff_id_snapshot",
   "recipient_staff_id",
   "acknowledged_by",
+  "undone_by",
   "attended_staff_id",
   // Append-only finance and quality revisions retain the actor who made the decision.
   "changed_by",

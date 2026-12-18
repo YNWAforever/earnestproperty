@@ -15,6 +15,8 @@ import {
   conversationAwaitingHumanReplySql,
   conversationWaitingSinceSql,
   internalTestConversationSql,
+  actionableAwaitingHumanReplySql,
+  activePrivateAcknowledgementSql,
   myHandoffStateSql,
 } from "./conversation-work-sql.ts";
 const CMS_TABLES = {
@@ -70,6 +72,7 @@ export function buildAdminPageQuery(
         CASE WHEN wa_can_reply_enquiry(${own}::uuid,i.id) THEN
           COALESCE(NULLIF(owner.name_zh,''),NULLIF(owner.name_en,'')) END AS confirmed_owner_name,
         ${conversationAwaitingHumanReplySql("w")} AS awaiting_human_response,
+        COALESCE(${activePrivateAcknowledgementSql("w")}, false) AS private_ack_active,
         EXISTS(SELECT 1 FROM inquiries review_i WHERE review_i.conversation_id=w.id
           AND review_i.source='whatsapp' AND review_i.status NOT IN ('closed','resolved','spam')
           AND (review_i.association_review OR review_i.provider_thread_review)) AS association_review,
@@ -137,16 +140,18 @@ export function buildAdminPageQuery(
   if (input.resource === "conversations") {
     const notInternalTest = "(row->>'internal_test_contact')::boolean IS NOT TRUE";
     if (input.status === "awaiting")
-      filters.push(`(row->>'awaiting_human_response')::boolean IS TRUE AND ${notInternalTest}`);
+      filters.push(
+        `(row->>'awaiting_human_response')::boolean IS TRUE AND (row->>'private_ack_active')::boolean IS NOT TRUE AND ${notInternalTest}`,
+      );
     else if (input.status === "urgent")
       filters.push(
-        `(row->>'awaiting_human_response')::boolean IS TRUE AND ${notInternalTest}
+        `(row->>'awaiting_human_response')::boolean IS TRUE AND (row->>'private_ack_active')::boolean IS NOT TRUE AND ${notInternalTest}
           AND (row->>'waiting_since')::timestamptz <= now() - interval '22 hours'
           AND (row->>'waiting_since')::timestamptz > now() - interval '24 hours'`,
       );
     else if (input.status === "backlog")
       filters.push(
-        `(row->>'awaiting_human_response')::boolean IS TRUE AND ${notInternalTest}
+        `(row->>'awaiting_human_response')::boolean IS TRUE AND (row->>'private_ack_active')::boolean IS NOT TRUE AND ${notInternalTest}
           AND (row->>'waiting_since')::timestamptz <= now() - interval '24 hours'`,
       );
     else if (input.status === "handoff")

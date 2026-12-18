@@ -654,6 +654,10 @@ describe("no staff write keeps a pass-through validator", () => {
       materializeAdminCrmSegmentServer: "adminCrmSegmentIdSchema",
       createAdminAudienceFromSegmentServer: "adminCrmSegmentIdSchema",
       completeAdminLeadActivityServer: "completeAdminLeadActivitySchema",
+      recordConversationFollowUpServer: "conversationFollowUpSchema",
+      undoConversationFollowUpServer: "undoConversationFollowUpSchema",
+      recordPrivateFollowUpBatchServer: "conversationFollowUpBatchSchema",
+      undoPrivateFollowUpBatchServer: "conversationFollowUpBatchSchema",
       updateAdminInquiryStatusServer: "updateAdminInquiryStatusSchema",
       saveAdminFaqServer: "adminFaqSchema",
       deleteAdminFaqServer: "adminRowIdSchema",
@@ -686,7 +690,8 @@ describe("no staff write keeps a pass-through validator", () => {
       ].map((item) => [item.name, item.body]),
     );
     for (const [server, schema] of Object.entries(expected)) {
-      expect(schemas[schema]).toBeDefined();
+      const schemaName = schema.split(".")[0];
+      expect(schema in schemas || schemaName in schemas).toBe(true);
       expect({ server, body: bodies.get(server) }).toEqual({
         server,
         body: `${schema}.parse(data)`,
