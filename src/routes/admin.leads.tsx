@@ -1504,29 +1504,6 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
                 <XCircle className="h-4 w-4" />
                 結束（未成交）
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={isMutating || hasRecordedViewing}
-                title={hasRecordedViewing ? "此查詢已有睇樓紀錄，不會重複新增" : undefined}
-                onClick={() => void recordViewing()}
-              >
-                {hasRecordedViewing ? (
-                  <CheckCircle2 className="h-4 w-4" />
-                ) : (
-                  <CalendarCheck className="h-4 w-4" />
-                )}
-                {hasRecordedViewing ? "已記錄睇樓" : "已約睇樓"}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={isMutating || draft.stage === "closed_won"}
-                onClick={() => requestMarkStage("closed_won", stageLabels.closed_won)}
-              >
-                <Trophy className="h-4 w-4" />
-                已成交
-              </Button>
               {canMarkQuality ? (
                 <Button
                   type="button"
@@ -1571,6 +1548,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
             lead={detail}
             draft={draft}
             agents={agents}
+            hasRecordedViewing={hasRecordedViewing}
             noteBody={noteBody}
             noteError={noteError}
             aiProfile={aiProfile}
@@ -1585,6 +1563,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
               if (noteError) setNoteError(null);
             }}
             onAddNote={addNote}
+            onRecordViewing={() => void recordViewing()}
+            onMarkWon={() => requestMarkStage("closed_won", stageLabels.closed_won)}
             onRefreshAiProfile={refreshAiProfile}
             onAiTagDecision={decideAiTag}
             noteSaving={mutatingAction === "note"}
@@ -1849,6 +1829,7 @@ function LeadDetailEditor({
   lead,
   draft,
   agents,
+  hasRecordedViewing,
   noteBody,
   noteError,
   aiProfile,
@@ -1861,12 +1842,15 @@ function LeadDetailEditor({
   onReloadContact,
   onNoteChange,
   onAddNote,
+  onRecordViewing,
+  onMarkWon,
   onRefreshAiProfile,
   onAiTagDecision,
 }: {
   lead: AdminLeadDetail;
   draft: LeadDraft;
   agents: AdminAgentRow[];
+  hasRecordedViewing: boolean;
   noteBody: string;
   noteError: string | null;
   aiProfile: AdminLeadAiProfile | null;
@@ -1879,6 +1863,8 @@ function LeadDetailEditor({
   onReloadContact: () => Promise<boolean>;
   onNoteChange: (value: string) => void;
   onAddNote: () => void;
+  onRecordViewing: () => void;
+  onMarkWon: () => void;
   onRefreshAiProfile: () => void;
   onAiTagDecision: (tagId: string, approve: boolean) => void;
 }) {
@@ -1908,6 +1894,31 @@ function LeadDetailEditor({
           ，查詢已結束，不計入客戶查詢預設名單及跟進工作台。
         </p>
       ) : null}
+      <section aria-label="記錄成效" className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={disabled || hasRecordedViewing}
+          title={hasRecordedViewing ? "此查詢已有睇樓紀錄，不會重複新增" : undefined}
+          onClick={onRecordViewing}
+        >
+          {hasRecordedViewing ? (
+            <CheckCircle2 className="h-4 w-4" />
+          ) : (
+            <CalendarCheck className="h-4 w-4" />
+          )}
+          {hasRecordedViewing ? "已記錄睇樓" : "已約睇樓"}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={disabled || draft.stage === "closed_won"}
+          onClick={onMarkWon}
+        >
+          <Trophy className="h-4 w-4" />
+          已成交
+        </Button>
+      </section>
       <section className="rounded-lg border p-4">
         <h3 className="text-sm font-semibold">聯絡資料</h3>
         <dl className="mt-3 grid gap-3 text-sm">

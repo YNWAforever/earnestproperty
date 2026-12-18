@@ -195,7 +195,7 @@ test("Sales records a win through the existing stage save", async ({ page }) => 
 });
 
 for (const width of [320, 390]) {
-  test(`Sales outcome controls fit the pinned lead footer at ${width}px`, async ({ page }) => {
+  test(`Sales outcome controls fit the lead panel at ${width}px`, async ({ page }) => {
     await fixture.open(page, { path: "/admin/leads", role: "agent", width });
     const row = page.getByRole("region", { name: "客戶查詢列表" }).locator("tbody tr").first();
     await row.getByRole("button", { name: "每日工作合成查詢0", exact: true }).click();

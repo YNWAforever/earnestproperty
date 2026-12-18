@@ -60,7 +60,7 @@
 
 **Interfaces:** `recordAdminLeadViewing` from `@/lib/neon/admin-data`; button 已約睇樓 disabled while recorded or mutating; recorded label 已記錄睇樓; existing won action labelled 已成交.
 
-- [x] **Step 1:** Add owned browser tests: agent opens own lead, sees enabled 已約睇樓 and 已成交, clicks 已約睇樓 once, timeline shows one viewing record and button disables as 已記錄睇樓; an unsaved internal draft survives; clicking 已成交 sends stage `closed_won`; mobile width 320/390 keeps panel/footer within viewport and touch targets.
+- [x] **Step 1:** Add owned browser tests: agent opens own lead, sees enabled 已約睇樓 and 已成交 in the top outcome area, clicks 已約睇樓 once, timeline shows one viewing record and button disables as 已記錄睇樓; an unsaved internal draft survives; clicking 已成交 sends stage `closed_won`; mobile width 320/390 keeps the outcome controls and panel within viewport and touch targets without increasing the pinned footer height.
 - [x] **Step 2:** Implement fixture exports: no-link rejects mutations; daily-work models one viewing per lead, records actor, returns already-recorded on repeat, and maps `fetchAdminLead` activity types from input. Wire the UI handler with request id / workspace lifetime / target lead guards, refresh detail only, and error toasts.
 - [x] **Step 3:** Run the owned browser suite (431 layout/daily-work cases) and re-run the PGlite server tests; fix mobile footer measurement during the sheet entrance transition.
 
