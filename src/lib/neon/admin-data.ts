@@ -39,6 +39,7 @@ import {
   completeAdminLeadActivitySchema,
   conversationFollowUpBatchSchema,
   conversationFollowUpSchema,
+  undoConversationFollowUpSchema,
   finishCampaignWithoutSendingSchema,
   requeueFailedCampaignRecipientsSchema,
   updateAdminInquiryStatusSchema,
@@ -608,9 +609,7 @@ export async function recordConversationFollowUp(options: {
 }
 
 const undoConversationFollowUpServer = createServerFn({ method: "POST" })
-  .inputValidator((data: { conversationId: string }) =>
-    conversationFollowUpSchema.pick({ conversationId: true }).parse(data),
-  )
+  .inputValidator((data: { conversationId: string }) => undoConversationFollowUpSchema.parse(data))
   .handler(async ({ data }) => {
     const staff = await requireStaff(["admin", "manager", "agent"]);
     const adminData = await import("./admin-data.server");

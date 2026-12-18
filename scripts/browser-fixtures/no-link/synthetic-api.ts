@@ -787,6 +787,27 @@ export async function fetchAdminDailyTasks() {
     scope: ["admin", "manager"].includes(fixture().membershipRole) ? "all" : "own",
   };
 }
+export async function recordConversationFollowUp() {
+  return { acknowledgementId: "synthetic-ack" };
+}
+export async function undoConversationFollowUp() {
+  return { undone: 1 };
+}
+export async function fetchManagerExceptionCounts() {
+  return {
+    unassignedLeads: 0,
+    companyPendingHandoffs: 0,
+    closingReplyWindow: 0,
+    managerHelp: 0,
+    historicalBacklog: 0,
+  };
+}
+export async function recordPrivateFollowUpBatch(options: { data: { conversationIds: string[] } }) {
+  return { conversationIds: options.data.conversationIds };
+}
+export async function undoPrivateFollowUpBatch(options: { data: { conversationIds: string[] } }) {
+  return { conversationIds: options.data.conversationIds };
+}
 export async function listAdminTeam() {
   return {
     members: [],

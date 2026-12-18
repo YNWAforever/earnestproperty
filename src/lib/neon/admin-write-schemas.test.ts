@@ -655,7 +655,7 @@ describe("no staff write keeps a pass-through validator", () => {
       createAdminAudienceFromSegmentServer: "adminCrmSegmentIdSchema",
       completeAdminLeadActivityServer: "completeAdminLeadActivitySchema",
       recordConversationFollowUpServer: "conversationFollowUpSchema",
-      undoConversationFollowUpServer: "conversationFollowUpSchema.pick({ conversationId: true })",
+      undoConversationFollowUpServer: "undoConversationFollowUpSchema",
       recordPrivateFollowUpBatchServer: "conversationFollowUpBatchSchema",
       undoPrivateFollowUpBatchServer: "conversationFollowUpBatchSchema",
       updateAdminInquiryStatusServer: "updateAdminInquiryStatusSchema",

@@ -93,6 +93,12 @@ export const conversationFollowUpSchema = z
   })
   .strict();
 
+export const undoConversationFollowUpSchema = z
+  .object({
+    conversationId: text,
+  })
+  .strict();
+
 export const conversationFollowUpBatchSchema = z
   .object({
     conversationIds: z.array(text).min(1).max(100),
