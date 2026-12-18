@@ -1857,6 +1857,10 @@ export async function saveAdminTransaction(input: AdminTransactionInput, actor: 
 
   if (input.id && !rows[0]) {
     if (scope !== null) throw new Response("Forbidden", { status: 403 });
+    const existing = await queryRows("SELECT id FROM transactions WHERE id = $1", [input.id]);
+    if (existing[0]) {
+      throw new Response("Verified attribution requires a reasoned correction", { status: 409 });
+    }
     return { id: "", error: "Not found" };
   }
   const id = stringOrEmpty(rows[0]?.id);
