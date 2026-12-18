@@ -606,4 +606,3 @@ function formatClock(value: string) {
 function errorText(error: unknown) {
   return adminErrorMessage(error);
 }
-
