@@ -83,3 +83,14 @@ export function myHandoffStateSql(w: string, ownExpr: string): string {
 export function todayFollowupCutoffSql(): string {
   return `((date_trunc('day', now() AT TIME ZONE 'Asia/Hong_Kong') + interval '1 day') AT TIME ZONE 'Asia/Hong_Kong')`;
 }
+/** Active private follow-up that is still newer than the customer's latest message. */
+export function activePrivateAcknowledgementSql(w = "w"): string {
+  return `EXISTS(SELECT 1 FROM conversation_work_acknowledgements ack
+    WHERE ack.conversation_id=${w}.id AND ack.undone_at IS NULL
+      AND ack.acknowledged_at >= COALESCE(${conversationWaitingSinceSql(w)}, '-infinity'::timestamptz))`;
+}
+
+/** Awaiting a human reply and not covered by a current private follow-up. */
+export function actionableAwaitingHumanReplySql(w = "w"): string {
+  return `(${conversationAwaitingHumanReplySql(w)} AND NOT ${activePrivateAcknowledgementSql(w)})`;
+}

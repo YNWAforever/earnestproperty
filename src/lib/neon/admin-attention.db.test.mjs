@@ -19,6 +19,7 @@ ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS conversation_id uuid REFERENCES w
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS first_human_response_at timestamptz;
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS association_review boolean NOT NULL DEFAULT false;
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS public_listing_no text;
+ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS crm_lead_id uuid REFERENCES crm_leads(id);
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS provider_thread_review boolean NOT NULL DEFAULT false;
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS requested_staff_id uuid;
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS enquiry_owner_staff_id uuid;
@@ -59,6 +60,7 @@ const REPLY_SHIM =
   "CREATE OR REPLACE FUNCTION wa_can_reply_enquiry(p_actor uuid,p_inquiry uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_inquiry IS NOT NULL $$;";
 // FX-12: the 可能重複客戶 count reads the review table (real migration).
 const REVIEWS = sql("20261013100000_contact_identity_review.sql");
+const ACKS = sql("20261218120000_conversation_work_acknowledgements.sql");
 
 let db;
 let queryCount = 0;
@@ -78,7 +80,7 @@ const adminData = await import("./admin-data.server.ts");
 
 async function freshDb() {
   db = new PGlite({ extensions: { pgcrypto } });
-  for (const statement of [...BASE, SHIM, STAFF_PHONE_SHIM, ACCESS, REPLY_SHIM, REVIEWS])
+  for (const statement of [...BASE, SHIM, STAFF_PHONE_SHIM, ACCESS, REPLY_SHIM, REVIEWS, ACKS])
     await db.exec(statement);
   queryCount = 0;
 }
@@ -227,6 +229,7 @@ const baseCounts = {
   awaitingHandoff: 0,
   todayFollowups: 0,
   identityReviewsOpen: 0,
+  actionableUnansweredConversations: 0,
 };
 
 test("counts follow each role's read scope and the unified awaiting rule", async () => {
@@ -235,6 +238,7 @@ test("counts follow each role's read scope and the unified awaiting rule", async
     assert.deepEqual(await counts(actors.admin), {
       ...baseCounts,
       unansweredConversations: 4,
+      actionableUnansweredConversations: 4,
       unassignedLeads: 2,
       staleNewLeads: 3,
       leadsNeedingAttention: 4,
@@ -243,6 +247,7 @@ test("counts follow each role's read scope and the unified awaiting rule", async
     assert.deepEqual(await counts(actors.managerLido), {
       ...baseCounts,
       unansweredConversations: 2,
+      actionableUnansweredConversations: 2,
       unassignedLeads: 2,
       staleNewLeads: 3,
       leadsNeedingAttention: 4,
@@ -251,6 +256,7 @@ test("counts follow each role's read scope and the unified awaiting rule", async
     assert.deepEqual(await counts(actors.agentA), {
       ...baseCounts,
       unansweredConversations: 2,
+      actionableUnansweredConversations: 2,
       unassignedLeads: 0,
       staleNewLeads: 1,
       leadsNeedingAttention: 1,
@@ -259,6 +265,7 @@ test("counts follow each role's read scope and the unified awaiting rule", async
     assert.deepEqual(await counts(actors.agentB), {
       ...baseCounts,
       unansweredConversations: 1,
+      actionableUnansweredConversations: 1,
       unassignedLeads: 0,
       staleNewLeads: 1,
       leadsNeedingAttention: 1,
@@ -458,6 +465,118 @@ test("urgent and backlog conversation counts match the reply window", async () =
   });
 });
 
+test("a private acknowledgement leaves actionable work without becoming a system reply", async () => {
+  await withSeed(async ({ actors, conversations }) => {
+    const before = await counts(actors.admin);
+    await run(
+      `INSERT INTO conversation_work_acknowledgements
+         (conversation_id, actor_staff_id, reason, acknowledged_at)
+       VALUES ($1, $2, 'private_phone', now())`,
+      [conversations.C1, actors.agentA.staffId],
+    );
+    const inquiry = await one(
+      `INSERT INTO inquiries (conversation_id, source, status, name)
+       VALUES ($1, 'whatsapp', 'open', '私人跟進') RETURNING first_human_response_at`,
+      [conversations.C1],
+    );
+
+    const after = await counts(actors.admin);
+    assert.equal(after.unansweredConversations, before.unansweredConversations);
+    assert.equal(after.actionableUnansweredConversations, before.unansweredConversations - 1);
+    assert.equal(inquiry.first_human_response_at, null);
+    assert.equal((await allTaskIds(actors.admin)).includes(conversations.C1), false);
+    const awaitingPage = await readConversationPage({ status: "awaiting" }, actors.admin);
+    assert.equal(awaitingPage.total, 3);
+    assert.equal(
+      awaitingPage.rows.some((row) => row.id === conversations.C1),
+      false,
+    );
+    assert.equal(
+      (await readConversationPage({}, actors.admin)).rows.find((row) => row.id === conversations.C1)
+        ?.private_ack_active,
+      true,
+    );
+    assert.equal((await readConversationPage({}, actors.admin)).total, 6);
+
+    await addMessage(conversations.C1, "inbound", 0);
+    assert.equal(
+      (await counts(actors.admin)).actionableUnansweredConversations,
+      before.unansweredConversations,
+    );
+    assert.equal((await allTaskIds(actors.admin)).includes(conversations.C1), true);
+  });
+});
+
+test("private follow-up writes are scoped, audited, idempotent, and reversible", async () => {
+  await withSeed(async ({ actors, conversations }) => {
+    const lead = await one(
+      "INSERT INTO crm_leads (stage, assigned_agent_id) VALUES ('new', $1) RETURNING id",
+      [actors.agentA.staffId],
+    );
+    await run("UPDATE whatsapp_conversations SET contact_id=NULL WHERE id=$1", [conversations.C1]);
+    await run(
+      "INSERT INTO inquiries (conversation_id, source, status, name, crm_lead_id) VALUES ($1, 'whatsapp', 'open', '私人客戶', $2)",
+      [conversations.C1, lead.id],
+    );
+    const input = {
+      conversationId: conversations.C1,
+      action: "phone",
+      reason: null,
+      dueAt: null,
+    };
+    const first = await adminData.recordConversationFollowUp(input, actors.agentA);
+    const second = await adminData.recordConversationFollowUp(input, actors.agentA);
+    assert.equal(first.acknowledgementId, second.acknowledgementId);
+    assert.equal((await counts(actors.agentA)).actionableUnansweredConversations, 1);
+    const activity = await one(
+      "SELECT activity_type, completed_at IS NOT NULL AS completed FROM crm_activities WHERE lead_id=$1",
+      [lead.id],
+    );
+    assert.equal(activity.activity_type, "call");
+    assert.equal(activity.completed, true);
+    const inquiry = await one(
+      "SELECT first_human_response_at FROM inquiries WHERE conversation_id=$1",
+      [conversations.C1],
+    );
+    assert.equal(inquiry.first_human_response_at, null);
+    await assert.rejects(
+      () => adminData.recordConversationFollowUp(input, actors.agentB),
+      (error) => error instanceof Response && error.status === 403,
+    );
+    await adminData.undoConversationFollowUp({ conversationId: conversations.C1 }, actors.agentA);
+    assert.equal((await counts(actors.agentA)).actionableUnansweredConversations, 2);
+    const undone = await one(
+      "SELECT undone_at IS NOT NULL AS undone FROM conversation_work_acknowledgements WHERE id=$1",
+      [first.acknowledgementId],
+    );
+    assert.equal(undone.undone, true);
+  });
+});
+
+test("manager exception counts are company-wide and batch undo is bounded", async () => {
+  await withSeed(async ({ actors, conversations }) => {
+    const counts = await adminData.getManagerExceptionCounts(actors.managerLido);
+    assert.equal(counts.unassignedLeads >= 2, true);
+    assert.equal(counts.companyPendingHandoffs, 0);
+    assert.equal(counts.closingReplyWindow, 0);
+    assert.equal(counts.managerHelp, 0);
+    assert.equal(counts.historicalBacklog, 0);
+    const result = await adminData.recordPrivateFollowUpBatch(
+      { conversationIds: [conversations.C1, conversations.C3] },
+      actors.managerLido,
+    );
+    assert.deepEqual(result.conversationIds, [conversations.C1]);
+    const undone = await adminData.undoPrivateFollowUpBatch(
+      { conversationIds: [conversations.C1, conversations.C3] },
+      actors.managerLido,
+    );
+    assert.deepEqual(undone.conversationIds, [conversations.C1]);
+    await assert.rejects(
+      () => adminData.getManagerExceptionCounts(actors.agentA),
+      (error) => error instanceof Response && error.status === 403,
+    );
+  });
+});
 test("internal test records stay out of attention counts and daily tasks", async () => {
   await withSeed(async ({ actors }) => {
     const beforeCounts = await counts(actors.admin);

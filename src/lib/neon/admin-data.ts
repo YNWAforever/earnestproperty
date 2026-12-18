@@ -37,6 +37,8 @@ import {
   campaignIdSchema,
   clearContactWhatsappOptOutSchema,
   completeAdminLeadActivitySchema,
+  conversationFollowUpBatchSchema,
+  conversationFollowUpSchema,
   finishCampaignWithoutSendingSchema,
   requeueFailedCampaignRecipientsSchema,
   updateAdminInquiryStatusSchema,
@@ -584,6 +586,82 @@ const completeAdminLeadActivityServer = createServerFn({ method: "POST" })
     return adminData.completeAdminLeadActivity(data, staff);
   });
 
+const recordConversationFollowUpServer = createServerFn({ method: "POST" })
+  .inputValidator((data) => conversationFollowUpSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager", "agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.recordConversationFollowUp(data, staff);
+  });
+
+export async function recordConversationFollowUp(options: {
+  data: {
+    conversationId: string;
+    action: "phone" | "external_whatsapp" | "viewing" | "later" | "manager_help" | "not_needed";
+    reason: string | null;
+    dueAt: string | null;
+  };
+}) {
+  return callStaffServerFn(async () =>
+    recordConversationFollowUpServer(await withStaffAuthHeaders(options)),
+  );
+}
+
+const undoConversationFollowUpServer = createServerFn({ method: "POST" })
+  .inputValidator((data: { conversationId: string }) =>
+    conversationFollowUpSchema.pick({ conversationId: true }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager", "agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.undoConversationFollowUp(data, staff);
+  });
+
+export async function undoConversationFollowUp(options: { data: { conversationId: string } }) {
+  return callStaffServerFn(async () =>
+    undoConversationFollowUpServer(await withStaffAuthHeaders(options)),
+  );
+}
+
+const fetchManagerExceptionCountsServer = createServerFn({ method: "GET" }).handler(async () => {
+  const staff = await requireStaff(["admin", "manager"]);
+  const adminData = await import("./admin-data.server");
+  return adminData.getManagerExceptionCounts(staff);
+});
+
+export async function fetchManagerExceptionCounts() {
+  return callStaffServerFn(async () =>
+    fetchManagerExceptionCountsServer(await withStaffAuthHeaders()),
+  );
+}
+
+const recordPrivateFollowUpBatchServer = createServerFn({ method: "POST" })
+  .inputValidator((data) => conversationFollowUpBatchSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.recordPrivateFollowUpBatch(data, staff);
+  });
+
+export async function recordPrivateFollowUpBatch(options: { data: { conversationIds: string[] } }) {
+  return callStaffServerFn(async () =>
+    recordPrivateFollowUpBatchServer(await withStaffAuthHeaders(options)),
+  );
+}
+
+const undoPrivateFollowUpBatchServer = createServerFn({ method: "POST" })
+  .inputValidator((data) => conversationFollowUpBatchSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.undoPrivateFollowUpBatch(data, staff);
+  });
+
+export async function undoPrivateFollowUpBatch(options: { data: { conversationIds: string[] } }) {
+  return callStaffServerFn(async () =>
+    undoPrivateFollowUpBatchServer(await withStaffAuthHeaders(options)),
+  );
+}
 export async function completeAdminLeadActivity(options: {
   data: { activity_id: string; lead_id: string };
 }) {

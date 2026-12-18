@@ -31,6 +31,7 @@ export const INBOX_CONVERSATION_STATUSES = [
   "urgent",
   "backlog",
   "handoff",
+  "acknowledged",
 ] as const;
 
 export type InboxConversationStatus = (typeof INBOX_CONVERSATION_STATUSES)[number];

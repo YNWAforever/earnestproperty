@@ -23,7 +23,9 @@ import { staffPhoneSql } from "./staff-phone-sql";
 import { markedContactSql } from "./lead-quality-sql";
 import { internalTestContactSql, internalTestLeadSql } from "./lead-test-data-sql";
 import { compareDailyTasks, URGENT_REPLY_MS, waitingBucket } from "../admin/daily-work";
+import { followUpWrite, type FollowUpAction } from "../admin/follow-up-actions";
 import {
+  actionableAwaitingHumanReplySql,
   actionableHandoffConditionsSql,
   conversationAwaitingHumanReplySql,
   conversationWaitingSinceSql,
@@ -1086,10 +1088,18 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
          AND NOT ${staffPhoneSql("c.phone")}
          AND NOT ${markedContactSql("w.contact_id")}
          AND NOT ${internalTestContactSql("c")}
-         AND ${conversationAwaitingHumanReplySql("w")}
+         AND ${actionableAwaitingHumanReplySql("w")}
      )
      SELECT
-       (SELECT count(*)::int FROM awaiting) AS unanswered_conversations,
+       (SELECT count(*)::int FROM whatsapp_conversations raw_w
+          LEFT JOIN crm_contacts raw_c ON raw_c.id = raw_w.contact_id
+         WHERE ($2::uuid IS NULL OR raw_w.assigned_agent_id = $2::uuid)
+           AND wa_can_read_conversation($1::uuid, raw_w.id)
+           AND NOT ${staffPhoneSql("raw_c.phone")}
+           AND NOT ${markedContactSql("raw_w.contact_id")}
+           AND NOT ${internalTestContactSql("raw_c")}
+           AND ${conversationAwaitingHumanReplySql("raw_w")}) AS unanswered_conversations,
+       (SELECT count(*)::int FROM awaiting) AS actionable_unanswered_conversations,
        (SELECT count(*)::int FROM awaiting
          WHERE waiting_since <= now() - interval '22 hours'
            AND waiting_since > now() - interval '24 hours') AS urgent_conversations,
@@ -1150,6 +1160,7 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
   const row = rows[0] ?? {};
   return {
     unansweredConversations: numberOrNull(row.unanswered_conversations) ?? 0,
+    actionableUnansweredConversations: numberOrNull(row.actionable_unanswered_conversations) ?? 0,
     urgentConversations: numberOrNull(row.urgent_conversations) ?? 0,
     backlogConversations: numberOrNull(row.backlog_conversations) ?? 0,
     awaitingHandoff: numberOrNull(row.awaiting_handoff) ?? 0,
@@ -1185,7 +1196,7 @@ export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDaily
          AND NOT ${staffPhoneSql("c.phone")}
          AND NOT ${markedContactSql("w.contact_id")}
          AND NOT ${internalTestContactSql("c")}
-         AND ${conversationAwaitingHumanReplySql("w")}
+         AND ${actionableAwaitingHumanReplySql("w")}
        ORDER BY waiting_since ASC NULLS LAST, w.id ASC
        LIMIT 300`,
     [actor.staffId, scope],
@@ -1846,10 +1857,6 @@ export async function saveAdminTransaction(input: AdminTransactionInput, actor: 
 
   if (input.id && !rows[0]) {
     if (scope !== null) throw new Response("Forbidden", { status: 403 });
-    const existing = await queryRows("SELECT id FROM transactions WHERE id = $1", [input.id]);
-    if (existing[0]) {
-      throw new Response("Verified attribution requires a reasoned correction", { status: 409 });
-    }
     return { id: "", error: "Not found" };
   }
   const id = stringOrEmpty(rows[0]?.id);
@@ -5494,4 +5501,192 @@ export async function fetchLeadLiveAgentTranscript(
     text: stringOrEmpty(row.message_text),
     created_at: rowDate(row.created_at),
   }));
+}
+async function assertConversationInScope(conversationId: string, actor: StaffAccess) {
+  const rows = await queryRows(
+    `SELECT 1 FROM whatsapp_conversations w
+      WHERE w.id=$1::uuid AND ($2::uuid IS NULL OR w.assigned_agent_id=$2::uuid)
+        AND wa_can_read_conversation($3::uuid, w.id) LIMIT 1`,
+    [conversationId, agentScope(actor), actor.staffId],
+  );
+  if (!rows[0]) throw new Response("Forbidden", { status: 403 });
+}
+
+export async function recordConversationFollowUp(
+  input: {
+    conversationId: string;
+    action: FollowUpAction;
+    reason: string | null;
+    dueAt: string | null;
+  },
+  actor: StaffAccess,
+) {
+  await assertConversationInScope(input.conversationId, actor);
+  const write = followUpWrite(input.action, input.reason, input.dueAt);
+  const existing = await queryRows(
+    `SELECT ack.id
+       FROM conversation_work_acknowledgements ack
+       JOIN whatsapp_conversations w ON w.id = ack.conversation_id
+      WHERE ack.conversation_id = $1::uuid
+        AND ack.undone_at IS NULL
+        AND ack.reason = $2
+        AND ack.acknowledged_at >= COALESCE(${conversationWaitingSinceSql("w")}, '-infinity'::timestamptz)
+      LIMIT 1`,
+    [input.conversationId, write.acknowledgementReason],
+  );
+  if (existing[0]) return { acknowledgementId: stringOrEmpty(existing[0].id) };
+  const rows = await queryRows(
+    `WITH ins AS (
+       INSERT INTO conversation_work_acknowledgements
+         (conversation_id, actor_staff_id, reason, note)
+       VALUES ($1::uuid, $2::uuid, $3, NULLIF($4, '')) RETURNING id
+     ), activity AS (
+       INSERT INTO crm_activities
+         (lead_id, contact_id, staff_user_id, activity_type, body, due_at, completed_at)
+       SELECT l.id, l.contact_id, $2::uuid, $5, $4, $6::timestamptz, CASE WHEN $7::boolean THEN now() ELSE NULL END
+         FROM inquiries i JOIN crm_leads l ON l.id=i.crm_lead_id
+        WHERE i.conversation_id=$1::uuid
+       RETURNING id
+     ), audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $2::uuid, 'conversation.follow_up', 'conversation', $1::uuid,
+              jsonb_build_object('acknowledgementId', ins.id, 'reason', $3) FROM ins
+       RETURNING id
+     ) SELECT id FROM ins`,
+    [
+      input.conversationId,
+      actor.staffId,
+      write.acknowledgementReason,
+      write.body,
+      write.activityType,
+      write.dueAt,
+      write.completed,
+    ],
+  );
+  return { acknowledgementId: stringOrEmpty(rows[0]?.id) };
+}
+export async function undoConversationFollowUp(
+  input: { conversationId: string },
+  actor: StaffAccess,
+) {
+  await assertConversationInScope(input.conversationId, actor);
+  const rows = await queryRows(
+    `WITH undone AS (
+       UPDATE conversation_work_acknowledgements
+          SET undone_at=now(), undone_by=$2::uuid
+        WHERE conversation_id=$1::uuid AND undone_at IS NULL
+       RETURNING id
+     ), audit AS (
+       INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+       SELECT $2::uuid, 'conversation.follow_up.undo', 'conversation', $1::uuid,
+              jsonb_build_object('acknowledgementId', id) FROM undone
+       RETURNING id
+     )
+     SELECT id FROM undone`,
+    [input.conversationId, actor.staffId],
+  );
+  return { undone: rows.length };
+}
+function assertManager(actor: StaffAccess) {
+  if (!actor.roles.some((role) => role === "admin" || role === "manager"))
+    throw new Response("Forbidden", { status: 403 });
+}
+
+export async function getManagerExceptionCounts(actor: StaffAccess) {
+  assertManager(actor);
+  const rows = await queryRows(
+    `WITH conversations AS (
+       SELECT w.id, ${conversationWaitingSinceSql("w")} AS waiting_since,
+              ${actionableAwaitingHumanReplySql("w")} AS actionable
+         FROM whatsapp_conversations w
+         LEFT JOIN crm_contacts c ON c.id = w.contact_id
+        WHERE wa_can_read_conversation($1::uuid, w.id)
+          AND NOT ${staffPhoneSql("c.phone")}
+          AND NOT ${markedContactSql("w.contact_id")}
+          AND NOT ${internalTestContactSql("c")}
+     )
+     SELECT
+       (SELECT count(*)::int FROM crm_leads l
+          LEFT JOIN crm_contacts c ON c.id = l.contact_id
+         WHERE l.stage NOT IN ('closed_won', 'closed_lost')
+           AND l.assigned_agent_id IS NULL AND l.quality IS NULL
+           AND NOT ${staffPhoneSql("c.phone")} AND NOT ${internalTestLeadSql("l", "c")}
+       ) AS unassigned_leads,
+       (SELECT count(DISTINCT n.conversation_id)::int
+          FROM staff_notification_intents n
+          JOIN inquiries i ON i.id = n.inquiry_id
+          JOIN whatsapp_conversations w ON w.id = n.conversation_id
+          LEFT JOIN crm_contacts c ON c.id = w.contact_id
+         WHERE n.work_state = 'pending'
+           AND ${actionableHandoffConditionsSql({ w: "w", n: "n", i: "i" })}
+           AND NOT ${staffPhoneSql("c.phone")}
+           AND NOT ${markedContactSql("w.contact_id")}
+           AND NOT ${internalTestContactSql("c")}
+       ) AS company_pending_handoffs,
+       (SELECT count(*)::int FROM conversations
+         WHERE actionable AND waiting_since <= now() - interval '22 hours'
+           AND waiting_since > now() - interval '24 hours') AS closing_reply_window,
+       (SELECT count(DISTINCT a.lead_id)::int FROM crm_activities a
+          JOIN crm_leads l ON l.id = a.lead_id
+          LEFT JOIN crm_contacts c ON c.id = l.contact_id
+         WHERE a.activity_type = 'task' AND a.completed_at IS NULL
+           AND l.stage NOT IN ('closed_won', 'closed_lost')
+           AND NOT ${staffPhoneSql("c.phone")} AND NOT ${internalTestLeadSql("l", "c")}
+       ) AS manager_help,
+       (SELECT count(*)::int FROM conversations
+         WHERE actionable AND waiting_since <= now() - interval '24 hours') AS historical_backlog`,
+    [actor.staffId],
+  );
+  const row = rows[0] ?? {};
+  return {
+    unassignedLeads: numberOrNull(row.unassigned_leads) ?? 0,
+    companyPendingHandoffs: numberOrNull(row.company_pending_handoffs) ?? 0,
+    closingReplyWindow: numberOrNull(row.closing_reply_window) ?? 0,
+    managerHelp: numberOrNull(row.manager_help) ?? 0,
+    historicalBacklog: numberOrNull(row.historical_backlog) ?? 0,
+  };
+}
+async function authorizedConversationIds(ids: readonly string[], actor: StaffAccess) {
+  const rows = await queryRows(
+    `SELECT w.id::text AS id FROM whatsapp_conversations w
+      WHERE w.id = ANY($1::uuid[])
+        AND ($2::uuid IS NULL OR w.assigned_agent_id = $2::uuid)
+        AND wa_can_read_conversation($3::uuid, w.id)`,
+    [ids, agentScope(actor), actor.staffId],
+  );
+  return rows.map((row) => stringOrEmpty(row.id));
+}
+
+export async function recordPrivateFollowUpBatch(
+  input: { conversationIds: string[] },
+  actor: StaffAccess,
+) {
+  assertManager(actor);
+  const ids = await authorizedConversationIds(input.conversationIds, actor);
+  if (!ids.length) return { conversationIds: [] };
+  await queryRows(
+    `INSERT INTO conversation_work_acknowledgements (conversation_id, actor_staff_id, reason)
+     SELECT allowed.id, $2::uuid, 'private_phone' FROM unnest($1::uuid[]) AS allowed(id)
+      WHERE NOT EXISTS (SELECT 1 FROM conversation_work_acknowledgements ack
+        WHERE ack.conversation_id = allowed.id AND ack.undone_at IS NULL)`,
+    [ids, actor.staffId],
+  );
+  return { conversationIds: ids };
+}
+
+export async function undoPrivateFollowUpBatch(
+  input: { conversationIds: string[] },
+  actor: StaffAccess,
+) {
+  assertManager(actor);
+  const ids = await authorizedConversationIds(input.conversationIds, actor);
+  if (!ids.length) return { conversationIds: [] };
+  const rows = await queryRows(
+    `UPDATE conversation_work_acknowledgements
+        SET undone_at = now(), undone_by = $2::uuid
+      WHERE conversation_id = ANY($1::uuid[]) AND undone_at IS NULL
+      RETURNING conversation_id::text AS conversation_id`,
+    [ids, actor.staffId],
+  );
+  return { conversationIds: rows.map((row) => stringOrEmpty(row.conversation_id)) };
 }

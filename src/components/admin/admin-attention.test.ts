@@ -25,6 +25,7 @@ function counts(
 ): AdminAttentionCounts {
   return {
     unansweredConversations,
+    actionableUnansweredConversations: unansweredConversations,
     urgentConversations: 0,
     backlogConversations: 0,
     awaitingHandoff: 0,

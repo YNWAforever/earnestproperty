@@ -84,6 +84,8 @@ import {
   sendAdminConversationReply,
   sendAdminConversationTemplate,
   updateAdminConversation,
+  recordConversationFollowUp,
+  undoConversationFollowUp,
 } from "@/lib/neon/admin-data";
 import { canReplyToConversation, conversationAttention } from "@/lib/neon/admin-workflow";
 import { describeTemplateParameters } from "@/lib/woztell/template-preview";
@@ -1666,6 +1668,30 @@ function ConversationList({
             aria-current={selectedId === conversation.id ? "true" : undefined}
             onClick={() => onOpen(conversation.id)}
           >
+            <span className="flex flex-wrap gap-1">
+              {(["phone", "external_whatsapp", "later"] as const).map((action) => (
+                <Button
+                  key={action}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={async (event) => {
+                    event.stopPropagation();
+                    await recordConversationFollowUp({
+                      data: {
+                        conversationId: conversation.id,
+                        action,
+                        reason: null,
+                        dueAt:
+                          action === "later" ? new Date(Date.now() + 86400000).toISOString() : null,
+                      },
+                    });
+                  }}
+                >
+                  {action}
+                </Button>
+              ))}
+            </span>
             <span className="flex items-start justify-between gap-3">
               <span className="flex min-w-0 items-start gap-2">
                 {attention.awaitingReply ? (
