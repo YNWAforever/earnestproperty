@@ -1,4 +1,5 @@
 import { assertWorkspaceCurrent, dispatchWorkspaceRequest } from "../admin/workspace-request";
+import { SHARE_RESULTS_PERIODS, type ShareResultsPeriod } from "../admin/share-results";
 import {
   parseAdminPageInput,
   type AdminPageInput,
@@ -661,6 +662,26 @@ export async function undoPrivateFollowUpBatch(options: { data: { conversationId
     undoPrivateFollowUpBatchServer(await withStaffAuthHeaders(options)),
   );
 }
+
+const fetchShareResultsServer = createServerFn({ method: "GET" })
+  .inputValidator((data: { period: string }) =>
+    z
+      .object({ period: z.enum(SHARE_RESULTS_PERIODS) })
+      .strict()
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.getShareResults(data.period, staff);
+  });
+
+export async function fetchShareResults(options: { data: { period: ShareResultsPeriod } }) {
+  return callStaffServerFn(async () =>
+    fetchShareResultsServer(await withStaffAuthHeaders(options)),
+  );
+}
+
 export async function completeAdminLeadActivity(options: {
   data: { activity_id: string; lead_id: string };
 }) {

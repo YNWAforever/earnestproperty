@@ -19,6 +19,7 @@ export const NAV_ENTRIES: readonly { to: string; roles: readonly NavRole[] }[] =
   { to: "/admin/leads", roles: STAFF },
   { to: "/admin/whatsapp", roles: STAFF },
   { to: "/admin/leads/command-center", roles: EDITORS },
+  { to: "/admin/leads/share-results", roles: EDITORS },
   { to: "/admin/listings", roles: STAFF },
   { to: "/admin/property-sync", roles: EDITORS },
   { to: "/admin/transactions", roles: STAFF },

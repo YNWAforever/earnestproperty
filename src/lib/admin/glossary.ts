@@ -8,7 +8,7 @@ import type { StaffAccessRole } from "@/lib/neon/admin-data.types";
 import type { CmsRevisionSummary } from "@/lib/neon/admin-cms.types";
 import type { JobStatus } from "@/lib/admin/operations/operations-types";
 
-export { JOB_TYPE_LABELS, JOB_FAILURE_REASONS } from "@/lib/admin/job-labels";
+export { JOB_TYPE_LABELS, JOB_FAILURE_REASONS } from "./job-labels.ts";
 
 /** The approved terms. Screens use these words; the Task 8 copy table is the source. */
 export const ADMIN_TERMS = {
@@ -24,6 +24,12 @@ export const ADMIN_TERMS = {
   publish: "發布",
   websiteChat: "問樓助手",
   inbox: "WhatsApp 收件匣",
+  shareResults: "分享成效",
+  shareEnquiries: "分享查詢",
+  directEnquiries: "直接查詢",
+  periodWeek: "本週",
+  periodMonth: "本月",
+  periodAll: "累計",
 } as const;
 
 export type LeadStage =

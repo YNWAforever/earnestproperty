@@ -152,6 +152,7 @@ export const MIGRATION_VERSIONS = Object.freeze([
   "20261216120000_share_events.sql",
   "20261216130000_share_channel_attribution.sql",
   "20261218120000_conversation_work_acknowledgements.sql",
+  "20261218130000_crm_lead_closed_won_at.sql",
 ]);
 
 /**

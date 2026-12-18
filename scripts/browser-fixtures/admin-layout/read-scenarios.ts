@@ -2,6 +2,11 @@
 export * from "./synthetic-api";
 import * as base from "./synthetic-api";
 import { read, scenario } from "./read-control";
+import type {
+  ShareResultsData,
+  ShareResultsPeriod,
+  ShareResultOutcome,
+} from "../../../src/lib/admin/share-results";
 export const fetchAgentShareLinkContext = read("share-context", async () => {
   const context = await base.fetchAgentShareLinkContext();
   if (scenario.mode !== "share-ready") return context;
@@ -16,12 +21,59 @@ export const fetchAgentShareLinkContext = read("share-context", async () => {
     ? { ...context, me: first }
     : { ...context, selectableAgents: [second, first] };
 });
-export const fetchAdminPage = read("page", base.fetchAdminPage, (value) => ({
-  ...value,
-  rows: [],
-  total: 0,
-  nextCursor: null,
-}));
+const sharedCount = (period?: ShareResultsPeriod) => (period === "all" ? 3 : 2);
+const directRow = {
+  key: "direct",
+  staffId: null,
+  name: "直接查詢",
+  shareEnquiries: 0,
+  viewings: 0,
+  closedWon: 0,
+};
+
+export const fetchShareResults = read(
+  "share-results",
+  async ({ data }: { data: { period: ShareResultsPeriod } }): Promise<ShareResultsData> => ({
+    period: data.period,
+    generatedAt: new Date().toISOString(),
+    rows: [
+      {
+        key: base.ids.staff,
+        staffId: base.ids.staff,
+        name: "合成同事甲",
+        shareEnquiries: sharedCount(data.period),
+        viewings: 1,
+        closedWon: 0,
+      },
+      { ...directRow, shareEnquiries: 1 },
+    ],
+  }),
+  (value) => ({ ...value, rows: [directRow] }),
+);
+
+type LayoutPageInput = Parameters<typeof base.fetchAdminPage>[0] & {
+  data: { share?: string; outcome?: ShareResultOutcome; period?: ShareResultsPeriod };
+};
+export const fetchAdminPage = read(
+  "page",
+  async (input: LayoutPageInput) => {
+    const result = await base.fetchAdminPage(input);
+    const { resource, share, outcome, period } = input.data;
+    if (resource !== "leads" || !share) return result;
+    const rows = result.rows.filter((_, index) => {
+      if (outcome === "won") return false;
+      if (share === "direct") return outcome === "share" && index === 3;
+      return share === base.ids.staff && index < (outcome === "viewing" ? 1 : sharedCount(period));
+    });
+    return { ...result, rows, total: rows.length };
+  },
+  (value) => ({
+    ...value,
+    rows: [],
+    total: 0,
+    nextCursor: null,
+  }),
+);
 export const fetchAdminEstateFaqs = read("estate-faqs", base.fetchAdminEstateFaqs);
 export const fetchAdminCms = read("cms", base.fetchAdminCms, (value) => ({
   ...value,

@@ -25,6 +25,10 @@ const FIRST_READ = {
     file: "src/lib/neon/admin-data.ts",
     anchor: "const fetchCommandCenterServer",
   },
+  "/admin/leads/share-results": {
+    file: "src/lib/neon/admin-data.ts",
+    anchor: "const fetchShareResultsServer",
+  },
   "/admin/listings": {
     file: "src/lib/neon/admin-properties.ts",
     anchor: "async function staff()",
@@ -85,20 +89,19 @@ function rolesAcceptedByServer(spec) {
   return [...match[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
 }
 
-test("role guards cover every destination while presentation omits the workflow-only shortcut", () => {
+test("role guards cover every destination including the customer workflow tabs", () => {
   assert.deepEqual(Object.keys(FIRST_READ).sort(), NAV_ENTRIES.map((e) => e.to).sort());
   const shellTargets = ADMIN_NAV_GROUPS.flatMap((group) => group.items.map((item) => item.to));
+  const tabs = ["/admin/leads/command-center", "/admin/leads/share-results"];
   assert.equal(new Set(shellTargets).size, 16);
   assert.deepEqual(
     [...shellTargets].sort(),
     NAV_ENTRIES.map((entry) => entry.to)
-      .filter((to) => to !== "/admin/leads/command-center")
+      .filter((to) => !tabs.includes(to))
       .sort(),
   );
-  assert.match(
-    read("src/components/admin/CustomerWorkflowNav.tsx"),
-    /to: "\/admin\/leads\/command-center"/,
-  );
+  const workflow = read("src/components/admin/CustomerWorkflowNav.tsx");
+  for (const tab of tabs) assert.ok(workflow.includes(`to: "${tab}"`));
   assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "daily")?.items.length, 5);
   assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "management")?.collapsible, true);
   assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "settings")?.collapsible, true);

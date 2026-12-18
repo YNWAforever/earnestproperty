@@ -538,6 +538,7 @@ test("manager team read never exposes staff management actions", async ({ page }
 
 for (const [path, target] of [
   ["/admin/leads/command-center?queue=unassigned", "/admin/leads"],
+  ["/admin/leads/share-results?period=month", "/admin/leads"],
   [
     "/admin/whatsapp-settings?staffId=60000000-0000-4000-8000-000000000001&step=2",
     "/admin/whatsapp-settings",
@@ -621,7 +622,12 @@ for (const role of ["admin", "manager"]) {
   }) => {
     await fixture.open(page, { path: "/admin/leads", role });
     const work = page.getByRole("navigation", { name: "客戶工作入口" });
-    await expect(work.getByRole("link")).toHaveText(["查詢名單", "主管優先跟進", "WhatsApp 對話"]);
+    await expect(work.getByRole("link")).toHaveText([
+      "查詢名單",
+      "主管優先跟進",
+      "分享成效",
+      "WhatsApp 對話",
+    ]);
     await expect(work.locator('[aria-current="page"]')).toHaveText(["查詢名單"]);
     await expect(page.locator("[data-admin-header]")).toContainText(
       "查詢名單：搜尋、更新階段、指派代理及查看客戶跟進紀錄。",
@@ -631,6 +637,10 @@ for (const role of ["admin", "manager"]) {
     await expect(work.locator('[aria-current="page"]')).toHaveText(["主管優先跟進"]);
     await expect(page.getByRole("heading", { level: 1, name: "跟進工作台" })).toBeVisible();
     await expect(page.locator("[data-admin-header]")).toContainText("主管優先跟進：");
+    await work.getByRole("link", { name: "分享成效", exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/leads\/share-results$/);
+    await expect(work.locator('[aria-current="page"]')).toHaveText(["分享成效"]);
+    await expect(page.getByRole("heading", { level: 1, name: "分享成效" })).toBeVisible();
     await work.getByRole("link", { name: "WhatsApp 對話", exact: true }).click();
     await expect(page).toHaveURL(/\/admin\/whatsapp$/);
     await expect(work.locator('[aria-current="page"]')).toHaveText(["WhatsApp 對話"]);
@@ -656,7 +666,13 @@ test("mobile customer workflow links fit and keep 44px touch targets", async ({ 
   await fixture.open(page, { path: "/admin/leads", role: "manager", width: 390 });
   const work = page.getByRole("navigation", { name: "客戶工作入口" });
   const links = work.getByRole("link");
-  await expect(links).toHaveCount(3);
+  await expect(links).toHaveCount(4);
+  const positions = await links.evaluateAll((items) =>
+    items.map((item) => item.getBoundingClientRect().top),
+  );
+  expect(positions[0]).toEqual(positions[1]);
+  expect(positions[2]).toEqual(positions[3]);
+  expect(positions[2]).toBeGreaterThan(positions[0]);
   for (const link of await links.all()) {
     await expect(link).toBeVisible();
     expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -664,6 +680,89 @@ test("mobile customer workflow links fit and keep 44px touch targets", async ({ 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
     true,
   );
+});
+
+test("share results periods and cell links reproduce the matching list after reload", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads/share-results", role: "manager", width: 320 });
+  const periods = page.getByRole("group", { name: "成效期間" });
+  await expect(periods.getByRole("button")).toHaveText(["本週", "本月", "累計"]);
+  await expect(periods.getByRole("button", { pressed: true })).toHaveText("本週");
+  for (const button of await periods.getByRole("button").all())
+    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "同事",
+    "分享查詢",
+    "已約睇樓",
+    "已成交",
+  ]);
+  await expect(page.getByRole("rowheader")).toHaveText(["合成同事甲", "直接查詢"]);
+  await expect(page.getByRole("link", { name: "合成同事甲 已成交 0" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await periods.getByRole("button", { name: "累計" }).click();
+  await expect(page).toHaveURL(/period=all/);
+  await expect(page.getByRole("link", { name: "合成同事甲 分享查詢 3" })).toBeVisible();
+  await periods.getByRole("button", { name: "本月" }).click();
+  await expect(page).toHaveURL(/period=month/);
+  await page.reload();
+  await expect(periods.getByRole("button", { pressed: true })).toHaveText("本月");
+  await page.getByRole("link", { name: "合成同事甲 已約睇樓 1" }).click();
+  await expect(page).toHaveURL(/\/admin\/leads\?/);
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
+    share: "20000000-0000-4000-8000-000000000001",
+    outcome: "viewing",
+    period: "month",
+  });
+  await page.reload();
+  await expect(page.getByText(/合成同事甲 · 已約睇樓 · 本月/)).toBeVisible();
+  await expect(page.getByText(/共 1 筆/)).toBeVisible();
+  await page.getByRole("button", { name: "清除分享成效篩選" }).click();
+  await expect(page).toHaveURL(/\/admin\/leads$/);
+  await expect(page.getByText(/共 7 筆/)).toBeVisible();
+});
+
+test("share results clears stale totals after a failed refresh and allows retry", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads/share-results" });
+  const refresh = page.getByRole("button", { name: "重新整理", exact: true });
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "error:share-results";
+  });
+  await refresh.click();
+  await expect(page.locator("[data-admin-body]")).toContainText(/失敗|未能/);
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "normal";
+  });
+  await refresh.click();
+  await expect(page.getByRole("rowheader")).toHaveText(["合成同事甲", "直接查詢"]);
+});
+
+test("share results empty period still links to zero direct wins", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/leads/share-results", state: "empty" });
+  await expect(page.getByRole("rowheader")).toHaveText(["直接查詢"]);
+  await page.getByRole("link", { name: "直接查詢 已成交 0" }).click();
+  await expect(page).toHaveURL(/\/admin\/leads\?/);
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
+    share: "direct",
+    outcome: "won",
+    period: "week",
+  });
+  await expect(page.getByText(/直接查詢 · 已成交 · 本週/)).toBeVisible();
+});
+
+test("share results agent direct access cannot load the board", async ({ page }) => {
+  await fixture.open(page, {
+    path: "/admin/leads/share-results",
+    role: "agent",
+    state: "hold:share-results",
+  });
+  await expect(page.locator("[data-admin-body]")).toContainText("目前沒有此頁的存取權限");
+  expect(
+    await page.evaluate(() => (window as unknown as ScopeFixture).adminLayoutReads.reads),
+  ).not.toContain("share-results");
 });
 
 test("mobile navigation has a 44px touch target", async ({ page }) => {
@@ -767,6 +866,7 @@ for (const path of [
   "/admin",
   "/admin/leads",
   "/admin/leads/command-center",
+  "/admin/leads/share-results",
   "/admin/whatsapp",
   "/admin/listings",
   "/admin/transactions",
@@ -943,7 +1043,8 @@ test("WhatsApp settings tabs are URL-backed and preserve legacy staff deep links
 const reviewedPaths = routeCases.filter(
   ({ route }) =>
     /^\/admin\/(agents|estates|transactions|cms|segments)(\/|$)/.test(route) ||
-    route.endsWith("command-center"),
+    route.endsWith("command-center") ||
+    route.endsWith("share-results"),
 );
 for (const item of reviewedPaths)
   test(`SEC review viewer downgrade unmounts the private workspace ${item.path}`, async ({
@@ -993,6 +1094,7 @@ for (const path of ["/admin/agents/new", "/admin/agents/20000000-0000-4000-8000-
 
 for (const [path, readName, privateText] of [
   ["/admin/leads/command-center", "command-center", "合成跟進客戶"],
+  ["/admin/leads/share-results", "share-results", "合成同事甲"],
   ["/admin/cms", "page", "合成屋苑"],
   ["/admin/agents", "agent-profiles", "合成代理甲"],
   ["/admin/estates", "page", "合成屋苑"],

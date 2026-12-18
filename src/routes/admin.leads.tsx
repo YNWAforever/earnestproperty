@@ -1,5 +1,16 @@
 import { shareChannelLabel } from "@/lib/property-share.js";
 import { buildLeadFollowUpMessage } from "@/lib/admin/lead-followup";
+import { ADMIN_TERMS } from "@/lib/admin/glossary";
+import {
+  DIRECT_SHARE_ROW_KEY,
+  SHARE_RESULT_LABELS,
+  SHARE_RESULTS_PERIOD_LABELS,
+  isShareResultKey,
+  isShareResultOutcome,
+  isShareResultsPeriod,
+  type ShareResultOutcome,
+  type ShareResultsPeriod,
+} from "@/lib/admin/share-results";
 import type { CursorPage } from "@/lib/neon/admin-pagination";
 import { adminErrorMessage } from "@/components/admin/admin-error-text";
 import {
@@ -138,6 +149,9 @@ type LeadFilters = {
   staff: StaffPhoneFilter;
   /** Leads marked 垃圾／測試: hidden by default (see lead-quality.ts). */
   quality: LeadQualityFilter;
+  share?: string;
+  outcome?: ShareResultOutcome;
+  period?: ShareResultsPeriod;
   query: string;
   /** FX-12: the 可能重複客戶 list (admin/manager only) replaces the lead table. */
   review?: "identity";
@@ -196,6 +210,11 @@ function parseLeadFilters(search: Record<string, unknown>): Partial<LeadFilters>
   }
   if (search.staff === "show" || search.staff === "only") result.staff = search.staff;
   if (search.quality === "show" || search.quality === "only") result.quality = search.quality;
+  if (isShareResultKey(search.share)) result.share = search.share;
+  if (isShareResultOutcome(search.outcome)) {
+    result.outcome = search.outcome;
+    result.period = isShareResultsPeriod(search.period) ? search.period : "week";
+  }
   if (typeof search.query === "string" && search.query.trim()) {
     result.query = search.query;
   }
@@ -279,6 +298,9 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       optIn: filters.optIn,
       staff: filters.staff,
       quality: filters.quality,
+      share: filters.share,
+      outcome: filters.outcome,
+      period: filters.period,
     }),
     [
       filters.cursor,
@@ -290,6 +312,9 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       filters.optIn,
       filters.staff,
       filters.quality,
+      filters.share,
+      filters.outcome,
+      filters.period,
     ],
   );
   const [result, setResult] = useState<{
@@ -345,9 +370,19 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   ) {
     const next = typeof updater === "function" ? updater(filters) : updater;
     if (
-      ["stage", "intent", "source", "agent_id", "optIn", "staff", "quality", "query"].some(
-        (key) => next[key as keyof LeadFilters] !== filters[key as keyof LeadFilters],
-      )
+      [
+        "stage",
+        "intent",
+        "source",
+        "agent_id",
+        "optIn",
+        "staff",
+        "quality",
+        "share",
+        "outcome",
+        "period",
+        "query",
+      ].some((key) => next[key as keyof LeadFilters] !== filters[key as keyof LeadFilters])
     )
       delete next.cursor;
     void navigate({
@@ -1157,6 +1192,36 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
           </Button>
         ) : null}
       </div>
+      {filters.share || filters.outcome ? (
+        <div
+          className="mb-3 flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label="分享成效篩選"
+        >
+          <Badge
+            variant="secondary"
+            className="min-h-9 max-w-full whitespace-normal break-words rounded-md px-3"
+          >
+            {shareResultsFilterText(filters, agents)}
+          </Badge>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-11 lg:h-9"
+            onClick={() =>
+              setFilters((current) => ({
+                ...current,
+                share: undefined,
+                outcome: undefined,
+                period: undefined,
+              }))
+            }
+          >
+            清除分享成效篩選
+          </Button>
+        </div>
+      ) : null}
       {reviewMode ? null : (
         <details className="mb-4 rounded-lg border p-3">
           <summary className="cursor-pointer text-sm font-medium">
@@ -2346,6 +2411,19 @@ function aiTagVariant(status: AdminLeadAiProfile["tags"][number]["status"]) {
 
 function agentLabel(agent: AdminAgentRow) {
   return agent.name ?? agent.email ?? "未命名代理";
+}
+
+function shareResultsFilterText(filters: LeadFilters, agents: AdminAgentRow[]) {
+  const agent = agents.find((item) => item.id === filters.share);
+  const share =
+    filters.share === DIRECT_SHARE_ROW_KEY
+      ? ADMIN_TERMS.directEnquiries
+      : filters.share
+        ? agent?.name || "代理"
+        : "全部查詢";
+  if (!filters.outcome) return `${ADMIN_TERMS.shareResults} · ${share}`;
+  const period = SHARE_RESULTS_PERIOD_LABELS[filters.period ?? "week"];
+  return `${share} · ${SHARE_RESULT_LABELS[filters.outcome]} · ${period}`;
 }
 
 function assertNoMutationError(result: unknown) {
