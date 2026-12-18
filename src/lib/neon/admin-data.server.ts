@@ -3550,6 +3550,8 @@ export async function markAdminLeadQuality(
 }
 
 export async function createAdminLeadActivity(input: AdminLeadActivityInput, actor: StaffAccess) {
+  if (input.activity_type === "viewing")
+    return { id: (await recordAdminLeadViewing({ lead_id: input.lead_id }, actor)).id };
   // Every sibling lead mutation scopes agents to their own rows; this one wrote
   // notes, calls and due-dated follow-ups against any lead_id the client sent.
   // The rows then surfaced in the real owner's timeline and in the Command
@@ -3611,9 +3613,8 @@ export async function recordAdminLeadViewing(
       statement: `SELECT l.id, l.assigned_agent_id
         FROM crm_leads l
         WHERE l.id = $1::uuid
-          AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
         FOR UPDATE`,
-      params: [input.lead_id, scope],
+      params: [input.lead_id],
     },
     {
       statement: `WITH target AS (

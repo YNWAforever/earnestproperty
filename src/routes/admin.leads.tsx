@@ -405,6 +405,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   const [forwardBusy, setForwardBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AdminLeadDetail | null>(null);
+  const [locallyRecordedViewingFor, setLocallyRecordedViewingFor] = useState<string | null>(null);
   const [draft, setDraft] = useState<LeadDraft | null>(null);
   // The version the draft was loaded from (or last saved as). Not `detail.version`:
   // addNote refreshes `detail` without touching the draft, which would otherwise
@@ -934,6 +935,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       if (!result.ok) throw new Error("更新失敗");
       saved = true;
       alreadyRecorded = result.alreadyRecorded;
+      setLocallyRecordedViewingFor(targetLeadId);
       if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
       const refreshed = await fetchAdminLead({ data: { id: targetLeadId } });
       if (
@@ -943,11 +945,17 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       )
         return;
       if (!refreshed) throw new Error("未能重新載入查詢");
-      setDetail(refreshed as AdminLeadDetail);
+      setDetail((current) =>
+        current?.id === targetLeadId ? { ...current, activities: refreshed.activities } : current,
+      );
       setDetailError(null);
       toast.success(alreadyRecorded ? "此查詢已有睇樓紀錄" : "已記錄睇樓");
     } catch (err) {
-      if (isWorkspaceCurrent(lifetime) && canApplyLeadDetail(targetLeadId)) {
+      if (
+        isWorkspaceCurrent(lifetime) &&
+        canApplyLeadDetail(targetLeadId) &&
+        requestId === detailRequestRef.current
+      ) {
         toast.error(
           saved
             ? alreadyRecorded
@@ -1102,7 +1110,9 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
 
   const isMutating = mutatingAction !== null;
   const hasRecordedViewing =
-    detail?.activities.some((activity) => activity.activity_type === "viewing") ?? false;
+    detail !== null &&
+    (locallyRecordedViewingFor === detail.id ||
+      detail.activities.some((activity) => activity.activity_type === "viewing"));
   const panelTitle = detail?.name ?? detail?.phone ?? "客戶查詢詳情";
   const panelDescription = detail
     ? `${stageLabels[detail.stage] ?? detail.stage} · ${formatIntent(detail.intent)} · ${formatDate(

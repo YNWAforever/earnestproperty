@@ -53,6 +53,7 @@ No new board query or attribution field is introduced. A recorded viewing is the
 - Sending WhatsApp messages, creating external partner actions, commissions or rankings.
 - A new schema migration, table or sidebar destination.
 - Changing the existing manager bulk-stage workflow.
+- Changing the existing WhatsApp inbox or follow-up workbench scheduling flow. Those workflows keep their own follow-up activities and due dates; the board already counts each lead at most once.
 
 ## Constraints
 

@@ -160,6 +160,17 @@ test("Sales records one viewing on their own lead and the manager board counts i
 
     const again = await adminData.recordAdminLeadViewing({ lead_id: leadId }, salesActor);
     assert.deepEqual(again, { ok: true, id: first.id, alreadyRecorded: true });
+    const generic = await adminData.createAdminLeadActivity(
+      {
+        lead_id: leadId,
+        activity_type: "viewing",
+        body: "另一個睇樓紀錄",
+        due_at: null,
+        completed_at: null,
+      },
+      salesActor,
+    );
+    assert.equal(generic.id, first.id);
     assert.equal((await viewingRows(leadId)).length, 1);
     assert.equal(
       (
@@ -185,6 +196,17 @@ test("Sales records one viewing on their own lead and the manager board counts i
     assert.equal(salesRow.closedWon, 0);
     assert.equal(board.rows.at(-1).viewings, 0);
   });
+});
+
+test("the viewing mutation locks every existing lead before checking ownership", () => {
+  const source = readFileSync(new URL("./admin-data.server.ts", import.meta.url), "utf8");
+  const start = source.indexOf("export async function recordAdminLeadViewing");
+  const end = source.indexOf("export async function completeAdminLeadActivity", start);
+  const body = source.slice(start, end);
+  assert.match(
+    body,
+    /SELECT l\.id, l\.assigned_agent_id\s+FROM crm_leads l\s+WHERE l\.id = \$1::uuid\s+FOR UPDATE/,
+  );
 });
 
 test("an existing viewing is reused without adding another activity", async () => {
