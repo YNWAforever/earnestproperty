@@ -39,7 +39,7 @@ import {
   type FollowUpAction,
 } from "@/lib/admin/follow-up-actions";
 import type { AdminDailyTasks, AdminTodayTask } from "@/lib/neon/admin-data.types";
-import { HEALTH_STATUS_LABELS } from "@/lib/admin/glossary";
+import { ADMIN_TERMS, HEALTH_STATUS_LABELS } from "@/lib/admin/glossary";
 import { hasPermission } from "@/lib/control-plane/role-permissions";
 import { listAdminTeam } from "@/lib/neon/admin-team";
 import type { AdminTeamList } from "@/lib/neon/admin-team.types";
@@ -190,10 +190,19 @@ function AdminHome() {
         showHealth ? "團隊、客戶查詢與系統狀態的即時工作起點。" : "查看今日待辦、客戶查詢與對話。"
       }
       actions={
-        <Button onClick={refreshAll} size="sm" type="button" variant="outline">
-          <RefreshCw aria-hidden="true" />
-          重新整理
-        </Button>
+        <>
+          {canSeeTeam || roles.includes("agent") ? (
+            <Button asChild size="sm" className="h-11 lg:h-9">
+              <Link to="/admin/leads" search={{ capture: "private" }}>
+                {ADMIN_TERMS.recordPrivateEnquiry}
+              </Link>
+            </Button>
+          ) : null}
+          <Button onClick={refreshAll} size="sm" type="button" variant="outline">
+            <RefreshCw aria-hidden="true" />
+            重新整理
+          </Button>
+        </>
       }
     >
       <section aria-labelledby="overview-work-heading" className="mb-6 space-y-3">

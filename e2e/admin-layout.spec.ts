@@ -9,6 +9,7 @@ type ScopeFixture = {
     acceptedNotes: { actor: string; input: Record<string, unknown> }[];
     leadUpdates: { actor: string; input: Record<string, unknown> }[];
     viewingMode: string;
+    privateMode: string;
     mutationPending: { release: () => void }[];
   };
   adminLayoutReads: {
@@ -132,6 +133,141 @@ test("lead directory errors survive list refresh and retry only the directory", 
   await retry.click();
   await expect(retry).toHaveCount(0);
   expect(await reads()).toHaveLength(2);
+});
+
+for (const width of [320, 390, 1440]) {
+  test(`private enquiry from overview validates, saves and opens the CRM lead at ${width}`, async ({
+    page,
+  }) => {
+    await fixture.open(page, { path: "/admin", role: "agent", width });
+    await page.getByRole("link", { name: "記錄私人查詢" }).click();
+    const dialog = page.getByRole("dialog", { name: "記錄私人查詢" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("客戶稱呼").fill("合成客戶");
+    await dialog.getByLabel("聯絡電話").fill("123");
+    const save = dialog.getByRole("button", { name: "儲存查詢" });
+    await save.click();
+    await expect(dialog.getByRole("alert")).toContainText("電話");
+    await dialog.getByLabel("聯絡電話").fill("6123 4567");
+    await dialog.getByLabel("電話", { exact: true }).check();
+    await dialog.getByLabel(/樓盤編號/).fill("EP123");
+    await dialog.getByLabel(/備註/).fill("星期六睇樓");
+    expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+      true,
+    );
+    await save.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(/\/admin\/leads\?lead=40000000-/);
+    await expect(
+      page.getByRole("dialog").getByRole("button", { name: "已約睇樓", exact: true }),
+    ).toBeEnabled();
+    const writes = await page.evaluate(() =>
+      (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+        (entry) => entry.name === "private-enquiry",
+      ),
+    );
+    expect(writes).toHaveLength(1);
+    expect(writes[0].input).toEqual({
+      requestId: expect.any(String),
+      name: "合成客戶",
+      phone: "6123 4567",
+      channel: "phone",
+      listingNo: "EP123",
+      note: "星期六睇樓",
+    });
+  });
+}
+
+test("private enquiry handles uncertain retries and offers the existing lead without overwriting", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads", role: "agent", width: 390 });
+  await page.getByRole("button", { name: "記錄私人查詢" }).click();
+  const dialog = page.getByRole("dialog", { name: "記錄私人查詢" });
+  const save = dialog.getByRole("button", { name: "儲存查詢" });
+  await expect(dialog.getByLabel("私人 WhatsApp")).toBeChecked();
+  await dialog.getByLabel("客戶稱呼").fill("合成客戶");
+  await dialog.getByLabel("聯絡電話").fill("61234567");
+  const setMode = (mode: string) =>
+    page.evaluate((value) => {
+      (window as unknown as ScopeFixture).dailyWorkFixture.privateMode = value;
+    }, mode);
+  await setMode("failure");
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("重試");
+  await expect(dialog.getByLabel("聯絡電話")).toHaveValue("61234567");
+  await setMode("restricted");
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("主管");
+  await expect(dialog.getByRole("button", { name: "開啟現有查詢" })).toHaveCount(0);
+  await setMode("existing");
+  await save.click();
+  await dialog.getByRole("button", { name: "開啟現有查詢" }).click();
+  await expect(page).toHaveURL(/\/admin\/leads\?lead=40000000-/);
+  const ids = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls
+      .filter((entry) => entry.name === "private-enquiry")
+      .map((entry) => (entry.input as { requestId: string }).requestId),
+  );
+  expect(ids).toHaveLength(3);
+  expect(new Set(ids).size).toBe(1);
+});
+
+test("private enquiry asks for rent or sale only for a shared public number", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/leads", role: "agent", width: 320 });
+  await page.getByRole("button", { name: "記錄私人查詢" }).click();
+  const dialog = page.getByRole("dialog", { name: "記錄私人查詢" });
+  await dialog.getByLabel("客戶稱呼").fill("合成客戶");
+  await dialog.getByLabel("聯絡電話").fill("61234567");
+  await dialog.getByLabel(/樓盤編號/).fill("EP001");
+  await expect(dialog.getByLabel("租盤")).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).dailyWorkFixture.privateMode = "choose_deal";
+  });
+  await dialog.getByRole("button", { name: "儲存查詢" }).click();
+  await dialog.getByLabel("租盤").check();
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).dailyWorkFixture.privateMode = "ok";
+  });
+  await dialog.getByRole("button", { name: "儲存查詢" }).click();
+  await expect(page).toHaveURL(/lead=40000000-/);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).dailyWorkFixture.calls
+          .filter((call) => call.name === "private-enquiry")
+          .at(-1)?.input,
+    ),
+  ).toMatchObject({
+    dealType: "rent",
+    listingNo: "EP001",
+    channel: "whatsapp",
+  });
+});
+
+test("private enquiry guards unsaved data and ignores a late result after a role change", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads", role: "agent" });
+  await page.getByRole("button", { name: "記錄私人查詢" }).click();
+  const dialog = page.getByRole("dialog", { name: "記錄私人查詢" });
+  await dialog.getByLabel("客戶稱呼").fill("合成客戶");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("尚未儲存", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await dialog.getByLabel("聯絡電話").fill("61234567");
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).dailyWorkFixture.privateMode = "delayed";
+  });
+  await dialog.getByRole("button", { name: "儲存查詢" }).click();
+  await expect(dialog.getByRole("button", { name: /儲存中/ })).toBeDisabled();
+  await changeScope(page, "viewer");
+  await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.mutationPending[0].release(),
+  );
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "記錄私人查詢" })).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.has("lead")).toBe(false);
 });
 
 test("Sales records a viewing once from their own lead without losing a draft", async ({
@@ -783,13 +919,14 @@ test("share results periods and cell links reproduce the matching list after rel
   await expect(periods.getByRole("button", { pressed: true })).toHaveText("本週");
   for (const button of await periods.getByRole("button").all())
     expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  await expect(page.getByRole("columnheader")).toHaveText([
+  const system = page.getByRole("table", { name: "本週分享成效" });
+  await expect(system.getByRole("columnheader")).toHaveText([
     "同事",
     "分享查詢",
     "已約睇樓",
     "已成交",
   ]);
-  await expect(page.getByRole("rowheader")).toHaveText(["合成同事甲", "直接查詢"]);
+  await expect(system.getByRole("rowheader")).toHaveText(["合成同事甲", "直接查詢"]);
   await expect(page.getByRole("link", { name: "合成同事甲 已成交 0" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await periods.getByRole("button", { name: "累計" }).click();
@@ -814,6 +951,39 @@ test("share results periods and cell links reproduce the matching list after rel
   await expect(page.getByText(/共 7 筆/)).toBeVisible();
 });
 
+test("private enquiry board separates self-reported outcomes and retains the recorder on reload", async ({
+  page,
+}) => {
+  await fixture.open(page, {
+    path: "/admin/leads/share-results?period=month",
+    role: "manager",
+    width: 320,
+  });
+  await expect(page.getByRole("heading", { name: /系統驗證分享/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /私人查詢.*手動記錄/ })).toBeVisible();
+  const reported = page.getByRole("table", { name: "本月私人查詢" });
+  await expect(reported.getByRole("columnheader")).toHaveText([
+    "記錄人",
+    "私人查詢",
+    "已約睇樓",
+    "已成交",
+  ]);
+  await expect(reported.getByRole("rowheader")).toHaveText(["合成同事甲"]);
+  await expect(reported.getByRole("link")).toHaveText(["2", "1", "1"]);
+  await reported.getByRole("link", { name: /已成交/ }).click();
+  await expect(page).toHaveURL(/privateRecorder=/);
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
+    privateRecorder: "20000000-0000-4000-8000-000000000001",
+    outcome: "won",
+    period: "month",
+  });
+  await page.reload();
+  await expect(page.getByText(/合成同事甲 · 私人查詢 · 已成交 · 本月/)).toBeVisible();
+  await expect(page.getByText(/共 1 筆/)).toBeVisible();
+  await page.getByRole("button", { name: "清除分享成效篩選" }).click();
+  await expect(page).toHaveURL(/\/admin\/leads$/);
+});
+
 test("share results clears stale totals after a failed refresh and allows retry", async ({
   page,
 }) => {
@@ -829,11 +999,12 @@ test("share results clears stale totals after a failed refresh and allows retry"
     (window as unknown as ScopeFixture).adminLayoutReads.mode = "normal";
   });
   await refresh.click();
-  await expect(page.getByRole("rowheader")).toHaveText(["合成同事甲", "直接查詢"]);
+  await expect(page.getByRole("rowheader")).toHaveText(["合成同事甲", "直接查詢", "合成同事甲"]);
 });
 
 test("share results empty period still links to zero direct wins", async ({ page }) => {
   await fixture.open(page, { path: "/admin/leads/share-results", state: "empty" });
+  await expect(page.getByText("暫無私人查詢紀錄。")).toBeVisible();
   await expect(page.getByRole("rowheader")).toHaveText(["直接查詢"]);
   await page.getByRole("link", { name: "直接查詢 已成交 0" }).click();
   await expect(page).toHaveURL(/\/admin\/leads\?/);

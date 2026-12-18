@@ -126,6 +126,21 @@ const cases: Case[] = [
     ],
   },
   {
+    name: "recordPrivateEnquiry",
+    schema: schemas.privateEnquirySchema,
+    accepts: [
+      { requestId: ROW, name: "陳先生", phone: "5123 4567", channel: "phone" },
+      {
+        requestId: ROW,
+        name: "陳先生",
+        phone: "+852 5123 4567",
+        channel: "whatsapp",
+        listingNo: "EP1234",
+        note: "想約星期六",
+      },
+    ],
+  },
+  {
     name: "recordAdminLeadViewing",
     schema: schemas.adminLeadViewingSchema,
     accepts: [{ lead_id: LEAD }],
@@ -675,6 +690,7 @@ describe("no staff write keeps a pass-through validator", () => {
       rejectAdminAiTagServer: "adminAiTagDecisionSchema",
       updateAdminLeadServer: "adminLeadUpdateSchema",
       createAdminLeadActivityServer: "adminLeadActivitySchema",
+      recordPrivateEnquiryServer: "privateEnquirySchema",
       recordAdminLeadViewingServer: "adminLeadViewingSchema",
       saveAdminAudienceServer: "adminAudienceSchema",
       deleteAdminAudienceServer: "adminRowIdSchema",

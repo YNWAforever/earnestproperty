@@ -47,20 +47,40 @@ export const fetchShareResults = read(
       },
       { ...directRow, shareEnquiries: 1 },
     ],
+    privateRows: [
+      {
+        key: base.ids.staff,
+        staffId: base.ids.staff,
+        name: "合成同事甲",
+        privateEnquiries: 2,
+        viewings: 1,
+        closedWon: 1,
+      },
+    ],
   }),
-  (value) => ({ ...value, rows: [directRow] }),
+  (value) => ({ ...value, rows: [directRow], privateRows: [] }),
 );
 
 type LayoutPageInput = Parameters<typeof base.fetchAdminPage>[0] & {
-  data: { share?: string; outcome?: ShareResultOutcome; period?: ShareResultsPeriod };
+  data: {
+    share?: string;
+    privateRecorder?: string;
+    outcome?: ShareResultOutcome;
+    period?: ShareResultsPeriod;
+  };
 };
 export const fetchAdminPage = read(
   "page",
   async (input: LayoutPageInput) => {
     const result = await base.fetchAdminPage(input);
-    const { resource, share, outcome, period } = input.data;
-    if (resource !== "leads" || !share) return result;
+    const { resource, share, privateRecorder, outcome, period } = input.data;
+    if (resource !== "leads" || (!share && !privateRecorder)) return result;
     const rows = result.rows.filter((_, index) => {
+      if (privateRecorder)
+        return (
+          privateRecorder === base.ids.staff &&
+          (index === 4 || (index === 5 && outcome === "share"))
+        );
       if (outcome === "won") return false;
       if (share === "direct") return outcome === "share" && index === 3;
       return share === base.ids.staff && index < (outcome === "viewing" ? 1 : sharedCount(period));

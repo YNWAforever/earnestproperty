@@ -736,6 +736,7 @@ export const approveAdminAiTag = () => noMutation("approveTag");
 export const rejectAdminAiTag = () => noMutation("rejectTag");
 export const createAdminLeadActivity = () => noMutation("leadActivity");
 export const recordAdminLeadViewing = () => noMutation("recordLeadViewing");
+export const recordPrivateEnquiry = () => noMutation("recordPrivateEnquiry");
 export const bulkUpdateAdminLeads = () => noMutation("bulkLeads");
 export const updateAdminLead = () => noMutation("updateLead");
 export const markAdminLeadQuality = () => noMutation("markLeadQuality");

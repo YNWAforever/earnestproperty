@@ -14,9 +14,13 @@ const BASE = [
   "20260830160000_branches_entity.sql",
   "20261210160000_crm_lead_quality.sql",
   "20261129190000_inquiry_share_attribution.sql",
+  "20261216130000_share_channel_attribution.sql",
   "20261218130000_crm_lead_closed_won_at.sql",
+  "20261219090000_crm_private_enquiries.sql",
 ].map(sql);
 const SHIM = `
+ALTER TABLE properties ADD COLUMN IF NOT EXISTS source_authority text;
+CREATE TABLE property_public_members (property_id uuid PRIMARY KEY, public_listing_no text NOT NULL);
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS public_listing_no text;
 ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS crm_lead_id uuid;`;
 
@@ -136,6 +140,251 @@ async function readLeadPage(input, actor) {
   const rows = typeof result.rows === "string" ? JSON.parse(result.rows) : result.rows;
   return { rows, total: Number(result.total), input: built.input };
 }
+
+function privateInput(fields = {}) {
+  return {
+    requestId: randomUUID(),
+    name: "合成客戶",
+    phone: "5123 4567",
+    channel: "whatsapp",
+    ...fields,
+  };
+}
+
+test("private records require an authenticated writer and cannot forge ownership or attribution", async () => {
+  await withDb(async () => {
+    const staffId = await addStaff();
+    const writer = actorFor(staffId, ["agent"]);
+    const input = privateInput();
+    await assert.rejects(
+      () => adminData.recordPrivateEnquiry(input, actorFor(staffId, ["viewer"])),
+      (error) => error.status === 403,
+    );
+    for (const invalid of [
+      { name: "  " },
+      { phone: "123" },
+      { phone: "51234567/91234567" },
+      { channel: "website" },
+      { assigned_agent_id: randomUUID() },
+      { share_agent_id: staffId },
+      { note: "字".repeat(1001) },
+      { requestId: "invalid" },
+    ]) {
+      await assert.rejects(
+        () => adminData.recordPrivateEnquiry({ ...input, ...invalid }, writer),
+        (error) => error.status === 400,
+      );
+    }
+    await addStaff({ phone: "51234567" });
+    assert.deepEqual(await adminData.recordPrivateEnquiry(input, writer), {
+      status: "staff_number",
+    });
+    assert.equal((await run("SELECT id FROM crm_contacts")).length, 0);
+  });
+});
+
+test("private capture links an active listing, creates one CRM lead and never opts in or sends", async () => {
+  await withDb(async () => {
+    const sales = await addStaff({ nameZh: "合成代理" });
+    const writer = actorFor(sales, ["agent"]);
+    const input = privateInput({ listingNo: " ep123 ", note: "  約星期六  " });
+    await run(`INSERT INTO properties (listing_no,title_zh,deal_type,district_slug,status)
+      VALUES ('EP123','合成樓盤','sale','test','draft')`);
+    await run("INSERT INTO property_public_members SELECT id, listing_no FROM properties");
+    assert.deepEqual(await adminData.recordPrivateEnquiry(input, writer), {
+      status: "listing_not_found",
+    });
+    assert.equal((await run("SELECT id FROM crm_contacts")).length, 0);
+    await run("UPDATE properties SET status = 'active'");
+    const created = await adminData.recordPrivateEnquiry(input, writer);
+    assert.equal(created.status, "created");
+    const detail = await adminData.fetchAdminLead(created.leadId, writer);
+    assert.equal(detail.assigned_agent_id, sales);
+    assert.equal(detail.name, input.name);
+    assert.equal(detail.listing_no, "EP123");
+    assert.equal(detail.intent, "buyer");
+    assert.equal(detail.note, "約星期六");
+    assert.equal(detail.source, "private_whatsapp");
+    assert.equal(detail.share_agent_id, null);
+    assert.equal(detail.share_channel, null);
+    assert.equal(detail.stage, "new");
+    assert.deepEqual(
+      await one(`SELECT normalized_phone, opt_in_whatsapp, whatsapp_member_id
+      FROM crm_contacts`),
+      {
+        normalized_phone: "85251234567",
+        opt_in_whatsapp: false,
+        whatsapp_member_id: null,
+      },
+    );
+    assert.deepEqual(
+      await adminData.recordPrivateEnquiry({ ...input, phone: "+85251234567" }, writer),
+      { status: "replayed", leadId: created.leadId },
+    );
+    assert.deepEqual(await adminData.recordPrivateEnquiry({ ...input, name: "另一客戶" }, writer), {
+      status: "conflict",
+    });
+    assert.deepEqual(
+      await adminData.recordPrivateEnquiry(privateInput({ channel: "phone" }), writer),
+      { status: "existing", leadId: created.leadId },
+    );
+    for (const table of ["crm_contacts", "crm_leads", "audit_logs"])
+      assert.equal((await run(`SELECT id FROM ${table}`)).length, 1, table);
+    for (const table of ["inquiries", "whatsapp_conversations", "whatsapp_messages"])
+      assert.equal((await run(`SELECT id FROM ${table}`)).length, 0, table);
+    const audit = await one("SELECT actor_id, subject_id, metadata FROM audit_logs");
+    assert.equal(audit.actor_id, sales);
+    assert.equal(audit.subject_id, created.leadId);
+    assert.doesNotMatch(JSON.stringify(audit.metadata), /合成客戶|5123|星期六/);
+  });
+});
+
+test("public numbers use the current offering and require a choice for simultaneous rent and sale", async () => {
+  await withDb(async () => {
+    const writer = actorFor(await addStaff(), ["agent"]);
+    await run(`INSERT INTO properties (listing_no,title_zh,deal_type,district_slug,status,source_authority)
+      VALUES ('internal-sale','買賣','sale','test','active','28hse'),
+             ('internal-rent','出租','rent','test','active','28hse'),
+             ('internal-old','舊資料','rent','test','active',null)`);
+    await run("INSERT INTO property_public_members SELECT id, 'EP001' FROM properties");
+    const input = privateInput({ listingNo: "ep001" });
+    assert.deepEqual(await adminData.recordPrivateEnquiry(input, writer), {
+      status: "choose_deal",
+    });
+    assert.equal((await run("SELECT id FROM crm_contacts")).length, 0);
+    const result = await adminData.recordPrivateEnquiry({ ...input, dealType: "rent" }, writer);
+    const detail = await adminData.fetchAdminLead(result.leadId, writer);
+    assert.equal(detail.intent, "renter");
+    assert.equal(detail.property_title, "出租");
+    assert.equal(detail.listing_no, "EP001");
+    assert.equal((await readLeadPage({ q: "EP001" }, writer)).total, 1);
+    await run("UPDATE properties SET status='offline' WHERE listing_no='internal-rent'");
+    assert.deepEqual(
+      await adminData.recordPrivateEnquiry(
+        privateInput({ phone: "91234321", listingNo: "EP001", dealType: "rent" }),
+        writer,
+      ),
+      { status: "listing_not_found" },
+    );
+    const noListing = await adminData.recordPrivateEnquiry(
+      privateInput({ phone: "91234321" }),
+      writer,
+    );
+    assert.equal((await adminData.fetchAdminLead(noListing.leadId, writer)).intent, "unknown");
+  });
+});
+
+test("open verified leads keep their owner and credit, closed leads reuse contact without overwrites", async () => {
+  await withDb(async () => {
+    const sales = await addStaff();
+    const writer = actorFor(sales, ["agent"]);
+    const other = actorFor(await addStaff(), ["agent"]);
+    const contact = await one(
+      `INSERT INTO crm_contacts (name, phone, normalized_phone, assigned_agent_id,
+      opt_in_whatsapp, whatsapp_member_id) VALUES ('原名','51234567','0085251234567',$1,true,'member')
+      RETURNING *`,
+      [sales],
+    );
+    const verified = await addLead({ contactId: contact.id, shareAgentId: sales });
+    await run("UPDATE crm_leads SET assigned_agent_id = $1", [sales]);
+    assert.deepEqual(await adminData.recordPrivateEnquiry(privateInput(), other), {
+      status: "restricted",
+    });
+    assert.deepEqual(await adminData.recordPrivateEnquiry(privateInput(), writer), {
+      status: "existing",
+      leadId: verified,
+    });
+    await run("UPDATE crm_leads SET stage = 'closed_lost'");
+    const input = privateInput({ channel: "phone" });
+    const created = await adminData.recordPrivateEnquiry(input, writer);
+    assert.equal(created.status, "created");
+    assert.deepEqual(await run("SELECT * FROM crm_contacts"), [contact]);
+    assert.deepEqual(
+      await one("SELECT contact_id, source FROM crm_leads WHERE id = $1", [created.leadId]),
+      { contact_id: contact.id, source: "private_phone" },
+    );
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [
+      other.staffId,
+      created.leadId,
+    ]);
+    assert.deepEqual(await adminData.recordPrivateEnquiry(input, writer), { status: "restricted" });
+    assert.equal(
+      (await one("SELECT share_agent_id FROM crm_leads WHERE id = $1", [verified])).share_agent_id,
+      sales,
+    );
+  });
+});
+
+test("manual outcomes stay separate from verified and direct counts and drill down by original recorder", async () => {
+  await withDb(async () => {
+    const sales = await addStaff({ nameZh: "合成代理" });
+    const writer = actorFor(sales, ["agent"]);
+    const manager = actorFor(await addStaff(), ["manager"]);
+    const verified = await addLead({ shareAgentId: sales });
+    const direct = await addLead();
+    const input = privateInput();
+    const { leadId } = await adminData.recordPrivateEnquiry(input, writer);
+    await adminData.recordAdminLeadViewing({ lead_id: leadId }, writer);
+    await adminData.recordAdminLeadViewing({ lead_id: leadId }, writer);
+    await saveLead(leadId, writer, { assigned_agent_id: sales, stage: "closed_won" });
+    assert.deepEqual(await adminData.recordPrivateEnquiry(input, writer), {
+      status: "replayed",
+      leadId,
+    });
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [
+      manager.staffId,
+      leadId,
+    ]);
+    for (const period of ["week", "month", "all"]) {
+      const board = await adminData.getShareResults(period, manager);
+      assert.deepEqual(
+        board.rows.map((row) => [row.key, row.shareEnquiries, row.viewings, row.closedWon]),
+        [
+          [sales, 1, 0, 0],
+          ["direct", 1, 0, 0],
+        ],
+      );
+      assert.deepEqual(board.privateRows, [
+        {
+          key: sales,
+          staffId: sales,
+          name: "合成代理",
+          privateEnquiries: 1,
+          viewings: 1,
+          closedWon: 1,
+        },
+      ]);
+      for (const outcome of ["share", "viewing", "won"]) {
+        const filter = { privateRecorder: sales, outcome, period };
+        assert.deepEqual(
+          (await readLeadPage(filter, manager)).rows.map((row) => row.id),
+          [leadId],
+        );
+        assert.equal((await readLeadPage(filter, writer)).total, 0);
+      }
+      for (const [share, id] of [
+        [sales, verified],
+        ["direct", direct],
+      ]) {
+        const page = await readLeadPage({ share, outcome: "share", period }, manager);
+        assert.deepEqual(
+          page.rows.map((row) => row.id),
+          [id],
+        );
+      }
+    }
+    await setLeadTimes(leadId, { createdAtSql: `${WEEK_START} - interval '1 second'` });
+    const week = await adminData.getShareResults("week", manager);
+    assert.equal(week.privateRows[0].privateEnquiries, 0);
+    assert.equal(week.privateRows[0].closedWon, 1);
+    await adminData.markAdminLeadQuality(
+      { id: leadId, quality: "test", expected_version: await leadVersion(leadId) },
+      manager,
+    );
+    assert.deepEqual((await adminData.getShareResults("all", manager)).privateRows, []);
+    assert.equal((await readLeadPage({ privateRecorder: sales }, manager)).total, 0);
+  });
+});
 
 test("closed_won_at is set, preserved, cleared, and reset by lead edits", async () => {
   await withDb(async () => {

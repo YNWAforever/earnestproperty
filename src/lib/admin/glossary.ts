@@ -26,6 +26,8 @@ export const ADMIN_TERMS = {
   inbox: "WhatsApp 收件匣",
   shareResults: "分享成效",
   shareEnquiries: "分享查詢",
+  privateEnquiries: "私人查詢",
+  recordPrivateEnquiry: "記錄私人查詢",
   directEnquiries: "直接查詢",
   periodWeek: "本週",
   periodMonth: "本月",
@@ -57,6 +59,8 @@ export const LEAD_SOURCE_LABELS: Record<string, string> = {
   referral: "轉介",
   walk_in: "到店",
   manual_forward: "人工轉交",
+  private_whatsapp: "私人 WhatsApp",
+  private_phone: "私人電話",
 };
 
 export const CONVERSATION_STATUS_LABELS: Record<string, string> = {

@@ -1,0 +1,135 @@
+import "@tanstack/react-start/server-only";
+import { createHash } from "node:crypto";
+import { normalizePhone, PHONE_LOCK_PREFIX, phoneMatchSql } from "../phone.js";
+import {
+  privateEnquirySchema,
+  type PrivateEnquiryInput,
+  type PrivateEnquiryResult,
+} from "./admin-write-schemas.ts";
+import type { StaffAccess } from "./auth.server";
+import { transactionRows } from "./db.server";
+import { canonicalListingCte } from "./public-listing-query.js";
+import { staffPhoneSql } from "./staff-phone-sql.ts";
+
+export async function recordPrivateEnquiry(
+  input: PrivateEnquiryInput,
+  actor: StaffAccess,
+): Promise<PrivateEnquiryResult> {
+  if (!actor?.staffId || !actor.roles.some((role) => ["admin", "manager", "agent"].includes(role)))
+    throw new Response("Forbidden", { status: 403 });
+  const parsed = privateEnquirySchema.safeParse(input);
+  if (!parsed.success) throw new Response("Invalid private enquiry", { status: 400 });
+  const { requestId, name, channel, listingNo, dealType, note } = parsed.data;
+  const phone = normalizePhone(parsed.data.phone);
+  const listing = listingNo?.toUpperCase() || null;
+  const source = channel === "phone" ? "private_phone" : "private_whatsapp";
+  const digest = createHash("sha256")
+    .update(JSON.stringify([name, phone, source, listing, dealType, note || null]))
+    .digest("hex");
+  const privileged = actor.roles.includes("admin") || actor.roles.includes("manager");
+  const lock = (key: string) => ({
+    statement: "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+    params: [key],
+  });
+  const results = await transactionRows([
+    lock(`private-enquiry:${actor.staffId}:${requestId.toLowerCase()}`),
+    lock(`${PHONE_LOCK_PREFIX}${phone}`),
+    {
+      statement: `WITH replay AS (
+          SELECT id, assigned_agent_id, private_request_hash FROM crm_leads
+          WHERE private_recorded_by = $1::uuid AND private_request_id = $2::uuid
+          FOR UPDATE
+        ), contacts AS MATERIALIZED (
+          SELECT c.id, c.assigned_agent_id FROM crm_contacts c
+          CROSS JOIN LATERAL (
+            SELECT regexp_replace(c.phone, '[[:space:]()+.-]', '', 'g') AS digits
+          ) raw_phone
+          WHERE ${phoneMatchSql("c.normalized_phone", "$3")}
+             OR (c.normalized_phone IS NULL AND ${phoneMatchSql("raw_phone.digits", "$3")})
+          ORDER BY c.id FOR UPDATE OF c
+        ), open_lead AS (
+          SELECT l.id, l.assigned_agent_id FROM crm_leads l
+          JOIN contacts c ON c.id = l.contact_id
+          WHERE l.stage NOT IN ('closed_won', 'closed_lost')
+          ORDER BY (l.assigned_agent_id = $1::uuid) DESC NULLS LAST, l.created_at DESC, l.id
+          LIMIT 1 FOR UPDATE OF l
+        ), listing AS (
+          ${canonicalListingCte("current_offerings.public_listing_no = $4", true)}
+          SELECT p.id, p.deal_type FROM eligible_groups g JOIN properties p ON p.id = g.id
+          WHERE $10::text IS NULL OR p.deal_type::text = $10
+        ), decision AS (
+          SELECT CASE
+            WHEN NOT EXISTS (SELECT 1 FROM staff_users WHERE id = $1::uuid AND active)
+              THEN 'restricted'
+            WHEN EXISTS (SELECT 1 FROM replay) THEN
+              CASE WHEN NOT $5::boolean AND (SELECT assigned_agent_id FROM replay) IS DISTINCT FROM $1::uuid
+                THEN 'restricted'
+                WHEN (SELECT private_request_hash FROM replay) = $6 THEN 'replayed'
+                ELSE 'conflict' END
+            WHEN ${staffPhoneSql("$3::text")} THEN 'staff_number'
+            WHEN EXISTS (SELECT 1 FROM open_lead) THEN
+              CASE WHEN $5 OR (SELECT assigned_agent_id FROM open_lead) = $1::uuid
+                THEN 'existing' ELSE 'restricted' END
+            WHEN (SELECT count(*) FROM contacts) > 1 THEN 'restricted'
+            WHEN NOT $5 AND EXISTS (
+              SELECT 1 FROM contacts c WHERE c.assigned_agent_id IS DISTINCT FROM $1::uuid
+                AND NOT EXISTS (SELECT 1 FROM crm_leads l WHERE l.contact_id = c.id AND l.assigned_agent_id = $1::uuid)
+                AND NOT EXISTS (SELECT 1 FROM whatsapp_conversations w WHERE w.contact_id = c.id AND w.assigned_agent_id = $1::uuid)
+            ) THEN 'restricted'
+            WHEN $4::text IS NOT NULL AND NOT EXISTS (SELECT 1 FROM listing) THEN 'listing_not_found'
+            WHEN (SELECT count(*) FROM listing) > 1 THEN 'choose_deal'
+            ELSE 'created' END AS status
+        ), new_contact AS (
+          INSERT INTO crm_contacts (name, phone, normalized_phone, source, assigned_agent_id)
+          SELECT $7, $3, $3, $8, $1::uuid FROM decision
+          WHERE status = 'created' AND NOT EXISTS (SELECT 1 FROM contacts)
+          RETURNING id
+        ), new_lead AS (
+          INSERT INTO crm_leads (contact_id, property_id, assigned_agent_id, intent, source, note,
+            private_recorded_by, private_request_id, private_request_hash, private_listing_no)
+          SELECT COALESCE((SELECT id FROM new_contact), (SELECT id FROM contacts)),
+            (SELECT id FROM listing), $1::uuid,
+            CASE (SELECT deal_type FROM listing)::text
+              WHEN 'rent' THEN 'renter' WHEN 'sale' THEN 'buyer' ELSE 'unknown' END,
+            $8, $9, $1::uuid, $2::uuid, $6, $4
+          FROM decision WHERE status = 'created'
+          RETURNING id
+        ), audit AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $1::uuid, 'lead.private.record', 'lead', id, jsonb_build_object('source', $8::text)
+          FROM new_lead
+        )
+        SELECT status, CASE status
+          WHEN 'created' THEN (SELECT id FROM new_lead)
+          WHEN 'existing' THEN (SELECT id FROM open_lead)
+          WHEN 'replayed' THEN (SELECT id FROM replay)
+        END AS lead_id FROM decision`,
+      params: [
+        actor.staffId,
+        requestId,
+        phone,
+        listing,
+        privileged,
+        digest,
+        name,
+        source,
+        note || null,
+        dealType ?? null,
+      ],
+    },
+  ]);
+  const result = results[2]?.[0];
+  const status = result?.status;
+  if (status === "created" || status === "existing" || status === "replayed") {
+    if (typeof result.lead_id === "string") return { status, leadId: result.lead_id };
+  }
+  if (
+    status === "restricted" ||
+    status === "conflict" ||
+    status === "staff_number" ||
+    status === "choose_deal" ||
+    status === "listing_not_found"
+  )
+    return { status };
+  throw new Error("Private enquiry could not be recorded");
+}

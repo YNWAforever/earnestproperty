@@ -10,6 +10,7 @@
  * pages' payloads through these same schemas.
  */
 import { z } from "zod";
+import { normalizePhone } from "../phone.js";
 
 import type { CmsArchiveInput, CmsPublishInput, CmsRestoreInput } from "./admin-cms.types";
 import type {
@@ -76,6 +77,27 @@ export const adminLeadActivitySchema = z
     completed_at: nullableText,
   })
   .strict() satisfies z.ZodType<AdminLeadActivityInput>;
+
+export const privateEnquirySchema = z
+  .object({
+    requestId: z.string().uuid(),
+    name: z.string().trim().min(1).max(80),
+    phone: z
+      .string()
+      .trim()
+      .max(48)
+      .refine((value) => normalizePhone(value) !== null),
+    channel: z.enum(["whatsapp", "phone"]),
+    listingNo: z.string().trim().max(40).optional(),
+    dealType: z.enum(["rent", "sale"]).optional(),
+    note: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+
+export type PrivateEnquiryInput = z.infer<typeof privateEnquirySchema>;
+export type PrivateEnquiryResult =
+  | { status: "created" | "replayed" | "existing"; leadId: string }
+  | { status: "restricted" | "conflict" | "listing_not_found" | "staff_number" | "choose_deal" };
 
 export const adminLeadViewingSchema = z
   .object({

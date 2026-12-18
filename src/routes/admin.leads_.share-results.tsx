@@ -49,8 +49,6 @@ export const Route = createFileRoute("/admin/leads_/share-results")({
   ),
 });
 
-const OUTCOME_FIELDS = { share: "shareEnquiries", viewing: "viewings", won: "closedWon" } as const;
-
 function ShareResults({ identity }: { identity: string }) {
   const isWorkspaceCurrent = useStaffWorkspaceCurrent(identity);
   const search = Route.useSearch();
@@ -136,56 +134,88 @@ function ShareResults({ identity }: { identity: string }) {
       {error ? <AdminError message={error} /> : null}
       {loading && !data ? <Skeleton className="h-72 w-full rounded-lg" /> : null}
       {data?.period === period ? (
-        <Card>
-          <CardContent className="overflow-x-auto p-0">
-            <table
-              className="w-full text-sm"
-              aria-label={`${SHARE_RESULTS_PERIOD_LABELS[period]}${ADMIN_TERMS.shareResults}`}
-            >
-              <thead>
-                <tr className="border-b text-left text-muted-foreground">
-                  <th scope="col" className="px-2 py-3 font-medium sm:px-4">
-                    同事
-                  </th>
-                  {SHARE_RESULT_OUTCOMES.map((outcome) => (
-                    <th
-                      key={outcome}
-                      scope="col"
-                      className="whitespace-nowrap px-1 py-3 text-right font-medium sm:px-4"
-                    >
-                      {SHARE_RESULT_LABELS[outcome]}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {data.rows.map((row) => (
-                  <tr key={row.key} className="border-b last:border-b-0">
-                    <th
-                      scope="row"
-                      className="px-2 py-3 text-left font-medium [overflow-wrap:anywhere] sm:px-4"
-                    >
-                      {row.name}
-                    </th>
-                    {SHARE_RESULT_OUTCOMES.map((outcome) => (
-                      <td key={outcome} className="px-1 py-1 text-right tabular-nums sm:px-4">
-                        <Link
-                          to="/admin/leads"
-                          search={shareResultSearch(row, outcome, period)}
-                          aria-label={`${row.name} ${SHARE_RESULT_LABELS[outcome]} ${row[OUTCOME_FIELDS[outcome]]}`}
-                          className="inline-flex min-h-11 min-w-11 items-center justify-end rounded-sm pr-1 font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {row[OUTCOME_FIELDS[outcome]]}
-                        </Link>
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </CardContent>
-        </Card>
+        <div className="space-y-6">
+          <section className="space-y-2">
+            <h2 className="font-semibold">系統驗證分享及直接查詢</h2>
+            <ResultsTable data={data} kind="system" />
+          </section>
+          <section className="space-y-2">
+            <h2 className="font-semibold">私人查詢（Sales 手動記錄）</h2>
+            {data.privateRows.length ? (
+              <ResultsTable data={data} kind="private" />
+            ) : (
+              <p className="text-sm text-muted-foreground">暫無私人查詢紀錄。</p>
+            )}
+          </section>
+        </div>
       ) : null}
     </AdminShell>
+  );
+}
+
+function ResultsTable({ data, kind }: { data: ShareResultsData; kind: "system" | "private" }) {
+  const reported = kind === "private";
+  const rows = reported ? data.privateRows : data.rows;
+  const title = reported ? ADMIN_TERMS.privateEnquiries : ADMIN_TERMS.shareResults;
+  const labels = reported
+    ? { ...SHARE_RESULT_LABELS, share: ADMIN_TERMS.privateEnquiries }
+    : SHARE_RESULT_LABELS;
+  return (
+    <Card>
+      <CardContent className="overflow-x-auto p-0">
+        <table
+          className="w-full text-sm"
+          aria-label={`${SHARE_RESULTS_PERIOD_LABELS[data.period]}${title}`}
+        >
+          <thead>
+            <tr className="border-b text-left text-muted-foreground">
+              <th scope="col" className="px-2 py-3 font-medium sm:px-4">
+                {reported ? "記錄人" : "同事"}
+              </th>
+              {SHARE_RESULT_OUTCOMES.map((outcome) => (
+                <th
+                  key={outcome}
+                  scope="col"
+                  className="whitespace-nowrap px-1 py-3 text-right font-medium sm:px-4"
+                >
+                  {labels[outcome]}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const counts = {
+                share: "privateEnquiries" in row ? row.privateEnquiries : row.shareEnquiries,
+                viewing: row.viewings,
+                won: row.closedWon,
+              };
+              return (
+                <tr key={row.key} className="border-b last:border-b-0">
+                  <th
+                    scope="row"
+                    className="px-2 py-3 text-left font-medium [overflow-wrap:anywhere] sm:px-4"
+                  >
+                    {row.name}
+                  </th>
+                  {SHARE_RESULT_OUTCOMES.map((outcome) => (
+                    <td key={outcome} className="px-1 py-1 text-right tabular-nums sm:px-4">
+                      <Link
+                        to="/admin/leads"
+                        search={shareResultSearch(row, outcome, data.period)}
+                        aria-label={`${row.name} ${reported && outcome !== "share" ? "私人查詢 " : ""}${labels[outcome]} ${counts[outcome]}`}
+                        className="inline-flex min-h-11 min-w-11 items-center justify-end rounded-sm pr-1 font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {counts[outcome]}
+                      </Link>
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </CardContent>
+    </Card>
   );
 }

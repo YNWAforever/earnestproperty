@@ -30,10 +30,15 @@ export type ShareResultRow = {
   closedWon: number;
 };
 
+export type PrivateResultRow = Omit<ShareResultRow, "shareEnquiries"> & {
+  privateEnquiries: number;
+};
+
 export type ShareResultsData = {
   period: ShareResultsPeriod;
   generatedAt: string;
   rows: ShareResultRow[];
+  privateRows: PrivateResultRow[];
 };
 
 export function isShareResultsPeriod(value: unknown): value is ShareResultsPeriod {
@@ -52,8 +57,8 @@ export function isShareResultKey(value: unknown): value is string {
   );
 }
 
-export function normalizeShareResultsRows(rows: readonly ShareResultRow[]): ShareResultRow[] {
-  const staffRows = rows
+function staffResults(rows: readonly ShareResultRow[]) {
+  return rows
     .filter((row) => row.staffId !== null)
     .map((row) => ({ ...row, name: row.name.trim() || UNKNOWN_STAFF_NAME }))
     .filter((row) => row.shareEnquiries > 0 || row.viewings > 0 || row.closedWon > 0)
@@ -63,9 +68,19 @@ export function normalizeShareResultsRows(rows: readonly ShareResultRow[]): Shar
         left.name.localeCompare(right.name, "zh-HK") ||
         left.key.localeCompare(right.key),
     );
+}
+
+export function normalizePrivateResultsRows(rows: readonly ShareResultRow[]): PrivateResultRow[] {
+  return staffResults(rows).map(({ shareEnquiries, ...row }) => ({
+    ...row,
+    privateEnquiries: shareEnquiries,
+  }));
+}
+
+export function normalizeShareResultsRows(rows: readonly ShareResultRow[]): ShareResultRow[] {
   const direct = rows.find((row) => row.staffId === null);
   return [
-    ...staffRows,
+    ...staffResults(rows),
     {
       key: DIRECT_SHARE_ROW_KEY,
       staffId: null,
@@ -78,9 +93,11 @@ export function normalizeShareResultsRows(rows: readonly ShareResultRow[]): Shar
 }
 
 export function shareResultSearch(
-  row: Pick<ShareResultRow, "key">,
+  row: ShareResultRow | PrivateResultRow,
   outcome: ShareResultOutcome,
   period: ShareResultsPeriod,
 ) {
-  return { share: row.key, outcome, period };
+  return "privateEnquiries" in row
+    ? { privateRecorder: row.key, outcome, period }
+    : { share: row.key, outcome, period };
 }

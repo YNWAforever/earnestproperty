@@ -91,6 +91,7 @@ import { assignableAgents, bulkAssignableAgents } from "@/lib/admin/lead-assignm
 import { leadBudgetError } from "@/lib/admin/lead-budget";
 import { formatHkDateTime } from "@/lib/format";
 import { LeadConflictNotice } from "@/components/admin/leads/LeadConflictNotice";
+import { PrivateEnquiryDialog } from "@/components/admin/leads/PrivateEnquiryDialog";
 import {
   LEAD_CHANGED_MESSAGE,
   LEAD_CHANGED_NOTE_SAVED_MESSAGE,
@@ -141,6 +142,7 @@ type LeadFilters = {
   /** Lead id of the open detail panel. Not a filter, but it shares the search
    * schema so one navigate() call can change both. */
   lead?: string;
+  capture?: "private";
   cursor?: string;
   stage: string;
   intent: string;
@@ -152,6 +154,7 @@ type LeadFilters = {
   /** Leads marked 垃圾／測試: hidden by default (see lead-quality.ts). */
   quality: LeadQualityFilter;
   share?: string;
+  privateRecorder?: string;
   outcome?: ShareResultOutcome;
   period?: ShareResultsPeriod;
   query: string;
@@ -213,6 +216,11 @@ function parseLeadFilters(search: Record<string, unknown>): Partial<LeadFilters>
   if (search.staff === "show" || search.staff === "only") result.staff = search.staff;
   if (search.quality === "show" || search.quality === "only") result.quality = search.quality;
   if (isShareResultKey(search.share)) result.share = search.share;
+  else if (
+    isShareResultKey(search.privateRecorder) &&
+    search.privateRecorder !== DIRECT_SHARE_ROW_KEY
+  )
+    result.privateRecorder = search.privateRecorder;
   if (isShareResultOutcome(search.outcome)) {
     result.outcome = search.outcome;
     result.period = isShareResultsPeriod(search.period) ? search.period : "week";
@@ -225,7 +233,7 @@ function parseLeadFilters(search: Record<string, unknown>): Partial<LeadFilters>
   // lead instead of dumping the agent on an unfiltered list.
   if (typeof search.lead === "string" && search.lead.trim()) {
     result.lead = search.lead;
-  }
+  } else if (search.capture === "private") result.capture = "private";
   if (typeof search.cursor === "string") result.cursor = search.cursor;
   if (search.review === "identity") result.review = "identity";
   if (typeof search.item === "string" && /^[0-9a-f-]{36}$/i.test(search.item))
@@ -272,6 +280,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     staffSession.roles.some((role) => role === "admin" || role === "manager");
   // 標為垃圾／測試 closes and hides a lead, so it has the same admin/manager rule (server enforced).
   const canMarkQuality = canReviewIdentity;
+  const canRecordPrivate =
+    canReviewIdentity || (staffSession?.status === "ok" && staffSession.roles.includes("agent"));
   const attentionIdentity = adminAttentionIdentity(user?.id ?? null, staffSession);
   // Read the shell's shared attention counts; the shell owns the polling.
   const attentionSnapshot = useSyncExternalStore(
@@ -301,6 +311,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       staff: filters.staff,
       quality: filters.quality,
       share: filters.share,
+      privateRecorder: filters.privateRecorder,
       outcome: filters.outcome,
       period: filters.period,
     }),
@@ -315,6 +326,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       filters.staff,
       filters.quality,
       filters.share,
+      filters.privateRecorder,
       filters.outcome,
       filters.period,
     ],
@@ -381,6 +393,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
         "staff",
         "quality",
         "share",
+        "privateRecorder",
         "outcome",
         "period",
         "query",
@@ -1126,9 +1139,23 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
       title="客戶查詢"
       description="查詢名單：搜尋、更新階段、指派代理及查看客戶跟進紀錄。"
       actions={
-        <Button type="button" size="sm" variant="outline" onClick={() => setForwardOpen(true)}>
-          記錄人工轉交
-        </Button>
+        <>
+          {canRecordPrivate ? (
+            <Button
+              type="button"
+              size="sm"
+              className="h-11 lg:h-9"
+              onClick={() =>
+                setFilters((current) => ({ ...current, capture: "private" }), { replace: true })
+              }
+            >
+              {ADMIN_TERMS.recordPrivateEnquiry}
+            </Button>
+          ) : null}
+          <Button type="button" size="sm" variant="outline" onClick={() => setForwardOpen(true)}>
+            記錄人工轉交
+          </Button>
+        </>
       }
     >
       <CustomerWorkflowNav current="leads" showCommandCenter={canReviewIdentity} />
@@ -1248,7 +1275,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
           </Button>
         ) : null}
       </div>
-      {filters.share || filters.outcome ? (
+      {filters.share || filters.privateRecorder || filters.outcome ? (
         <div
           className="mb-3 flex flex-wrap items-center gap-2"
           role="group"
@@ -1269,6 +1296,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
               setFilters((current) => ({
                 ...current,
                 share: undefined,
+                privateRecorder: undefined,
                 outcome: undefined,
                 period: undefined,
               }))
@@ -1574,6 +1602,22 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
           <ForwardedEnquiryEvidence leadId={detail.id} />
         ) : null}
       </AdminDetailPanel>
+      {canRecordPrivate && filters.capture === "private" ? (
+        <PrivateEnquiryDialog
+          isCurrent={isWorkspaceCurrent}
+          onClose={() =>
+            setFilters((current) => ({ ...current, capture: undefined }), { replace: true })
+          }
+          onOpenLead={(leadId, existing) => {
+            if (!isWorkspaceCurrent()) return;
+            if (!existing) {
+              toast.success("已記錄私人查詢");
+              void refreshLeads();
+            }
+            openLead(leadId);
+          }}
+        />
+      ) : null}
       <Dialog
         open={forwardOpen}
         onOpenChange={(open) => {
@@ -2495,7 +2539,18 @@ function agentLabel(agent: AdminAgentRow) {
 }
 
 function shareResultsFilterText(filters: LeadFilters, agents: AdminAgentRow[]) {
-  const agent = agents.find((item) => item.id === filters.share);
+  const agent = agents.find((item) => item.id === (filters.privateRecorder ?? filters.share));
+  if (filters.privateRecorder) {
+    const outcome = filters.outcome;
+    return [
+      agent?.name || "代理",
+      ADMIN_TERMS.privateEnquiries,
+      outcome && outcome !== "share" ? SHARE_RESULT_LABELS[outcome] : null,
+      outcome ? SHARE_RESULTS_PERIOD_LABELS[filters.period ?? "week"] : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   const share =
     filters.share === DIRECT_SHARE_ROW_KEY
       ? ADMIN_TERMS.directEnquiries

@@ -9,6 +9,9 @@ import { ServerFnResponseError } from "@/lib/neon/server-fn-response";
 import {
   adminLeadActivitySchema,
   adminLeadViewingSchema,
+  privateEnquirySchema,
+  type PrivateEnquiryInput,
+  type PrivateEnquiryResult,
   adminLeadUpdateSchema,
 } from "../../../src/lib/neon/admin-write-schemas";
 const now = "2026-10-03T00:00:00.000Z";
@@ -21,6 +24,7 @@ const state = {
   leadsMode: "ok",
   noteMode: "ok",
   viewingMode: "ok",
+  privateMode: "ok",
   mutationPending: [] as { release: () => void }[],
   acceptedNotes: [] as { actor: string; input: Record<string, unknown> }[],
   leadUpdates: [] as { actor: string; input: Record<string, unknown> }[],
@@ -208,6 +212,33 @@ export async function createAdminLeadActivity({ data }: { data: Record<string, u
   if (mode === "delayed-failure") throw Error("Owned old note failed");
   return { ok: true };
 }
+export async function recordPrivateEnquiry({
+  data,
+}: {
+  data: PrivateEnquiryInput;
+}): Promise<PrivateEnquiryResult> {
+  privateEnquirySchema.parse(data);
+  call("private-enquiry", data);
+  const mode = state.privateMode;
+  if (state.denied || !["agent", "manager", "admin"].includes(state.role))
+    throw new Response("Owned forbidden", { status: 403 });
+  if (mode === "failure") throw Error("Owned private save unavailable");
+  if (mode === "delayed")
+    await new Promise<void>((release) => state.mutationPending.push({ release }));
+  if (
+    mode === "restricted" ||
+    mode === "listing_not_found" ||
+    mode === "choose_deal" ||
+    mode === "staff_number" ||
+    mode === "conflict"
+  )
+    return { status: mode };
+  return {
+    status: mode === "existing" ? "existing" : "created",
+    leadId: "40000000-0000-4000-8000-000000000001",
+  };
+}
+
 export async function recordAdminLeadViewing({ data }: { data: { lead_id: string } }) {
   adminLeadViewingSchema.parse(data);
   call("lead-viewing", data);

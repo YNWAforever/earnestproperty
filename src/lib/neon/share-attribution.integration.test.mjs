@@ -3,20 +3,26 @@ import { randomInt, randomUUID } from "node:crypto";
 import { test } from "bun:test";
 import { migrateTestDatabase } from "../../../scripts/test-db/migrate.mjs";
 
-test("branded and organic enquiries retain distinct attribution in the agent's leads list", async () => {
+test("branded, organic and self-reported enquiries retain distinct attribution and outcomes", async () => {
   const url = process.env.TEST_DATABASE_URL;
   await migrateTestDatabase(url);
   process.env.DATABASE_URL = process.env.DATABASE_URL_UNPOOLED = url;
   const { queryRows } = await import("./db.server.ts");
-  const { createWebsiteInquiry, getShareResults, listAdminLeads } =
-    await import("./admin-data.server.ts");
+  const {
+    createWebsiteInquiry,
+    getShareResults,
+    listAdminLeads,
+    recordPrivateEnquiry,
+    recordAdminLeadViewing,
+  } = await import("./admin-data.server.ts");
   const { readAdminPage } = await import("./admin-pagination.server.ts");
   const sharingAgent = randomUUID();
   const listingOwner = randomUUID();
-  const listingNo = `T${randomUUID().slice(0, 8)}`;
+  const listingNo = `T${randomUUID().slice(0, 8)}`.toUpperCase();
   const propertyId = randomUUID();
   const email = `${randomUUID()}@example.test`;
   const phone = `852${randomInt(60000000, 70000000)}`;
+  const privatePhone = `852${randomInt(50000000, 60000000)}`;
   const manager = { staffId: randomUUID(), roles: ["manager"] };
   try {
     await queryRows(
@@ -96,10 +102,48 @@ test("branded and organic enquiries retain distinct attribution in the agent's l
         [expected],
       );
     }
+    const actor = { staffId: sharingAgent, roles: ["agent"] };
+    const input = {
+      requestId: randomUUID(),
+      name: "Private visitor",
+      phone: privatePhone,
+      channel: "whatsapp",
+      listingNo,
+    };
+    const duplicate = await recordPrivateEnquiry({ ...input, phone }, actor);
+    assert.equal(duplicate.status, "existing");
+    const created = await recordPrivateEnquiry(input, actor);
+    assert.equal(created.status, "created");
+    await recordAdminLeadViewing({ lead_id: created.leadId }, actor);
+    const finalBoard = await getShareResults("all", manager);
+    assert.deepEqual(finalBoard.rows, boardAfter.rows);
+    assert.deepEqual(
+      finalBoard.privateRows.find((row) => row.staffId === sharingAgent),
+      {
+        key: sharingAgent,
+        staffId: sharingAgent,
+        name: "Share Agent",
+        privateEnquiries: 1,
+        viewings: 1,
+        closedWon: 0,
+      },
+    );
+    const manual = await readAdminPage(
+      { resource: "leads", privateRecorder: sharingAgent, outcome: "viewing", period: "all" },
+      manager,
+    );
+    assert.deepEqual(
+      manual.rows.map((lead) => [lead.id, lead.listing_no, lead.source, lead.share_agent_id]),
+      [[created.leadId, listingNo, "private_whatsapp", null]],
+    );
   } finally {
     await queryRows("DELETE FROM inquiries WHERE property_id = $1", [propertyId]);
     await queryRows("DELETE FROM crm_leads WHERE property_id = $1", [propertyId]);
     await queryRows("DELETE FROM crm_contacts WHERE email = $1", [email]);
+    await queryRows(
+      "DELETE FROM crm_contacts WHERE normalized_phone = $1 AND assigned_agent_id = $2",
+      [privatePhone, sharingAgent],
+    );
     await queryRows("DELETE FROM properties WHERE id = $1", [propertyId]);
     await queryRows("DELETE FROM staff_users WHERE id IN ($1, $2)", [sharingAgent, listingOwner]);
   }
