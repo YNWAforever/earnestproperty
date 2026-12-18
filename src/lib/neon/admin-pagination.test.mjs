@@ -12,6 +12,26 @@ test("page input rejects invalid filters and clamps response size to 50", () => 
   assert.throws(() => parseAdminPageInput({ resource: "secrets" }));
   assert.throws(() => parseAdminPageInput({ resource: "messages" }));
 });
+test("share results filters are validated and only allowed on leads", () => {
+  for (const filters of [
+    { share: "someone" },
+    { outcome: "lost" },
+    { outcome: "share", period: "year" },
+    { period: "week" },
+  ]) {
+    assert.throws(
+      () => parseAdminPageInput({ resource: "leads", ...filters }),
+      /INVALID_ADMIN_PAGE/,
+    );
+  }
+  for (const filters of [{ share: "direct" }, { outcome: "won" }, { period: "all" }]) {
+    assert.throws(
+      () => parseAdminPageInput({ resource: "contacts", ...filters }),
+      /INVALID_ADMIN_PAGE/,
+    );
+  }
+  assert.equal(parseAdminPageInput({ resource: "leads", outcome: "share" }).period, "week");
+});
 test("cursor is bound to resource/filter/actor and preserves microsecond ties", () => {
   const cursor = encodeAdminCursor(
     { at: "2026-09-05T00:00:00.123456Z", id: "00000000-0000-4000-8000-000000000001" },

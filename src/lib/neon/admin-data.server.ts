@@ -25,6 +25,15 @@ import { internalTestContactSql, internalTestLeadSql } from "./lead-test-data-sq
 import { compareDailyTasks, URGENT_REPLY_MS, waitingBucket } from "../admin/daily-work";
 import { followUpWrite, type FollowUpAction } from "../admin/follow-up-actions";
 import {
+  DIRECT_SHARE_ROW_KEY,
+  isShareResultsPeriod,
+  normalizeShareResultsRows,
+  type ShareResultRow,
+  type ShareResultsData,
+  type ShareResultsPeriod,
+} from "../admin/share-results";
+import { shareResultOutcomeSql } from "./share-results-sql";
+import {
   actionableAwaitingHumanReplySql,
   actionableHandoffConditionsSql,
   conversationAwaitingHumanReplySql,
@@ -3329,6 +3338,10 @@ export async function updateAdminLead(
      ), upd AS (
        UPDATE crm_leads l SET
          stage = $1::crm_lead_stage,
+         closed_won_at = CASE
+           WHEN $1::crm_lead_stage = 'closed_won' AND o.stage IS DISTINCT FROM 'closed_won' THEN now()
+           WHEN $1::crm_lead_stage <> 'closed_won' THEN NULL
+           ELSE o.closed_won_at END,
          intent = $2,
          budget_min = $3,
          budget_max = $4,
@@ -3438,6 +3451,13 @@ export async function bulkUpdateAdminLeads(
      ), updated AS (
        UPDATE crm_leads SET
          stage = CASE WHEN $2::boolean THEN $3::crm_lead_stage ELSE stage END,
+         closed_won_at = CASE
+           WHEN $2::boolean THEN
+             CASE
+               WHEN $3::crm_lead_stage = 'closed_won' AND stage IS DISTINCT FROM 'closed_won' THEN now()
+               WHEN $3::crm_lead_stage <> 'closed_won' THEN NULL
+               ELSE closed_won_at END
+           ELSE closed_won_at END,
          assigned_agent_id = CASE WHEN $4::boolean THEN $5::uuid ELSE assigned_agent_id END,
          updated_at = CASE WHEN (stage, assigned_agent_id) IS DISTINCT FROM (
              CASE WHEN $2::boolean THEN $3::crm_lead_stage ELSE stage END,
@@ -3497,6 +3517,7 @@ export async function markAdminLeadQuality(
          stage = CASE WHEN $2::text IS NOT NULL THEN 'closed_lost'::crm_lead_stage
            WHEN o.stage = 'closed_lost' THEN COALESCE(o.quality_prior_stage, o.stage)
            ELSE o.stage END,
+         closed_won_at = CASE WHEN $2::text IS NOT NULL THEN NULL ELSE o.closed_won_at END,
          updated_at = GREATEST(now(), o.updated_at + interval '1 microsecond')
        FROM old o
        WHERE l.id = o.id AND o.version = $3 AND o.quality IS DISTINCT FROM $2::text
@@ -5650,6 +5671,54 @@ export async function getManagerExceptionCounts(actor: StaffAccess) {
     historicalBacklog: numberOrNull(row.historical_backlog) ?? 0,
   };
 }
+
+export async function getShareResults(
+  period: ShareResultsPeriod,
+  actor: StaffAccess,
+): Promise<ShareResultsData> {
+  assertManager(actor);
+  if (!isShareResultsPeriod(period)) throw new Response("Invalid period", { status: 400 });
+  const rows = await queryRows<{
+    share_agent_id: string | null;
+    name: string | null;
+    share_enquiries: number;
+    viewings: number;
+    closed_won: number;
+  }>(
+    `WITH lead_flags AS (
+       SELECT l.share_agent_id,
+              ${shareResultOutcomeSql(period, "share")} AS share_in_period,
+              ${shareResultOutcomeSql(period, "viewing")} AS viewed_in_period,
+              ${shareResultOutcomeSql(period, "won")} AS won_in_period
+         FROM crm_leads l
+         LEFT JOIN crm_contacts c ON c.id = l.contact_id
+        WHERE l.quality IS NULL
+          AND NOT ${staffPhoneSql("c.phone")}
+     )
+     SELECT f.share_agent_id::text AS share_agent_id,
+            COALESCE(NULLIF(trim(s.name_zh), ''), NULLIF(trim(s.name_en), '')) AS name,
+            count(*) FILTER (WHERE f.share_in_period)::int AS share_enquiries,
+            count(*) FILTER (WHERE f.viewed_in_period)::int AS viewings,
+            count(*) FILTER (WHERE f.won_in_period)::int AS closed_won
+       FROM lead_flags f
+       LEFT JOIN staff_users s ON s.id = f.share_agent_id
+      GROUP BY f.share_agent_id, s.name_zh, s.name_en`,
+  );
+  const mapped: ShareResultRow[] = rows.map((row) => ({
+    key: row.share_agent_id ?? DIRECT_SHARE_ROW_KEY,
+    staffId: row.share_agent_id,
+    name: row.name ?? "",
+    shareEnquiries: numberOrNull(row.share_enquiries) ?? 0,
+    viewings: numberOrNull(row.viewings) ?? 0,
+    closedWon: numberOrNull(row.closed_won) ?? 0,
+  }));
+  return {
+    period,
+    generatedAt: new Date().toISOString(),
+    rows: normalizeShareResultsRows(mapped),
+  };
+}
+
 async function authorizedConversationIds(ids: readonly string[], actor: StaffAccess) {
   const rows = await queryRows(
     `SELECT w.id::text AS id FROM whatsapp_conversations w

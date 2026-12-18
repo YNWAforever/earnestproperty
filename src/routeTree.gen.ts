@@ -67,6 +67,7 @@ import { Route as AdminAgentsNewRouteImport } from './routes/admin.agents_.new'
 import { Route as AdminEstatesIdRouteImport } from './routes/admin.estates_.$id'
 import { Route as AdminEstatesNewRouteImport } from './routes/admin.estates_.new'
 import { Route as AdminLeadsCommandCenterRouteImport } from './routes/admin.leads_.command-center'
+import { Route as AdminLeadsShareResultsRouteImport } from './routes/admin.leads_.share-results'
 import { Route as AdminListingsIdRouteImport } from './routes/admin.listings_.$id'
 import { Route as AdminListingsNewRouteImport } from './routes/admin.listings_.new'
 import { Route as AdminTransactionsIdRouteImport } from './routes/admin.transactions_.$id'
@@ -387,6 +388,11 @@ const AdminLeadsCommandCenterRoute = AdminLeadsCommandCenterRouteImport.update({
   path: '/leads/command-center',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminLeadsShareResultsRoute = AdminLeadsShareResultsRouteImport.update({
+  id: '/leads_/share-results',
+  path: '/leads/share-results',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminListingsIdRoute = AdminListingsIdRouteImport.update({
   id: '/listings_/$id',
   path: '/listings/$id',
@@ -607,6 +613,7 @@ export interface FileRoutesByFullPath {
   '/admin/estates/$id': typeof AdminEstatesIdRoute
   '/admin/estates/new': typeof AdminEstatesNewRoute
   '/admin/leads/command-center': typeof AdminLeadsCommandCenterRoute
+  '/admin/leads/share-results': typeof AdminLeadsShareResultsRoute
   '/admin/listings/$id': typeof AdminListingsIdRoute
   '/admin/listings/new': typeof AdminListingsNewRoute
   '/admin/transactions/$id': typeof AdminTransactionsIdRoute
@@ -694,6 +701,7 @@ export interface FileRoutesByTo {
   '/admin/estates/$id': typeof AdminEstatesIdRoute
   '/admin/estates/new': typeof AdminEstatesNewRoute
   '/admin/leads/command-center': typeof AdminLeadsCommandCenterRoute
+  '/admin/leads/share-results': typeof AdminLeadsShareResultsRoute
   '/admin/listings/$id': typeof AdminListingsIdRoute
   '/admin/listings/new': typeof AdminListingsNewRoute
   '/admin/transactions/$id': typeof AdminTransactionsIdRoute
@@ -784,6 +792,7 @@ export interface FileRoutesById {
   '/admin/estates_/$id': typeof AdminEstatesIdRoute
   '/admin/estates_/new': typeof AdminEstatesNewRoute
   '/admin/leads_/command-center': typeof AdminLeadsCommandCenterRoute
+  '/admin/leads_/share-results': typeof AdminLeadsShareResultsRoute
   '/admin/listings_/$id': typeof AdminListingsIdRoute
   '/admin/listings_/new': typeof AdminListingsNewRoute
   '/admin/transactions_/$id': typeof AdminTransactionsIdRoute
@@ -875,6 +884,7 @@ export interface FileRouteTypes {
     | '/admin/estates/$id'
     | '/admin/estates/new'
     | '/admin/leads/command-center'
+    | '/admin/leads/share-results'
     | '/admin/listings/$id'
     | '/admin/listings/new'
     | '/admin/transactions/$id'
@@ -962,6 +972,7 @@ export interface FileRouteTypes {
     | '/admin/estates/$id'
     | '/admin/estates/new'
     | '/admin/leads/command-center'
+    | '/admin/leads/share-results'
     | '/admin/listings/$id'
     | '/admin/listings/new'
     | '/admin/transactions/$id'
@@ -1051,6 +1062,7 @@ export interface FileRouteTypes {
     | '/admin/estates_/$id'
     | '/admin/estates_/new'
     | '/admin/leads_/command-center'
+    | '/admin/leads_/share-results'
     | '/admin/listings_/$id'
     | '/admin/listings_/new'
     | '/admin/transactions_/$id'
@@ -1546,6 +1558,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminLeadsCommandCenterRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/leads_/share-results': {
+      id: '/admin/leads_/share-results'
+      path: '/leads/share-results'
+      fullPath: '/admin/leads/share-results'
+      preLoaderRoute: typeof AdminLeadsShareResultsRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/listings_/$id': {
       id: '/admin/listings_/$id'
       path: '/listings/$id'
@@ -1775,6 +1794,7 @@ interface AdminRouteChildren {
   AdminEstatesIdRoute: typeof AdminEstatesIdRoute
   AdminEstatesNewRoute: typeof AdminEstatesNewRoute
   AdminLeadsCommandCenterRoute: typeof AdminLeadsCommandCenterRoute
+  AdminLeadsShareResultsRoute: typeof AdminLeadsShareResultsRoute
   AdminListingsIdRoute: typeof AdminListingsIdRoute
   AdminListingsNewRoute: typeof AdminListingsNewRoute
   AdminTransactionsIdRoute: typeof AdminTransactionsIdRoute
@@ -1804,6 +1824,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminEstatesIdRoute: AdminEstatesIdRoute,
   AdminEstatesNewRoute: AdminEstatesNewRoute,
   AdminLeadsCommandCenterRoute: AdminLeadsCommandCenterRoute,
+  AdminLeadsShareResultsRoute: AdminLeadsShareResultsRoute,
   AdminListingsIdRoute: AdminListingsIdRoute,
   AdminListingsNewRoute: AdminListingsNewRoute,
   AdminTransactionsIdRoute: AdminTransactionsIdRoute,

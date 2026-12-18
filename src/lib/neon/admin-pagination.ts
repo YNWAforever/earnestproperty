@@ -9,6 +9,13 @@ import type {
   AdminMediaAssetRow,
 } from "./admin-data.types";
 import { isInboxConversationStatus } from "../admin/daily-work.ts";
+import {
+  isShareResultKey,
+  isShareResultOutcome,
+  isShareResultsPeriod,
+  type ShareResultOutcome,
+  type ShareResultsPeriod,
+} from "../admin/share-results.ts";
 export type CursorPage<T> = {
   rows: T[];
   nextCursor: string | null;
@@ -65,6 +72,9 @@ export type AdminPageInput = {
    * whose contact has only marked leads (lead-quality.ts, lead-quality-sql.ts).
    */
   quality?: "hide" | "show" | "only";
+  share?: string;
+  outcome?: ShareResultOutcome;
+  period?: ShareResultsPeriod;
 };
 const resources = [
   "leads",
@@ -104,6 +114,11 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
   if (input.archived != null && !["hide", "only", "all"].includes(input.archived)) invalid();
   if (input.staff != null && !["hide", "show", "only"].includes(input.staff)) invalid();
   if (input.quality != null && !["hide", "show", "only"].includes(input.quality)) invalid();
+  if (input.share != null && !isShareResultKey(input.share)) invalid();
+  if (input.outcome != null && !isShareResultOutcome(input.outcome)) invalid();
+  if (input.period != null && !isShareResultsPeriod(input.period)) invalid();
+  if (input.outcome && input.period == null) input.period = "week";
+  if (input.period != null && !input.outcome) invalid();
   if (input.resource === "messages" && (!input.conversationId || !uuid.test(input.conversationId)))
     invalid();
   if (input.agentId && !["all", "unassigned"].includes(input.agentId) && !uuid.test(input.agentId))
@@ -117,7 +132,18 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
   )
     invalid();
   const allowed: Record<AdminPageResource, string[]> = {
-    leads: ["stage", "intent", "source", "agentId", "optIn", "staff", "quality"],
+    leads: [
+      "stage",
+      "intent",
+      "source",
+      "agentId",
+      "optIn",
+      "staff",
+      "quality",
+      "share",
+      "outcome",
+      "period",
+    ],
     contacts: ["optIn"],
     conversations: ["status", "staff", "quality"],
     messages: ["conversationId", "direction", "messageIds"],
@@ -142,6 +168,9 @@ export function parseAdminPageInput(value: AdminPageInput): AdminPageInput & { l
     "archived",
     "staff",
     "quality",
+    "share",
+    "outcome",
+    "period",
   ])
     if ((input as Record<string, unknown>)[key] != null && !allowed[input.resource].includes(key))
       invalid();
