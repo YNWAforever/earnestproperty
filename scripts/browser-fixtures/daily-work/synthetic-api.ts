@@ -8,6 +8,7 @@ import { ServerFnResponseError } from "@/lib/neon/server-fn-response";
 // FX-19d-1 H-08: the real page's payload must pass the server function's own schema.
 import {
   adminLeadActivitySchema,
+  adminLeadViewingSchema,
   adminLeadUpdateSchema,
 } from "../../../src/lib/neon/admin-write-schemas";
 const now = "2026-10-03T00:00:00.000Z";
@@ -19,6 +20,7 @@ const state = {
   staffMode: sessionStorage.getItem("daily-work-staff-mode") ?? "ok",
   leadsMode: "ok",
   noteMode: "ok",
+  viewingMode: "ok",
   mutationPending: [] as { release: () => void }[],
   acceptedNotes: [] as { actor: string; input: Record<string, unknown> }[],
   leadUpdates: [] as { actor: string; input: Record<string, unknown> }[],
@@ -186,9 +188,9 @@ export async function fetchAdminLead({ data }: { data: { id: string } }) {
     activities: state.acceptedNotes
       .filter((x) => x.input.lead_id === data.id)
       .map((x, n) => ({
-        id: String(n),
-        activity_type: "note",
-        body: x.input.body,
+        id: String(x.input.id ?? n),
+        activity_type: typeof x.input.activity_type === "string" ? x.input.activity_type : "note",
+        body: typeof x.input.body === "string" ? x.input.body : null,
         staff_name: x.actor,
         created_at: now,
       })),
@@ -205,6 +207,42 @@ export async function createAdminLeadActivity({ data }: { data: Record<string, u
   call("lead-note-return");
   if (mode === "delayed-failure") throw Error("Owned old note failed");
   return { ok: true };
+}
+export async function recordAdminLeadViewing({ data }: { data: { lead_id: string } }) {
+  adminLeadViewingSchema.parse(data);
+  call("lead-viewing", data);
+  const ordinal = Number(data.lead_id.slice(-12)) - 1;
+  if (
+    state.denied ||
+    !data.lead_id.startsWith("40000000-0000-4000-8000-") ||
+    ordinal < 0 ||
+    ordinal >= scopedCount()
+  )
+    throw new Response("Owned forbidden", { status: 403 });
+  const mode = state.viewingMode;
+  if (mode === "failure") throw Error("Owned viewing save unavailable");
+  if (mode === "delayed")
+    await new Promise<void>((release) => state.mutationPending.push({ release }));
+  const existing = state.acceptedNotes.find(
+    (entry) =>
+      entry.input.lead_id === data.lead_id && (entry.input.activity_type ?? "note") === "viewing",
+  );
+  if (existing) {
+    call("lead-viewing-return", data);
+    return { ok: true, id: String(existing.input.id), alreadyRecorded: true };
+  }
+  const id = `owned-viewing-${state.acceptedNotes.length + 1}`;
+  state.acceptedNotes.push({
+    actor: state.actor,
+    input: {
+      id,
+      lead_id: data.lead_id,
+      activity_type: "viewing",
+      body: "已約睇樓",
+    },
+  });
+  call("lead-viewing-return", data);
+  return { ok: true, id, alreadyRecorded: false };
 }
 export async function updateAdminLead({ data }: { data: Record<string, unknown> }) {
   adminLeadUpdateSchema.parse(data);

@@ -27,6 +27,7 @@ import { aiResultPresentation } from "@/lib/admin/ai-result-presentation";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   Ban,
+  CalendarCheck,
   CheckCircle2,
   RotateCcw,
   Save,
@@ -107,6 +108,7 @@ import {
   rejectAdminAiTag,
   bulkUpdateAdminLeads,
   markAdminLeadQuality,
+  recordAdminLeadViewing,
   updateAdminLead,
 } from "@/lib/neon/admin-data";
 import type {
@@ -403,6 +405,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   const [forwardBusy, setForwardBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AdminLeadDetail | null>(null);
+  const [locallyRecordedViewingFor, setLocallyRecordedViewingFor] = useState<string | null>(null);
   const [draft, setDraft] = useState<LeadDraft | null>(null);
   // The version the draft was loaded from (or last saved as). Not `detail.version`:
   // addNote refreshes `detail` without touching the draft, which would otherwise
@@ -917,6 +920,55 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     }
   }
 
+  async function recordViewing() {
+    if (!detail || !isWorkspaceCurrent()) return;
+    const targetLeadId = detail.id;
+    const requestId = detailRequestRef.current;
+    const lifetime = workspaceLifetimeRef.current;
+    let saved = false;
+    let alreadyRecorded = false;
+    setMutatingAction("viewing");
+    try {
+      const result = await recordAdminLeadViewing({ data: { lead_id: targetLeadId } });
+      if (!isWorkspaceCurrent(lifetime)) return;
+      assertNoMutationError(result);
+      if (!result.ok) throw new Error("更新失敗");
+      saved = true;
+      alreadyRecorded = result.alreadyRecorded;
+      setLocallyRecordedViewingFor(targetLeadId);
+      if (!canApplyLeadDetail(targetLeadId) || requestId !== detailRequestRef.current) return;
+      const refreshed = await fetchAdminLead({ data: { id: targetLeadId } });
+      if (
+        !isWorkspaceCurrent(lifetime) ||
+        !canApplyLeadDetail(targetLeadId) ||
+        requestId !== detailRequestRef.current
+      )
+        return;
+      if (!refreshed) throw new Error("未能重新載入查詢");
+      setDetail((current) =>
+        current?.id === targetLeadId ? { ...current, activities: refreshed.activities } : current,
+      );
+      setDetailError(null);
+      toast.success(alreadyRecorded ? "此查詢已有睇樓紀錄" : "已記錄睇樓");
+    } catch (err) {
+      if (
+        isWorkspaceCurrent(lifetime) &&
+        canApplyLeadDetail(targetLeadId) &&
+        requestId === detailRequestRef.current
+      ) {
+        toast.error(
+          saved
+            ? alreadyRecorded
+              ? "此查詢已有睇樓紀錄，但未能重新載入查詢。"
+              : "睇樓紀錄已儲存，但未能重新載入查詢。"
+            : errorText(err),
+        );
+      }
+    } finally {
+      if (isWorkspaceCurrent(lifetime)) setMutatingAction(null);
+    }
+  }
+
   async function markStage(stage: LeadStage, label: string) {
     if (!draft) return;
     await saveLead({ ...draft, stage }, `客戶查詢已標記為${label}`);
@@ -1057,6 +1109,10 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   }
 
   const isMutating = mutatingAction !== null;
+  const hasRecordedViewing =
+    detail !== null &&
+    (locallyRecordedViewingFor === detail.id ||
+      detail.activities.some((activity) => activity.activity_type === "viewing"));
   const panelTitle = detail?.name ?? detail?.phone ?? "客戶查詢詳情";
   const panelDescription = detail
     ? `${stageLabels[detail.stage] ?? detail.stage} · ${formatIntent(detail.intent)} · ${formatDate(
@@ -1448,15 +1504,6 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
                 <XCircle className="h-4 w-4" />
                 結束（未成交）
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={isMutating || draft.stage === "closed_won"}
-                onClick={() => requestMarkStage("closed_won", stageLabels.closed_won)}
-              >
-                <Trophy className="h-4 w-4" />
-                標記已成交
-              </Button>
               {canMarkQuality ? (
                 <Button
                   type="button"
@@ -1501,6 +1548,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
             lead={detail}
             draft={draft}
             agents={agents}
+            hasRecordedViewing={hasRecordedViewing}
             noteBody={noteBody}
             noteError={noteError}
             aiProfile={aiProfile}
@@ -1515,6 +1563,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
               if (noteError) setNoteError(null);
             }}
             onAddNote={addNote}
+            onRecordViewing={() => void recordViewing()}
+            onMarkWon={() => requestMarkStage("closed_won", stageLabels.closed_won)}
             onRefreshAiProfile={refreshAiProfile}
             onAiTagDecision={decideAiTag}
             noteSaving={mutatingAction === "note"}
@@ -1779,6 +1829,7 @@ function LeadDetailEditor({
   lead,
   draft,
   agents,
+  hasRecordedViewing,
   noteBody,
   noteError,
   aiProfile,
@@ -1791,12 +1842,15 @@ function LeadDetailEditor({
   onReloadContact,
   onNoteChange,
   onAddNote,
+  onRecordViewing,
+  onMarkWon,
   onRefreshAiProfile,
   onAiTagDecision,
 }: {
   lead: AdminLeadDetail;
   draft: LeadDraft;
   agents: AdminAgentRow[];
+  hasRecordedViewing: boolean;
   noteBody: string;
   noteError: string | null;
   aiProfile: AdminLeadAiProfile | null;
@@ -1809,6 +1863,8 @@ function LeadDetailEditor({
   onReloadContact: () => Promise<boolean>;
   onNoteChange: (value: string) => void;
   onAddNote: () => void;
+  onRecordViewing: () => void;
+  onMarkWon: () => void;
   onRefreshAiProfile: () => void;
   onAiTagDecision: (tagId: string, approve: boolean) => void;
 }) {
@@ -1838,6 +1894,31 @@ function LeadDetailEditor({
           ，查詢已結束，不計入客戶查詢預設名單及跟進工作台。
         </p>
       ) : null}
+      <section aria-label="記錄成效" className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={disabled || hasRecordedViewing}
+          title={hasRecordedViewing ? "此查詢已有睇樓紀錄，不會重複新增" : undefined}
+          onClick={onRecordViewing}
+        >
+          {hasRecordedViewing ? (
+            <CheckCircle2 className="h-4 w-4" />
+          ) : (
+            <CalendarCheck className="h-4 w-4" />
+          )}
+          {hasRecordedViewing ? "已記錄睇樓" : "已約睇樓"}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={disabled || draft.stage === "closed_won"}
+          onClick={onMarkWon}
+        >
+          <Trophy className="h-4 w-4" />
+          已成交
+        </Button>
+      </section>
       <section className="rounded-lg border p-4">
         <h3 className="text-sm font-semibold">聯絡資料</h3>
         <dl className="mt-3 grid gap-3 text-sm">

@@ -5,6 +5,11 @@ const fixture = createAdminLayoutFixture("layout");
 type ScopeFixture = {
   dailyWorkFixture: {
     changeContext: (actor: string, role: string, binding?: string) => Promise<void>;
+    calls: { name: string; actor: string; role: string; binding: string; input: unknown }[];
+    acceptedNotes: { actor: string; input: Record<string, unknown> }[];
+    leadUpdates: { actor: string; input: Record<string, unknown> }[];
+    viewingMode: string;
+    mutationPending: { release: () => void }[];
   };
   adminLayoutReads: {
     mode: string;
@@ -128,6 +133,93 @@ test("lead directory errors survive list refresh and retry only the directory", 
   await expect(retry).toHaveCount(0);
   expect(await reads()).toHaveLength(2);
 });
+
+test("Sales records a viewing once from their own lead without losing a draft", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads", role: "agent" });
+  const table = page.getByRole("region", { name: "客戶查詢列表" });
+  await table.getByRole("button", { name: "每日工作合成查詢0", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "已約睇樓", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "已成交", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "標記已成交", exact: true })).toHaveCount(0);
+  const draft = dialog.getByLabel("內部備註（不會傳送給客戶）", { exact: true });
+  await draft.fill("保留中的草稿");
+  await dialog.getByRole("button", { name: "已約睇樓", exact: true }).click();
+  const recorded = dialog.getByRole("button", { name: "已記錄睇樓", exact: true });
+  await expect(recorded).toBeVisible();
+  await expect(recorded).toBeDisabled();
+  await expect(draft).toHaveValue("保留中的草稿");
+  await expect(dialog.locator("article").filter({ hasText: "已約睇樓" })).toHaveCount(1);
+  const state = await page.evaluate(() => {
+    const fixtureState = (window as unknown as ScopeFixture).dailyWorkFixture;
+    return {
+      viewings: fixtureState.acceptedNotes.filter(
+        (entry) => entry.input.activity_type === "viewing",
+      ).length,
+      updates: fixtureState.leadUpdates.length,
+      calls: fixtureState.calls.filter((call) => call.name === "lead-viewing").length,
+    };
+  });
+  expect(state).toEqual({ viewings: 1, updates: 0, calls: 1 });
+});
+
+test("Sales records a win through the existing stage save", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/leads", role: "agent" });
+  const table = page.getByRole("region", { name: "客戶查詢列表" });
+  await table.getByRole("button", { name: "每日工作合成查詢0", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const won = dialog.getByRole("button", { name: "已成交", exact: true });
+  await expect(won).toBeEnabled();
+  await won.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as ScopeFixture).dailyWorkFixture.leadUpdates.length),
+    )
+    .toBe(1);
+  expect(
+    await page.evaluate(() => (window as unknown as ScopeFixture).dailyWorkFixture.leadUpdates[0]),
+  ).toMatchObject({
+    actor: "actor-a",
+    input: {
+      stage: "closed_won",
+      assigned_agent_id: "20000000-0000-4000-8000-000000000001",
+    },
+  });
+  await expect(dialog.getByRole("button", { name: "已成交", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("combobox", { name: "查詢階段", exact: true })).toContainText(
+    "已成交",
+  );
+});
+
+for (const width of [320, 390]) {
+  test(`Sales outcome controls fit the lead panel at ${width}px`, async ({ page }) => {
+    await fixture.open(page, { path: "/admin/leads", role: "agent", width });
+    const row = page.getByRole("region", { name: "客戶查詢列表" }).locator("tbody tr").first();
+    await row.getByRole("button", { name: "每日工作合成查詢0", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const boxes: { x: number; width: number; height: number }[] = [];
+    await expect
+      .poll(async () => {
+        boxes.length = 0;
+        for (const name of ["已約睇樓", "已成交"]) {
+          const box = await dialog.getByRole("button", { name, exact: true }).boundingBox();
+          if (box) boxes.push(box);
+        }
+        return (
+          boxes.length === 2 &&
+          boxes.every((box) => box.height >= 44 && box.x >= 0 && box.x + box.width <= width + 1)
+        );
+      })
+      .toBe(true);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      .toBe(true);
+  });
+}
 
 test("lead session renewal keeps list and agent reads at one each", async ({ page }) => {
   await fixture.open(page, { path: "/admin/leads" });

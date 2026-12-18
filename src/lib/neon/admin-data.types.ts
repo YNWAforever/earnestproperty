@@ -546,6 +546,12 @@ export type AdminLeadUpdateResult =
   | { ok: true; version: string; changed: AdminLeadField[] }
   | { ok: false; error: "Not found" };
 
+export type AdminLeadViewingResult = {
+  ok: true;
+  id: string;
+  alreadyRecorded: boolean;
+};
+
 export type AdminLeadActivityInput = {
   lead_id: string;
   /** Ignored by the server since FX-12 (B-10); the lead decides. */

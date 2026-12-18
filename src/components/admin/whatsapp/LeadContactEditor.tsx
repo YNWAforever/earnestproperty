@@ -31,12 +31,16 @@ export function LeadContactEditor({
   });
   const live = useRef(true);
   const pending = useRef(false);
+  const reloadRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     live.current = true;
     return () => {
       live.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (needsReadback) reloadRef.current?.scrollIntoView({ block: "nearest" });
+  }, [needsReadback, busy]);
   async function reload() {
     if (pending.current) return;
     pending.current = true;
@@ -151,7 +155,13 @@ export function LeadContactEditor({
           取消
         </Button>
         {needsReadback ? (
-          <Button type="button" variant="outline" disabled={busy} onClick={() => void reload()}>
+          <Button
+            ref={reloadRef}
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void reload()}
+          >
             {busy ? "正在核對…" : "重新載入聯絡資料"}
           </Button>
         ) : null}
