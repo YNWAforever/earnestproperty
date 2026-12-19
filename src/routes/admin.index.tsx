@@ -48,6 +48,7 @@ type Overview = Awaited<ReturnType<typeof fetchAdminOverview>>;
 type MetricTarget =
   | "/admin/team"
   | "/admin/leads"
+  | "/admin/leads/share-results"
   | "/admin/listings"
   | "/admin/whatsapp"
   | "/admin/operations";
@@ -300,6 +301,17 @@ function AdminHome() {
             search={{ stage: "open" }}
             value={overview.data?.openLeads}
           />
+          {canSeeTeam ? (
+            <OverviewMetricCard
+              icon={ClipboardList}
+              label="私人查詢申請"
+              loading={overview.loading}
+              error={overview.error}
+              checkedAt={overview.checkedAt}
+              to="/admin/leads/share-results"
+              value={overview.data?.pendingPrivateRequests ?? undefined}
+            />
+          ) : null}
           {showHealth ? (
             <OverviewMetricCard
               icon={HeartPulse}
@@ -600,6 +612,13 @@ function TodayTaskLink({ task, onFollowedUp }: { task: AdminTodayTask; onFollowe
           ...(task.notificationId ? { notification: task.notificationId } : {}),
         }}
       >
+        {content}
+      </Link>
+    );
+  }
+  if (task.kind === "private_request") {
+    return (
+      <Link className={className} to="/admin/leads/share-results">
         {content}
       </Link>
     );

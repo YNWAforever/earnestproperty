@@ -435,3 +435,169 @@ test("departed colleagues stay credited and are labelled as former staff", async
     assert.equal(board.privateRows[0].privateEnquiries, 1);
   });
 });
+
+test("manager review searches records and records direct channel and listing corrections", async () => {
+  await withDb(async () => {
+    const recorder = await addStaff({ nameZh: "負責代理" });
+    const managerId = await addStaff({ nameZh: "合成主管" });
+    const manager = actorFor(managerId, ["manager"]);
+    const writer = actorFor(recorder);
+    const first = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "陳大文", phone: "61110001" }),
+      writer,
+    );
+    const second = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "李小明", phone: "61110002" }),
+      writer,
+    );
+    assert.equal(first.status, "created");
+    assert.equal(second.status, "created");
+
+    await assert.rejects(
+      () =>
+        adminData.correctPrivateEnquiryRecord(
+          {
+            requestId: randomUUID(),
+            leadId: first.leadId,
+            expectedVersion: "2026-10-06T03:04:05.123456Z",
+            channel: "phone",
+            reason: "渠道記錯",
+          },
+          writer,
+        ),
+      (error) => error.status === 403,
+    );
+
+    await run(
+      `INSERT INTO properties (listing_no,title_zh,deal_type,district_slug,status,source_authority)
+       VALUES ('internal-sale','買賣','sale','test','active','28hse')`,
+    );
+    await run("INSERT INTO property_public_members SELECT id, 'EP900' FROM properties");
+
+    const firstVersion = await leadVersion(first.leadId);
+    const corrected = await adminData.correctPrivateEnquiryRecord(
+      {
+        requestId: randomUUID(),
+        leadId: first.leadId,
+        expectedVersion: firstVersion,
+        channel: "phone",
+        reason: "渠道記錯",
+      },
+      manager,
+    );
+    assert.equal(corrected.ok, true);
+    assert.equal(corrected.status, "approved");
+    const lead = await one(
+      "SELECT source, private_recorded_by, assigned_agent_id, stage FROM crm_leads WHERE id = $1",
+      [first.leadId],
+    );
+    assert.equal(lead.source, "private_phone");
+    assert.equal(lead.private_recorded_by, recorder);
+    assert.equal(lead.assigned_agent_id, recorder);
+    assert.equal(lead.stage, "new");
+
+    assert.deepEqual(
+      await adminData.correctPrivateEnquiryRecord(
+        {
+          requestId: randomUUID(),
+          leadId: first.leadId,
+          expectedVersion: firstVersion,
+          channel: "whatsapp",
+          reason: "改回",
+        },
+        manager,
+      ),
+      { ok: false, error: "SUPERSEDED" },
+    );
+    assert.deepEqual(
+      await adminData.correctPrivateEnquiryRecord(
+        {
+          requestId: randomUUID(),
+          leadId: first.leadId,
+          expectedVersion: await leadVersion(first.leadId),
+          channel: "phone",
+          reason: "沒有改動",
+        },
+        manager,
+      ),
+      { ok: false, error: "NO_CHANGES" },
+    );
+
+    const listingCorrected = await adminData.correctPrivateEnquiryRecord(
+      {
+        requestId: randomUUID(),
+        leadId: second.leadId,
+        expectedVersion: await leadVersion(second.leadId),
+        channel: "whatsapp",
+        listingNo: "EP900",
+        dealType: "sale",
+        reason: "樓盤記錯",
+      },
+      manager,
+    );
+    assert.equal(listingCorrected.ok, true);
+    const secondLead = await one(
+      "SELECT private_listing_no, intent, private_recorded_by FROM crm_leads WHERE id = $1",
+      [second.leadId],
+    );
+    assert.equal(secondLead.private_listing_no, "EP900");
+    assert.equal(secondLead.intent, "buyer");
+    assert.equal(secondLead.private_recorded_by, recorder);
+
+    const all = await adminData.getPrivateEnquiryReview(manager);
+    assert.equal(all.records.length, 2);
+    assert.equal(all.revisions.length, 2);
+    assert.deepEqual(
+      (await adminData.getPrivateEnquiryReview(manager, { q: "陳大" })).records.map(
+        (row) => row.name,
+      ),
+      ["陳大文"],
+    );
+    assert.deepEqual(
+      (await adminData.getPrivateEnquiryReview(manager, { q: "6111 0002" })).records.map(
+        (row) => row.name,
+      ),
+      ["李小明"],
+    );
+    assert.deepEqual(
+      (await adminData.getPrivateEnquiryReview(manager, { q: "EP900" })).records.map(
+        (row) => row.name,
+      ),
+      ["李小明"],
+    );
+    const none = await adminData.getPrivateEnquiryReview(manager, { q: "不存在嘅查詢" });
+    assert.deepEqual(none.records, []);
+    assert.equal(none.revisions.length, 2);
+
+    const channelRevision = all.revisions.find((row) => row.leadId === first.leadId);
+    assert.equal(channelRevision?.action, "correct");
+    assert.equal(channelRevision?.actorName, "合成主管");
+    assert.equal(channelRevision?.leadName, "陳大文");
+    assert.equal(channelRevision?.before.channel, "whatsapp");
+    assert.equal(channelRevision?.after.channel, "phone");
+    assert.equal(channelRevision?.reason, "渠道記錯");
+    const listingRevision = all.revisions.find((row) => row.leadId === second.leadId);
+    assert.equal(listingRevision?.before.listingNo, null);
+    assert.equal(listingRevision?.after.listingNo, "EP900");
+    assert.equal(listingRevision?.reason, "樓盤記錯");
+
+    const voided = await adminData.voidPrivateEnquiryRecord(
+      {
+        requestId: randomUUID(),
+        leadId: second.leadId,
+        expectedVersion: await leadVersion(second.leadId),
+        reason: "wrong_listing",
+      },
+      manager,
+    );
+    assert.equal(voided.ok, true);
+    const afterVoid = await adminData.getPrivateEnquiryReview(manager);
+    assert.equal(afterVoid.records.length, 1);
+    const voidRevision = afterVoid.revisions.find(
+      (row) => row.leadId === second.leadId && row.action === "void",
+    );
+    assert.equal(voidRevision?.reason, "wrong_listing");
+    assert.equal(voidRevision?.actorName, "合成主管");
+    assert.equal(voidRevision?.after.voided, true);
+  });
+});

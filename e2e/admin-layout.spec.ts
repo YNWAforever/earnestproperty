@@ -265,7 +265,7 @@ test("manager can approve a private handoff and void a private enquiry", async (
       ),
     )
     .toBe(1);
-  await review.getByRole("button", { name: "作廢" }).click();
+  await review.getByRole("button", { name: "作廢", exact: true }).first().click();
   await page.getByRole("button", { name: "確認作廢" }).click();
   await expect
     .poll(() =>
@@ -277,6 +277,59 @@ test("manager can approve a private handoff and void a private enquiry", async (
       ),
     )
     .toBe(1);
+});
+
+test("manager overview surfaces pending private requests and links to share results", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin", role: "manager", width: 1280 });
+  const card = page.getByRole("link", { name: "私人查詢申請：1", exact: true });
+  await expect(card).toHaveAttribute("href", "/admin/leads/share-results");
+  const today = page.locator('[aria-labelledby="overview-today"]');
+  await expect(today.getByRole("link", { name: /私人查詢申請/ })).toHaveAttribute(
+    "href",
+    "/admin/leads/share-results",
+  );
+  await changeScope(page, "agent");
+  await expect(page.getByRole("link", { name: /私人查詢申請：/ })).toHaveCount(0);
+  await expect(
+    page.locator('[aria-labelledby="overview-today"]').getByRole("link", { name: /私人查詢申請/ }),
+  ).toHaveCount(0);
+});
+
+test("manager can search private records, correct a channel directly and see revisions", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads/share-results", role: "manager", width: 390 });
+  const review = page.getByRole("region", { name: "私人查詢申請" });
+  await expect(review.getByRole("button", { name: "作廢", exact: true })).toHaveCount(9);
+  await review.getByLabel("搜尋私人查詢").fill("合成私人查詢 9");
+  await review.getByRole("button", { name: "搜尋", exact: true }).click();
+  await expect(review.getByText("合成私人查詢 9")).toBeVisible();
+  await expect(review.getByText("合成私人查詢 2")).toHaveCount(0);
+  await review.getByRole("button", { name: "清除", exact: true }).click();
+  await expect(review.getByText("合成私人查詢 2")).toBeVisible();
+  await review.getByRole("button", { name: "更正", exact: true }).first().click();
+  const dialog = page.getByRole("dialog", { name: "更正私人查詢" });
+  await dialog.getByLabel("電話", { exact: true }).check();
+  await dialog.getByLabel("原因", { exact: true }).fill("渠道記錯");
+  await dialog.getByRole("button", { name: "儲存更正", exact: true }).click();
+  await expect(review.getByRole("status")).toContainText("已更正私人查詢");
+  const corrections = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+      (entry) => entry.name === "private-manage-correct",
+    ),
+  );
+  expect(corrections).toHaveLength(1);
+  expect(corrections[0].input).toMatchObject({
+    leadId: "40000000-0000-4000-8000-000000000001",
+    expectedVersion: "2026-10-03T00:00:00.000000Z",
+    channel: "phone",
+    reason: "渠道記錯",
+  });
+  const revisions = review.getByRole("region", { name: "最近修訂" });
+  await expect(revisions.getByText(/渠道：私人 WhatsApp → 電話/)).toBeVisible();
+  await expect(revisions.getByText(/合成主管/)).toBeVisible();
 });
 
 test("private enquiry asks for rent or sale only for a shared public number", async ({ page }) => {

@@ -3,7 +3,7 @@ export const URGENT_REPLY_MS = 2 * 60 * 60 * 1000;
 /** A conversation becomes urgent once less than this much of the 24h reply window remains. */
 export const URGENT_WAIT_THRESHOLD_MS = DAY_MS - URGENT_REPLY_MS;
 
-export type DailyTaskKind = "conversation" | "lead" | "handoff" | "follow_up";
+export type DailyTaskKind = "conversation" | "lead" | "handoff" | "follow_up" | "private_request";
 export type DailyTaskBucket = "urgent" | "recent" | "backlog";
 
 export const DAILY_TASK_KIND_LABELS: Record<DailyTaskKind, string> = {
@@ -11,6 +11,7 @@ export const DAILY_TASK_KIND_LABELS: Record<DailyTaskKind, string> = {
   lead: "查詢待跟進",
   handoff: "待接手",
   follow_up: "今日跟進",
+  private_request: "私人查詢申請",
 };
 
 export const DAILY_TASK_BUCKET_LABELS: Record<DailyTaskBucket, string> = {
@@ -65,7 +66,7 @@ export function waitingBucket(
   return "recent";
 }
 
-/** Order active work by what needs a human first: closing reply windows, due follow-ups, handoffs, leads. */
+/** Order active work by what needs a human first: closing reply windows, due follow-ups, manager exceptions, handoffs, leads. */
 export function compareDailyTasks<
   T extends { kind: DailyTaskKind; bucket: DailyTaskBucket; waitingSince: string; id: string },
 >(a: T, b: T): number {
@@ -75,12 +76,14 @@ export function compareDailyTasks<
     task.kind === "conversation"
       ? task.bucket === "urgent"
         ? 0
-        : 2
+        : 3
       : task.kind === "follow_up"
         ? 1
-        : task.kind === "handoff"
-          ? 3
-          : 4;
+        : task.kind === "private_request"
+          ? 2
+          : task.kind === "handoff"
+            ? 4
+            : 5;
   if (priorityRank(a) !== priorityRank(b)) return priorityRank(a) - priorityRank(b);
   const at = Date.parse(a.waitingSince);
   const bt = Date.parse(b.waitingSince);

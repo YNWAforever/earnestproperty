@@ -22,9 +22,8 @@ import { deriveAgentProfileEditorContext } from "./staff-security-policy";
 import { isHoneypotFilled } from "../public-form-honeypot";
 import type { TransactionPerformanceInput } from "./transaction-performance.types.ts";
 import type {
-  ManagedPrivateEnquiryRow,
   MyPrivateRequestRow,
-  PrivateEnquiryRequestRow,
+  PrivateEnquiryReviewData,
   PrivateFollowUpRow,
 } from "../admin/private-followups";
 import {
@@ -754,18 +753,24 @@ export async function fetchMyPrivateEnquiryRequests(): Promise<MyPrivateRequestR
   );
 }
 
-const fetchPrivateEnquiryReviewServer = createServerFn({ method: "GET" }).handler(async () => {
-  const staff = await requireStaff(["admin", "manager"]);
-  const adminData = await import("./admin-data.server");
-  return adminData.getPrivateEnquiryReview(staff);
-});
+const fetchPrivateEnquiryReviewServer = createServerFn({ method: "GET" })
+  .inputValidator((data: { q?: string } | undefined) =>
+    z
+      .object({ q: z.string().trim().max(80).optional() })
+      .strict()
+      .parse(data ?? {}),
+  )
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.getPrivateEnquiryReview(staff, data);
+  });
 
-export async function fetchPrivateEnquiryReview(): Promise<{
-  requests: PrivateEnquiryRequestRow[];
-  records: ManagedPrivateEnquiryRow[];
-}> {
+export async function fetchPrivateEnquiryReview(
+  options: { data?: { q?: string } } = {},
+): Promise<PrivateEnquiryReviewData> {
   return callStaffServerFn(async () =>
-    fetchPrivateEnquiryReviewServer(await withStaffAuthHeaders()),
+    fetchPrivateEnquiryReviewServer(await withStaffAuthHeaders({ data: options.data ?? {} })),
   );
 }
 

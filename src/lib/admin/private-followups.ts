@@ -69,6 +69,33 @@ export type MyPrivateRequestRow = {
   decidedAt: string | null;
 };
 
+export type PrivateEnquiryRevisionSide = {
+  channel: "whatsapp" | "phone" | null;
+  propertyId: string | null;
+  listingNo: string | null;
+  intent: string | null;
+  stage: string | null;
+};
+
+export type PrivateEnquiryRevisionRow = {
+  id: string;
+  leadId: string;
+  leadName: string | null;
+  leadPhone: string | null;
+  actorName: string;
+  action: "correct" | "void";
+  before: PrivateEnquiryRevisionSide;
+  after: PrivateEnquiryRevisionSide & { voided: boolean };
+  reason: string;
+  createdAt: string;
+};
+
+export type PrivateEnquiryReviewData = {
+  requests: PrivateEnquiryRequestRow[];
+  records: ManagedPrivateEnquiryRow[];
+  revisions: PrivateEnquiryRevisionRow[];
+};
+
 /** Own, currently assigned and still-open private enquiry. Never a colleague ranking. */
 export type PrivateFollowUpRow = {
   id: string;

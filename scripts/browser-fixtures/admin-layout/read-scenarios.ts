@@ -9,7 +9,11 @@ import type {
   ShareResultOutcome,
 } from "../../../src/lib/admin/share-results";
 import type { PrivateListingOption } from "../../../src/lib/neon/admin-write-schemas";
-import type { PrivateFollowUpRow } from "../../../src/lib/admin/private-followups";
+import type {
+  ManagedPrivateEnquiryRow,
+  PrivateEnquiryRevisionRow,
+  PrivateFollowUpRow,
+} from "../../../src/lib/admin/private-followups";
 export const fetchAgentShareLinkContext = read("share-context", async () => {
   const context = await base.fetchAgentShareLinkContext();
   if (scenario.mode !== "share-ready") return context;
@@ -196,45 +200,107 @@ export const fetchMyPrivateFollowUps = read(
   () => [],
 );
 
+const privateReviewRecords: ManagedPrivateEnquiryRow[] = [
+  {
+    id: "40000000-0000-4000-8000-000000000001",
+    name: "合成逾期客戶",
+    phone: "61110001",
+    stage: "contacted",
+    source: "private_whatsapp",
+    listingNo: "EP123",
+    propertyTitle: "合成深灣花園 高層",
+    assignedAgentName: "合成同事甲",
+    recordedByName: "合成同事甲",
+    version: "2026-10-03T00:00:00.000000Z",
+    createdAt: "2026-10-03T00:00:00.000Z",
+  },
+  ...Array.from({ length: 8 }, (_, index): ManagedPrivateEnquiryRow => {
+    const ordinal = index + 2;
+    return {
+      id: `40000000-0000-4000-8000-00000000000${ordinal}`,
+      name: `合成私人查詢 ${ordinal}`,
+      phone: `6111000${ordinal}`,
+      stage: ordinal % 2 === 0 ? "new" : "contacted",
+      source: ordinal % 2 === 0 ? "private_phone" : "private_whatsapp",
+      listingNo: `EP${100 + ordinal}`,
+      propertyTitle: "合成深灣花園 高層",
+      assignedAgentName: "合成同事甲",
+      recordedByName: "合成同事甲",
+      version: "2026-10-03T00:00:00.000000Z",
+      createdAt: "2026-10-03T00:00:00.000Z",
+    };
+  }),
+];
+
+const privateReviewRevisions: PrivateEnquiryRevisionRow[] = [
+  {
+    id: "60000000-0000-4000-8000-000000000001",
+    leadId: "40000000-0000-4000-8000-000000000001",
+    leadName: "合成逾期客戶",
+    leadPhone: "61110001",
+    actorName: "合成主管",
+    action: "correct",
+    before: {
+      channel: "whatsapp",
+      propertyId: null,
+      listingNo: "EP123",
+      intent: null,
+      stage: null,
+    },
+    after: {
+      channel: "phone",
+      propertyId: null,
+      listingNo: "EP123",
+      intent: null,
+      stage: null,
+      voided: false,
+    },
+    reason: "原本用電話聯絡",
+    createdAt: "2026-10-02T12:00:00.000Z",
+  },
+];
+
 export const fetchPrivateEnquiryReview = read(
   "private-review",
-  async () => ({
-    requests: [
-      {
-        id: "50000000-0000-4000-8000-000000000001",
-        kind: "handoff" as const,
-        requesterName: "合成同事乙",
-        leadId: "40000000-0000-4000-8000-000000000001",
-        leadName: "合成逾期客戶",
-        leadPhone: "61110001",
-        currentOwnerName: "合成同事甲",
-        currentSource: "private_whatsapp",
-        currentListingNo: "EP123",
-        currentPropertyTitle: "合成深灣花園 高層",
-        requestedChannel: null,
-        requestedListingNo: null,
-        requestedPropertyTitle: null,
-        reason: null,
-        createdAt: "2026-10-03T00:00:00.000Z",
-      },
-    ],
-    records: [
-      {
-        id: "40000000-0000-4000-8000-000000000001",
-        name: "合成逾期客戶",
-        phone: "61110001",
-        stage: "contacted" as const,
-        source: "private_whatsapp",
-        listingNo: "EP123",
-        propertyTitle: "合成深灣花園 高層",
-        assignedAgentName: "合成同事甲",
-        recordedByName: "合成同事甲",
-        version: "2026-10-03T00:00:00.000000Z",
-        createdAt: "2026-10-03T00:00:00.000Z",
-      },
-    ],
-  }),
-  () => ({ requests: [], records: [] }),
+  async ({ data }: { data?: { q?: string } } = {}) => {
+    const query = (data?.q ?? "").trim().toLowerCase();
+    const digits = query.replace(/[\s()+.-]/g, "");
+    const records = query
+      ? privateReviewRecords.filter(
+          (row) =>
+            [row.name, row.phone, row.listingNo, row.propertyTitle]
+              .filter(Boolean)
+              .join(" ")
+              .toLowerCase()
+              .includes(query) ||
+            (digits !== "" && (row.phone ?? "").includes(digits)),
+        )
+      : privateReviewRecords;
+    return {
+      requests: [
+        {
+          id: "50000000-0000-4000-8000-000000000001",
+          kind: "handoff" as const,
+          requesterName: "合成同事乙",
+          leadId: "40000000-0000-4000-8000-000000000001",
+          leadName: "合成逾期客戶",
+          leadPhone: "61110001",
+          currentOwnerName: "合成同事甲",
+          currentSource: "private_whatsapp",
+          currentListingNo: "EP123",
+          currentPropertyTitle: "合成深灣花園 高層",
+          requestedChannel: null,
+          requestedListingNo: null,
+          requestedPropertyTitle: null,
+          reason: null,
+          createdAt: "2026-10-03T00:00:00.000Z",
+        },
+      ],
+      records,
+      revisions: privateReviewRevisions,
+    };
+  },
+  () => ({ requests: [], records: [], revisions: [] }),
 );
 
 const listingOptions: PrivateListingOption[] = [
@@ -351,6 +417,7 @@ export const fetchAdminOverview = read("overview", base.fetchAdminOverview, (val
   openLeads: 0,
   openConversations: 0,
   contacts: 0,
+  pendingPrivateRequests: 0,
 }));
 export const fetchCommandCenter = read("command-center", base.fetchCommandCenter, (value) => ({
   ...value,

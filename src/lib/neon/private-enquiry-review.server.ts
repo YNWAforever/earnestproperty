@@ -13,9 +13,11 @@ import {
 import type {
   ManagedPrivateEnquiryRow,
   MyPrivateRequestRow,
+  PrivateEnquiryReviewData,
   PrivateEnquiryRequestKind,
   PrivateEnquiryRequestRow,
   PrivateEnquiryRequestStatus,
+  PrivateEnquiryRevisionRow,
 } from "../admin/private-followups.ts";
 import type { LeadStage } from "../admin/glossary.ts";
 import type { StaffAccess } from "./auth.server.ts";
@@ -348,10 +350,40 @@ export async function getMyPrivateEnquiryRequests(
   }));
 }
 
+function jsonRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function revisionSide(value: unknown): PrivateEnquiryRevisionRow["before"] {
+  const record = jsonRecord(value);
+  return {
+    channel: record.channel === "whatsapp" || record.channel === "phone" ? record.channel : null,
+    propertyId: stringOrNull(record.propertyId),
+    listingNo: stringOrNull(record.listingNo),
+    intent: stringOrNull(record.intent),
+    stage: stringOrNull(record.stage),
+  };
+}
+
 export async function getPrivateEnquiryReview(
   actor: StaffAccess,
-): Promise<{ requests: PrivateEnquiryRequestRow[]; records: ManagedPrivateEnquiryRow[] }> {
+  input: { q?: string } = {},
+): Promise<PrivateEnquiryReviewData> {
   requireManager(actor);
+  const query = typeof input?.q === "string" ? input.q.trim().slice(0, 80) : "";
+  const phoneQuery = query ? normalizePhone(query) : null;
   const requestRows = await queryRows<{
     id: string;
     kind: string;
@@ -415,8 +447,39 @@ export async function getPrivateEnquiryReview(
        LEFT JOIN staff_users recorder ON recorder.id = l.private_recorded_by
       WHERE l.private_recorded_by IS NOT NULL AND ${notPrivateVoidedSql("l")} AND l.quality IS NULL
         AND NOT ${staffPhoneSql("c.phone")} AND NOT ${internalTestLeadSql("l", "c")}
+        AND (
+          $1::text IS NULL
+          OR position(lower($1::text) in lower(
+            COALESCE(c.name, '') || ' ' || COALESCE(c.phone, '') || ' ' ||
+            COALESCE(l.private_listing_no, p.listing_no, '') || ' ' || COALESCE(p.title_zh, '')
+          )) > 0
+          OR ($2::text IS NOT NULL AND position($2::text in COALESCE(c.normalized_phone, '')) > 0)
+        )
       ORDER BY l.created_at DESC, l.id DESC
       LIMIT 100`,
+    [query || null, phoneQuery],
+  );
+  const revisionRows = await queryRows<{
+    id: string;
+    lead_id: string;
+    lead_name: string | null;
+    lead_phone: string | null;
+    actor_name: string;
+    action: string;
+    before_data: unknown;
+    after_data: unknown;
+    reason: string;
+    created_at: string | Date;
+  }>(
+    `SELECT rev.id::text, rev.lead_id::text, c.name AS lead_name, c.phone AS lead_phone,
+            COALESCE(${staffResultNameSql("actor", "管理員")}, actor.email, '管理員') AS actor_name,
+            rev.action, rev.before_data, rev.after_data, rev.reason, rev.created_at
+       FROM crm_private_enquiry_revisions rev
+       JOIN crm_leads l ON l.id = rev.lead_id
+       LEFT JOIN crm_contacts c ON c.id = l.contact_id
+       LEFT JOIN staff_users actor ON actor.id = rev.actor_id
+      ORDER BY rev.created_at DESC, rev.id DESC
+      LIMIT 20`,
   );
   return {
     requests: requestRows.map((row) => ({
@@ -447,6 +510,21 @@ export async function getPrivateEnquiryReview(
       assignedAgentName: stringOrEmpty(row.assigned_name),
       recordedByName: stringOrEmpty(row.recorded_name),
       version: row.version,
+      createdAt: dateOrNull(row.created_at) ?? "",
+    })),
+    revisions: revisionRows.map((row) => ({
+      id: row.id,
+      leadId: row.lead_id,
+      leadName: stringOrNull(row.lead_name),
+      leadPhone: stringOrNull(row.lead_phone),
+      actorName: stringOrEmpty(row.actor_name),
+      action: row.action === "void" ? "void" : "correct",
+      before: revisionSide(row.before_data),
+      after: {
+        ...revisionSide(row.after_data),
+        voided: jsonRecord(row.after_data).voided === true,
+      },
+      reason: stringOrEmpty(row.reason),
       createdAt: dateOrNull(row.created_at) ?? "",
     })),
   };

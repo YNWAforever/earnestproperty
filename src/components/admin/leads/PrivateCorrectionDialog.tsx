@@ -3,7 +3,10 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { LEAD_SOURCE_LABELS } from "@/lib/admin/glossary";
-import { requestPrivateEnquiryCorrection } from "@/lib/neon/admin-data";
+import {
+  correctPrivateEnquiryRecord,
+  requestPrivateEnquiryCorrection,
+} from "@/lib/neon/admin-data";
 import {
   privateCorrectionRequestSchema,
   type PrivateListingOption,
@@ -13,16 +16,21 @@ import { PrivateListingLookup } from "./PrivateListingLookup";
 export function PrivateCorrectionDialog({
   leadId,
   version,
+  initialChannel = "whatsapp",
+  mode = "request",
   isCurrent,
   onClose,
   onSubmitted,
 }: {
   leadId: string;
   version: string;
+  initialChannel?: "whatsapp" | "phone";
+  mode?: "request" | "manager";
   isCurrent: () => boolean;
   onClose: () => void;
   onSubmitted: () => void;
 }) {
+  const managerMode = mode === "manager";
   const [requestId] = useState(() => crypto.randomUUID());
   const [listingQuery, setListingQuery] = useState("");
   const [listingSelected, setListingSelected] = useState<PrivateListingOption | null>(null);
@@ -51,7 +59,9 @@ export function PrivateCorrectionDialog({
     setBusy(true);
     setError("");
     try {
-      const result = await requestPrivateEnquiryCorrection({ data: input.data }, isCurrent);
+      const result = managerMode
+        ? await correctPrivateEnquiryRecord({ data: input.data }, isCurrent)
+        : await requestPrivateEnquiryCorrection({ data: input.data }, isCurrent);
       if (!isCurrent()) return;
       if (!result.ok) {
         setError(
@@ -60,15 +70,24 @@ export function PrivateCorrectionDialog({
             : result.error === "LISTING_UNAVAILABLE"
               ? "找不到相符的公開樓盤。"
               : result.error === "SUPERSEDED"
-                ? "查詢已被更新，請重新開啟後再申請。"
-                : "未能提交更正申請。",
+                ? managerMode
+                  ? "查詢已被更新，請重新整理後再更正。"
+                  : "查詢已被更新，請重新開啟後再申請。"
+                : managerMode
+                  ? "未能更正私人查詢。"
+                  : "未能提交更正申請。",
         );
         return;
       }
       onSubmitted();
       onClose();
     } catch {
-      if (isCurrent()) setError("未能確認申請是否已提交，請再試一次。");
+      if (isCurrent())
+        setError(
+          managerMode
+            ? "未能確認更正是否已儲存，請再試一次。"
+            : "未能確認申請是否已提交，請再試一次。",
+        );
     } finally {
       if (isCurrent()) setBusy(false);
     }
@@ -77,8 +96,12 @@ export function PrivateCorrectionDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent className="max-h-[92dvh] w-[calc(100%-1rem)] gap-3 overflow-y-auto rounded-lg p-4 sm:p-6">
-        <DialogTitle>申請更正</DialogTitle>
-        <DialogDescription>只可更正渠道或樓盤，須由主管批准。</DialogDescription>
+        <DialogTitle>{managerMode ? "更正私人查詢" : "申請更正"}</DialogTitle>
+        <DialogDescription>
+          {managerMode
+            ? "只可更正渠道或樓盤；會保留修訂紀錄。"
+            : "只可更正渠道或樓盤，須由主管批准。"}
+        </DialogDescription>
         <form onSubmit={submit}>
           <fieldset className="space-y-3 text-sm font-medium" disabled={busy}>
             <fieldset className="grid grid-cols-2 gap-2">
@@ -92,7 +115,7 @@ export function PrivateCorrectionDialog({
                     type="radio"
                     name="channel"
                     value={channel}
-                    defaultChecked={channel === "whatsapp"}
+                    defaultChecked={channel === initialChannel}
                     className="size-4 accent-primary"
                   />
                   {channel === "whatsapp"
@@ -136,7 +159,7 @@ export function PrivateCorrectionDialog({
               取消
             </Button>
             <Button type="submit" className="h-11" disabled={busy}>
-              {busy ? "提交中…" : "提交申請"}
+              {busy ? (managerMode ? "儲存中…" : "提交中…") : managerMode ? "儲存更正" : "提交申請"}
             </Button>
           </div>
         </form>

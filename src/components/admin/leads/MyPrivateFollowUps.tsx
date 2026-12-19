@@ -330,6 +330,7 @@ export function MyPrivateFollowUps({
         <PrivateCorrectionDialog
           leadId={correcting.id}
           version={correcting.version}
+          initialChannel={correcting.source === "private_phone" ? "phone" : "whatsapp"}
           isCurrent={isCurrent}
           onClose={() => setCorrecting(null)}
           onSubmitted={() => {

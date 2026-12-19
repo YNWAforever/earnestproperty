@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS whatsapp_staff_channels (
   channel_id text,
   eligible boolean DEFAULT true,
   retired_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS crm_private_enquiry_requests (
+  id uuid PRIMARY KEY,
+  kind text NOT NULL,
+  requester_id uuid NOT NULL,
+  lead_id uuid NOT NULL,
+  status text NOT NULL DEFAULT 'pending',
+  created_at timestamptz NOT NULL DEFAULT now()
 );`;
 const ACCESS = sql("20260929104000_whatsapp_enquiry_access.sql");
 const REPLY_SHIM =
@@ -736,5 +744,30 @@ test("due follow-ups count distinct leads and surface as daily follow-up tasks",
       [leads.L1],
     );
     assert.equal((await counts(actors.admin)).todayFollowups, 0);
+  });
+});
+
+test("pending private enquiry requests appear as manager daily tasks only", async () => {
+  await withSeed(async ({ actors, leads }) => {
+    const id = "50000000-0000-4000-8000-000000000001";
+    await run(
+      `INSERT INTO crm_private_enquiry_requests (id, kind, requester_id, lead_id, status, created_at)
+       VALUES ($1, 'handoff', $2, $3, 'pending', now() - interval '30 minutes')`,
+      [id, actors.agentA.staffId, leads.L1],
+    );
+    for (const actor of [actors.admin, actors.managerLido]) {
+      const result = await tasks(actor);
+      const task = result.priority.find((item) => item.id === id);
+      assert.equal(task?.kind, "private_request");
+      assert.equal(task?.bucket, "recent");
+      assert.match(task?.detail ?? "", /接手/);
+    }
+    for (const actor of [actors.agentA, actors.agentB]) {
+      const result = await tasks(actor);
+      assert.equal(
+        [...result.priority, ...result.backlog].some((task) => task.kind === "private_request"),
+        false,
+      );
+    }
   });
 });
