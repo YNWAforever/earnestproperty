@@ -118,6 +118,7 @@ function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
       propertyTitle: "合成深灣花園 高層",
       recorderName: "合成同事甲",
       isReassigned: false,
+      version: "2026-10-03T00:00:00.000000Z",
       createdAt: at(-5 * 24 * 60 * 60 * 1000),
       lastTouchedAt: at(-3 * 24 * 60 * 60 * 1000),
       nextFollowUpAt: at(-24 * 60 * 60 * 1000),
@@ -133,6 +134,7 @@ function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
       propertyTitle: null,
       recorderName: "合成同事乙",
       isReassigned: true,
+      version: "2026-10-03T00:00:00.000000Z",
       createdAt: at(-6 * 24 * 60 * 60 * 1000),
       lastTouchedAt: at(-4 * 24 * 60 * 60 * 1000),
       nextFollowUpAt: null,
@@ -148,6 +150,7 @@ function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
       propertyTitle: "合成汀九村屋",
       recorderName: "合成同事甲",
       isReassigned: false,
+      version: "2026-10-03T00:00:00.000000Z",
       createdAt: at(-2 * 24 * 60 * 60 * 1000),
       lastTouchedAt: at(-60 * 60 * 1000),
       nextFollowUpAt: at(2 * 24 * 60 * 60 * 1000),
@@ -191,6 +194,47 @@ export const fetchMyPrivateFollowUps = read(
       );
     }),
   () => [],
+);
+
+export const fetchPrivateEnquiryReview = read(
+  "private-review",
+  async () => ({
+    requests: [
+      {
+        id: "50000000-0000-4000-8000-000000000001",
+        kind: "handoff" as const,
+        requesterName: "合成同事乙",
+        leadId: "40000000-0000-4000-8000-000000000001",
+        leadName: "合成逾期客戶",
+        leadPhone: "61110001",
+        currentOwnerName: "合成同事甲",
+        currentSource: "private_whatsapp",
+        currentListingNo: "EP123",
+        currentPropertyTitle: "合成深灣花園 高層",
+        requestedChannel: null,
+        requestedListingNo: null,
+        requestedPropertyTitle: null,
+        reason: null,
+        createdAt: "2026-10-03T00:00:00.000Z",
+      },
+    ],
+    records: [
+      {
+        id: "40000000-0000-4000-8000-000000000001",
+        name: "合成逾期客戶",
+        phone: "61110001",
+        stage: "contacted" as const,
+        source: "private_whatsapp",
+        listingNo: "EP123",
+        propertyTitle: "合成深灣花園 高層",
+        assignedAgentName: "合成同事甲",
+        recordedByName: "合成同事甲",
+        version: "2026-10-03T00:00:00.000000Z",
+        createdAt: "2026-10-03T00:00:00.000Z",
+      },
+    ],
+  }),
+  () => ({ requests: [], records: [] }),
 );
 
 const listingOptions: PrivateListingOption[] = [

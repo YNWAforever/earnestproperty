@@ -4,6 +4,15 @@ export {
   searchPrivateEnquiryListings,
   getMyPrivateFollowUps,
 } from "./private-enquiry.server.ts";
+export {
+  requestPrivateEnquiryHandoff,
+  requestPrivateEnquiryCorrection,
+  getMyPrivateEnquiryRequests,
+  getPrivateEnquiryReview,
+  resolvePrivateEnquiryRequest,
+  correctPrivateEnquiryRecord,
+  voidPrivateEnquiryRecord,
+} from "./private-enquiry-review.server.ts";
 import { conversationDeadline } from "@/lib/admin/ai-result-presentation";
 
 import {
@@ -25,6 +34,7 @@ import { isMissingCmsVideosTableError } from "./cms-videos-schema";
 import { isMissingBranchesTableError } from "./branches-schema";
 import type { StaffAccess } from "./auth.server";
 import { staffPhoneSql } from "./staff-phone-sql";
+import { notPrivateVoidedSql, staffResultNameSql } from "./private-enquiry-sql";
 import { markedContactSql } from "./lead-quality-sql";
 import { internalTestContactSql, internalTestLeadSql } from "./lead-test-data-sql";
 import { compareDailyTasks, URGENT_REPLY_MS, waitingBucket } from "../admin/daily-work";
@@ -1154,7 +1164,8 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
            AND NOT ${internalTestLeadSql("l", "c")}
            AND EXISTS(SELECT 1 FROM crm_activities a
              WHERE a.lead_id = l.id AND a.completed_at IS NULL AND a.due_at IS NOT NULL
-               AND a.activity_type <> 'note' AND a.due_at < ${todayFollowupCutoffSql()})) AS today_followups
+           AND a.activity_type <> 'note' AND a.due_at < ${todayFollowupCutoffSql()})
+           AND ${notPrivateVoidedSql("l")}) AS today_followups
      FROM (
        SELECT l.assigned_agent_id IS NULL AS unassigned,
          l.stage = 'new' AND COALESCE(
@@ -1168,6 +1179,7 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
          AND NOT ${staffPhoneSql("c.phone")}
          AND l.quality IS NULL
          AND NOT ${internalTestLeadSql("l", "c")}
+         AND ${notPrivateVoidedSql("l")}
      ) open_leads`,
     [
       actor.staffId,
@@ -1234,6 +1246,7 @@ export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDaily
          AND l.quality IS NULL
          AND NOT ${staffPhoneSql("c.phone")}
          AND NOT ${internalTestLeadSql("l", "c")}
+         AND ${notPrivateVoidedSql("l")}
          AND (l.assigned_agent_id IS NULL OR (l.stage = 'new'
            AND COALESCE(la.last_activity_at, l.created_at) <= now() - interval '2 hours'))
        ORDER BY waiting_since ASC, l.id ASC
@@ -1255,6 +1268,7 @@ export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDaily
            AND l.quality IS NULL
            AND NOT ${staffPhoneSql("c.phone")}
            AND NOT ${internalTestLeadSql("l", "c")}
+           AND ${notPrivateVoidedSql("l")}
          ORDER BY l.id, a.due_at ASC, a.created_at ASC, a.id ASC
        )
        SELECT activity_id, lead_id, title, body, due_at
@@ -3340,6 +3354,7 @@ export async function updateAdminLead(
        SELECT l.*, ${leadVersionSql("l")} AS version
        FROM crm_leads l
        WHERE l.id = $8::uuid${scope !== null ? " AND l.assigned_agent_id = $11::uuid" : ""}
+         AND ${notPrivateVoidedSql("l")}
        FOR UPDATE
      ), assignee AS (
        SELECT ($6::uuid IS NULL OR $6::uuid IS NOT DISTINCT FROM o.assigned_agent_id
@@ -3475,6 +3490,7 @@ export async function bulkUpdateAdminLeads(
            THEN GREATEST(now(), updated_at + interval '1 microsecond')
            ELSE updated_at END
        WHERE id = ANY($1::uuid[])${scope !== null ? " AND assigned_agent_id = $6" : ""} AND (SELECT ok FROM assignee)
+         AND ${notPrivateVoidedSql("crm_leads")}
        RETURNING id::text AS id
      )
      SELECT (SELECT ok FROM assignee) AS assignee_ok, COALESCE(array_agg(id), '{}') AS ids FROM updated`,
@@ -3516,7 +3532,7 @@ export async function markAdminLeadQuality(
   const rows = await queryRows<{ current_version: string; new_version: string | null }>(
     `WITH old AS (
        SELECT l.*, ${leadVersionSql("l")} AS version FROM crm_leads l
-       WHERE l.id = $1::uuid FOR UPDATE
+       WHERE l.id = $1::uuid AND ${notPrivateVoidedSql("l")} FOR UPDATE
      ), upd AS (
        UPDATE crm_leads l SET
          quality = $2::text,
@@ -3576,7 +3592,7 @@ export async function createAdminLeadActivity(input: AdminLeadActivityInput, act
        INSERT INTO crm_activities (
          lead_id, contact_id, staff_user_id, activity_type, body, due_at, completed_at
        )
-       SELECT l.id, l.contact_id, $2::uuid, $3, $4, $5, $6 FROM crm_leads l WHERE l.id = $1::uuid
+       SELECT l.id, l.contact_id, $2::uuid, $3, $4, $5, $6 FROM crm_leads l WHERE l.id = $1::uuid AND ${notPrivateVoidedSql("l")}
        RETURNING id, lead_id
      ),
      audit AS (
@@ -3631,6 +3647,7 @@ export async function recordAdminLeadViewing(
           FROM crm_leads l
           WHERE l.id = $1::uuid
             AND ($4::uuid IS NULL OR l.assigned_agent_id = $4::uuid)
+            AND ${notPrivateVoidedSql("l")}
         ), existing AS (
           SELECT a.id
           FROM crm_activities a
@@ -5721,6 +5738,7 @@ export async function getManagerExceptionCounts(actor: StaffAccess) {
        (SELECT count(*)::int FROM crm_leads l
           LEFT JOIN crm_contacts c ON c.id = l.contact_id
          WHERE l.stage NOT IN ('closed_won', 'closed_lost')
+           AND ${notPrivateVoidedSql("l")}
            AND l.assigned_agent_id IS NULL AND l.quality IS NULL
            AND NOT ${staffPhoneSql("c.phone")} AND NOT ${internalTestLeadSql("l", "c")}
        ) AS unassigned_leads,
@@ -5744,6 +5762,7 @@ export async function getManagerExceptionCounts(actor: StaffAccess) {
          WHERE a.activity_type = 'task' AND a.completed_at IS NULL
            AND l.stage NOT IN ('closed_won', 'closed_lost')
            AND NOT ${staffPhoneSql("c.phone")} AND NOT ${internalTestLeadSql("l", "c")}
+           AND ${notPrivateVoidedSql("l")}
        ) AS manager_help,
        (SELECT count(*)::int FROM conversations
          WHERE actionable AND waiting_since <= now() - interval '24 hours') AS historical_backlog`,
@@ -5782,17 +5801,18 @@ export async function getShareResults(
          FROM crm_leads l
          LEFT JOIN crm_contacts c ON c.id = l.contact_id
         WHERE l.quality IS NULL
+          AND ${notPrivateVoidedSql("l")}
           AND NOT ${staffPhoneSql("c.phone")}
           AND NOT ${internalTestLeadSql("l", "c")}
      )
      SELECT f.credited_staff_id::text AS credited_staff_id, f.is_private,
-            COALESCE(NULLIF(trim(s.name_zh), ''), NULLIF(trim(s.name_en), '')) AS name,
+            CASE WHEN f.credited_staff_id IS NULL THEN NULL ELSE ${staffResultNameSql("s", "代理")} END AS name,
             count(*) FILTER (WHERE f.share_in_period)::int AS share_enquiries,
             count(*) FILTER (WHERE f.viewed_in_period)::int AS viewings,
             count(*) FILTER (WHERE f.won_in_period)::int AS closed_won
        FROM lead_flags f
        LEFT JOIN staff_users s ON s.id = f.credited_staff_id
-      GROUP BY f.credited_staff_id, f.is_private, s.name_zh, s.name_en`,
+      GROUP BY f.credited_staff_id, f.is_private, s.id, s.active, s.name_zh, s.name_en, s.email`,
   );
   const mapRow = (row: (typeof rows)[number]): ShareResultRow => ({
     key: row.credited_staff_id ?? DIRECT_SHARE_ROW_KEY,
@@ -5830,6 +5850,7 @@ export async function getShareResults(
          FROM crm_leads l
          LEFT JOIN crm_contacts c ON c.id = l.contact_id
         WHERE l.private_recorded_by IS NOT NULL
+          AND ${notPrivateVoidedSql("l")}
           AND l.quality IS NULL
           AND NOT ${staffPhoneSql("c.phone")}
           AND NOT ${internalTestLeadSql("l", "c")}
@@ -5879,6 +5900,7 @@ export async function getMySalesResults(
          FROM crm_leads l
          LEFT JOIN crm_contacts c ON c.id = l.contact_id
         WHERE l.quality IS NULL
+          AND ${notPrivateVoidedSql("l")}
           AND NOT ${staffPhoneSql("c.phone")}
           AND NOT ${internalTestLeadSql("l", "c")}
      )

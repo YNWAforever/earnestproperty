@@ -41,10 +41,10 @@ test(
           actors[1],
         ),
       ]);
-      assert.deepEqual(competing.map((result) => result.status).sort(), ["created", "restricted"]);
+      assert.deepEqual(competing.map((result) => result.status).sort(), ["created", "other_owner"]);
       assert.deepEqual(
-        competing.find((result) => result.status === "restricted"),
-        { status: "restricted" },
+        competing.find((result) => result.status === "other_owner"),
+        { status: "other_owner" },
       );
       assert.equal((await query("SELECT id FROM crm_leads")).length, 2);
       assert.equal((await query("SELECT id FROM crm_contacts")).length, 2);

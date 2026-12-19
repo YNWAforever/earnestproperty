@@ -4,6 +4,7 @@ import { ChevronDown, RefreshCw } from "lucide-react";
 
 import { AdminStaffWorkspace } from "@/components/admin/AdminStaffWorkspace";
 import { MyPrivateFollowUps } from "@/components/admin/leads/MyPrivateFollowUps";
+import { MyPrivateRequests } from "@/components/admin/leads/MyPrivateRequests";
 import { useStaffWorkspaceCurrent } from "@/hooks/use-staff-workspace";
 import { adminErrorMessage } from "@/components/admin/admin-error-text";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
@@ -206,6 +207,7 @@ function MyResults({ identity }: { identity: string }) {
           {followUpsOpen ? (
             <MyPrivateFollowUps isCurrent={isWorkspaceCurrent} onChanged={() => void refresh()} />
           ) : null}
+          <MyPrivateRequests isCurrent={isWorkspaceCurrent} />
           <ResultGrid
             headingId="my-verified-results-heading"
             heading="系統驗證分享"

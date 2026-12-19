@@ -15,6 +15,8 @@ import type { LeadStage } from "../admin/glossary.ts";
 import type { PrivateFollowUpPriority, PrivateFollowUpRow } from "../admin/private-followups.ts";
 import { staffPhoneSql } from "./staff-phone-sql.ts";
 import { internalTestLeadSql } from "./lead-test-data-sql.ts";
+import { notPrivateVoidedSql, staffResultNameSql } from "./private-enquiry-sql.ts";
+import { leadVersionSql } from "./lead-version.ts";
 
 export async function recordPrivateEnquiry(
   input: PrivateEnquiryInput,
@@ -52,10 +54,14 @@ export async function recordPrivateEnquiry(
           WHERE ${phoneMatchSql("c.normalized_phone", "$3")}
              OR (c.normalized_phone IS NULL AND ${phoneMatchSql("raw_phone.digits", "$3")})
           ORDER BY c.id FOR UPDATE OF c
-        ), open_lead AS (
-          SELECT l.id, l.assigned_agent_id FROM crm_leads l
+        ), open_leads AS (
+          SELECT l.id, l.assigned_agent_id, l.created_at, l.quality FROM crm_leads l
           JOIN contacts c ON c.id = l.contact_id
           WHERE l.stage NOT IN ('closed_won', 'closed_lost')
+            AND ${notPrivateVoidedSql("l")}
+        ), open_lead AS (
+          SELECT l.id, l.assigned_agent_id FROM crm_leads l
+          JOIN open_leads o ON o.id = l.id
           ORDER BY (l.assigned_agent_id = $1::uuid) DESC NULLS LAST, l.created_at DESC, l.id
           LIMIT 1 FOR UPDATE OF l
         ), listing AS (
@@ -74,7 +80,17 @@ export async function recordPrivateEnquiry(
             WHEN ${staffPhoneSql("$3::text")} THEN 'staff_number'
             WHEN EXISTS (SELECT 1 FROM open_lead) THEN
               CASE WHEN $5 OR (SELECT assigned_agent_id FROM open_lead) = $1::uuid
-                THEN 'existing' ELSE 'restricted' END
+                THEN 'existing'
+                WHEN (SELECT count(*) FROM contacts) = 1
+                  AND (SELECT count(*) FROM open_leads) = 1
+                  AND (SELECT assigned_agent_id FROM open_lead) IS NOT NULL
+                  AND (SELECT quality FROM open_leads LIMIT 1) IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM crm_leads l
+                    JOIN crm_contacts c ON c.id = l.contact_id
+                    WHERE l.id = (SELECT id FROM open_lead) AND ${internalTestLeadSql("l", "c")}
+                  ) THEN 'other_owner'
+                ELSE 'restricted' END
             WHEN (SELECT count(*) FROM contacts) > 1 THEN 'restricted'
             WHEN NOT $5 AND EXISTS (
               SELECT 1 FROM contacts c WHERE c.assigned_agent_id IS DISTINCT FROM $1::uuid
@@ -130,6 +146,7 @@ export async function recordPrivateEnquiry(
   }
   if (
     status === "restricted" ||
+    status === "other_owner" ||
     status === "conflict" ||
     status === "staff_number" ||
     status === "choose_deal" ||
@@ -207,14 +224,16 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
     last_touched_at: string | Date;
     next_follow_up_at: string | Date | null;
     priority: string;
+    version: string;
   }>(
     `WITH open_private AS (
        SELECT l.id, l.stage, l.source, l.created_at, l.updated_at,
               COALESCE(to_jsonb(l)->>'private_listing_no', p.listing_no) AS listing_no,
               p.title_zh AS property_title,
               c.name, c.phone,
-              COALESCE(recorder.name_zh, recorder.name_en, recorder.email) AS recorder_name,
+              ${staffResultNameSql("recorder", "Sales")} AS recorder_name,
               l.private_recorded_by,
+              ${leadVersionSql("l")} AS version,
               recent.last_activity_at,
               scheduled.next_follow_up_at
          FROM crm_leads l
@@ -236,6 +255,7 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
         WHERE l.private_recorded_by IS NOT NULL
           AND l.assigned_agent_id = $1::uuid
           AND l.stage NOT IN ('closed_won', 'closed_lost')
+          AND ${notPrivateVoidedSql("l")}
           AND l.quality IS NULL
           AND NOT ${staffPhoneSql("c.phone")}
           AND NOT ${internalTestLeadSql("l", "c")}
@@ -249,7 +269,7 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
               END AS priority
          FROM open_private
      )
-     SELECT id::text, name, phone, stage::text AS stage, source, listing_no, property_title,
+     SELECT id::text, name, phone, stage::text AS stage, source, listing_no, property_title, version,
             COALESCE(NULLIF(trim(recorder_name), ''), 'Sales') AS recorder_name,
             COALESCE(private_recorded_by <> $1::uuid, true) AS is_reassigned,
             created_at, last_touched_at, next_follow_up_at, priority
@@ -270,6 +290,7 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
     propertyTitle: stringOrNull(row.property_title),
     recorderName: stringOrEmpty(row.recorder_name),
     isReassigned: row.is_reassigned === true,
+    version: row.version,
     createdAt: dateOrNull(row.created_at) ?? "",
     lastTouchedAt: dateOrNull(row.last_touched_at) ?? "",
     nextFollowUpAt: dateOrNull(row.next_follow_up_at),

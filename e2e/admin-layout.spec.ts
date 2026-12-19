@@ -222,6 +222,63 @@ test("private enquiry handles uncertain retries and offers the existing lead wit
   expect(new Set(ids).size).toBe(1);
 });
 
+test("private enquiry can ask a manager to handle another colleague's open lead", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads", role: "agent", width: 390 });
+  await page.getByRole("button", { name: "記錄私人查詢" }).click();
+  const dialog = page.getByRole("dialog", { name: "記錄私人查詢" });
+  await dialog.getByLabel("客戶稱呼").fill("合成客戶");
+  await dialog.getByLabel("聯絡電話").fill("61234567");
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).dailyWorkFixture.privateMode = "other_owner";
+  });
+  await dialog.getByRole("button", { name: "儲存查詢" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("其他同事");
+  await expect(dialog.getByRole("button", { name: "開啟現有查詢" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "請主管處理" }).click();
+  await expect(dialog.getByRole("status")).toContainText("已交主管處理");
+  const handoff = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+      (entry) => entry.name === "private-handoff",
+    ),
+  );
+  expect(handoff).toHaveLength(1);
+  expect(handoff[0].input).toEqual({
+    requestId: expect.any(String),
+    phone: "61234567",
+  });
+});
+
+test("manager can approve a private handoff and void a private enquiry", async ({ page }) => {
+  await fixture.open(page, { path: "/admin/leads/share-results", role: "manager", width: 390 });
+  const review = page.getByRole("region", { name: "私人查詢申請" });
+  await expect(review.getByText("接手 · 合成同事乙")).toBeVisible();
+  await review.getByRole("button", { name: "批准", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+            (entry) => entry.name === "private-decision",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  await review.getByRole("button", { name: "作廢" }).click();
+  await page.getByRole("button", { name: "確認作廢" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+            (entry) => entry.name === "private-void",
+          ).length,
+      ),
+    )
+    .toBe(1);
+});
+
 test("private enquiry asks for rent or sale only for a shared public number", async ({ page }) => {
   await fixture.open(page, { path: "/admin/leads", role: "agent", width: 320 });
   await page.getByRole("button", { name: "記錄私人查詢" }).click();
