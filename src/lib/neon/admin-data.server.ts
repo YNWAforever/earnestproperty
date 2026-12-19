@@ -1,5 +1,9 @@
 import "@tanstack/react-start/server-only";
-export { recordPrivateEnquiry, searchPrivateEnquiryListings } from "./private-enquiry.server.ts";
+export {
+  recordPrivateEnquiry,
+  searchPrivateEnquiryListings,
+  getMyPrivateFollowUps,
+} from "./private-enquiry.server.ts";
 import { conversationDeadline } from "@/lib/admin/ai-result-presentation";
 
 import {
@@ -30,6 +34,7 @@ import {
   isShareResultsPeriod,
   normalizePrivateResultsRows,
   normalizeShareResultsRows,
+  type PrivateUsageSummary,
   type SalesResultsData,
   type ShareResultRow,
   type ShareResultsData,
@@ -5797,11 +5802,56 @@ export async function getShareResults(
     viewings: numberOrNull(row.viewings) ?? 0,
     closedWon: numberOrNull(row.closed_won) ?? 0,
   });
+  const usageRows = await queryRows<{
+    active_recorders: number;
+    recorded_enquiries: number;
+    with_next_step: number;
+    overdue_followups: number;
+  }>(
+    `WITH private_flags AS (
+       SELECT l.private_recorded_by,
+              ${shareResultOutcomeSql(period, "share")} AS recorded_in_period,
+              EXISTS (
+                SELECT 1 FROM crm_activities next_step
+                 WHERE next_step.lead_id = l.id
+                   AND (next_step.activity_type = 'viewing'
+                     OR (next_step.activity_type = 'follow_up' AND next_step.due_at IS NOT NULL))
+              ) AS has_next_step,
+              (l.stage NOT IN ('closed_won', 'closed_lost') AND COALESCE((
+                SELECT current_follow_up.due_at
+                  FROM crm_activities current_follow_up
+                 WHERE current_follow_up.lead_id = l.id
+                   AND current_follow_up.activity_type = 'follow_up'
+                   AND current_follow_up.completed_at IS NULL
+                   AND current_follow_up.due_at IS NOT NULL
+                 ORDER BY current_follow_up.created_at DESC, current_follow_up.id DESC
+                 LIMIT 1
+              ), 'infinity'::timestamptz) < now()) AS overdue
+         FROM crm_leads l
+         LEFT JOIN crm_contacts c ON c.id = l.contact_id
+        WHERE l.private_recorded_by IS NOT NULL
+          AND l.quality IS NULL
+          AND NOT ${staffPhoneSql("c.phone")}
+          AND NOT ${internalTestLeadSql("l", "c")}
+     )
+     SELECT count(DISTINCT private_recorded_by) FILTER (WHERE recorded_in_period)::int AS active_recorders,
+            count(*) FILTER (WHERE recorded_in_period)::int AS recorded_enquiries,
+            count(*) FILTER (WHERE recorded_in_period AND has_next_step)::int AS with_next_step,
+            count(*) FILTER (WHERE overdue)::int AS overdue_followups
+       FROM private_flags`,
+  );
+  const usage = usageRows[0] ?? {};
   return {
     period,
     generatedAt: new Date().toISOString(),
     rows: normalizeShareResultsRows(rows.filter((row) => !row.is_private).map(mapRow)),
     privateRows: normalizePrivateResultsRows(rows.filter((row) => row.is_private).map(mapRow)),
+    usage: {
+      activeRecorders: numberOrNull(usage.active_recorders) ?? 0,
+      recordedEnquiries: numberOrNull(usage.recorded_enquiries) ?? 0,
+      withNextStep: numberOrNull(usage.with_next_step) ?? 0,
+      overdueFollowUps: numberOrNull(usage.overdue_followups) ?? 0,
+    },
   };
 }
 

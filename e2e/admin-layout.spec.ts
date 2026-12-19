@@ -411,7 +411,7 @@ for (const width of [320, 1440]) {
       私人查詢: "2",
       已約睇樓: "1",
       已成交: "0",
-      待跟進: "2",
+      待跟進: "3",
     });
     expect(await metrics(verifiedHeading)).toEqual({
       分享查詢: "3",
@@ -431,7 +431,7 @@ for (const width of [320, 1440]) {
       私人查詢: "9",
       已約睇樓: "6",
       已成交: "3",
-      待跟進: "2",
+      待跟進: "3",
     });
     expect(await metrics(verifiedHeading)).toEqual({
       分享查詢: "6",
@@ -469,6 +469,115 @@ test("Sales results clear stale totals after a failed refresh and recover on ret
   });
   await refresh.click();
   await expect(privateSection).toBeVisible();
+});
+
+test("Sales opens own pending private enquiries in priority order and records next actions in place", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/my-results", role: "agent", width: 320 });
+  const toggle = page.getByRole("button", { name: /待跟進私人查詢/ });
+  await expect(toggle).toHaveAccessibleName("查看待跟進私人查詢（3 宗）");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle).toHaveAccessibleName("收起待跟進私人查詢（3 宗）");
+  const worklist = page.getByRole("region", { name: "待跟進私人查詢", exact: true });
+  await expect(worklist).toBeVisible();
+  const rows = worklist.locator("ul > li");
+  await expect(rows.locator("h3")).toHaveText(["合成逾期客戶", "合成未排客戶", "合成已排客戶"]);
+  await expect(rows.nth(0).getByText("跟進已逾期", { exact: true })).toBeVisible();
+  await expect(rows.nth(0)).toContainText("原定跟進：");
+  await expect(rows.nth(0)).toContainText("合成深灣花園 高層 · #EP123");
+  await expect(rows.nth(1).getByText("未設定下一步", { exact: true })).toBeVisible();
+  await expect(rows.nth(1)).toContainText("原記錄人：合成同事乙 · 現時由你跟進");
+  await expect(rows.nth(1)).toContainText("61110002");
+  await expect(rows.nth(2).getByText("已排跟進", { exact: true })).toBeVisible();
+  await expect(rows.nth(2)).toContainText("下次跟進：");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  const overdueRow = rows.filter({ hasText: "合成逾期客戶" });
+  await overdueRow.getByRole("button", { name: "已約睇樓", exact: true }).click();
+  await expect(overdueRow.getByRole("status")).toContainText("已記錄已約睇樓");
+  await expect(overdueRow.getByText("未設定下一步", { exact: true })).toBeVisible();
+  const viewingCalls = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+      (call) => call.name === "lead-viewing",
+    ),
+  );
+  expect(viewingCalls).toHaveLength(1);
+  expect(viewingCalls[0].input).toEqual({
+    lead_id: "40000000-0000-4000-8000-000000000001",
+  });
+
+  const unscheduledRow = rows.filter({ hasText: "合成未排客戶" });
+  await unscheduledRow.getByRole("button", { name: "加跟進日期", exact: true }).click();
+  const dueInput = unscheduledRow.getByLabel("跟進日期及時間", { exact: true });
+  await expect(dueInput).toBeVisible();
+  await unscheduledRow.getByRole("button", { name: "儲存跟進", exact: true }).click();
+  await expect(unscheduledRow.getByRole("alert")).toContainText("日期");
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+          (call) => call.name === "lead-note",
+        ).length,
+    ),
+  ).toBe(0);
+  const due = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+  due.setHours(11, 15, 0, 0);
+  await dueInput.fill(localDateTimeInput(due));
+  await unscheduledRow.getByRole("button", { name: "儲存跟進", exact: true }).click();
+  await expect(unscheduledRow.getByRole("status")).toContainText("已設定跟進日期");
+  await expect(unscheduledRow.getByText("已排跟進", { exact: true })).toBeVisible();
+  const saved = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.acceptedNotes.filter(
+      (entry) => entry.input.activity_type === "follow_up",
+    ),
+  );
+  expect(saved).toHaveLength(1);
+  expect(saved[0].actor).toBe("actor-a");
+  expect(saved[0].input).toMatchObject({
+    lead_id: "40000000-0000-4000-8000-000000000002",
+    activity_type: "follow_up",
+    body: "私人查詢跟進",
+    due_at: due.toISOString(),
+    completed_at: null,
+  });
+  await rows
+    .filter({ hasText: "合成逾期客戶" })
+    .getByRole("link", { name: "查看查詢", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/admin\/leads\?lead=40000000-0000-4000-8000-000000000001/);
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("Sales private follow-up worklist reports a failed read and retries in place", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/my-results", role: "agent", width: 320 });
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "error:my-followups";
+  });
+  await page.getByRole("button", { name: /查看待跟進私人查詢/ }).click();
+  const worklist = page.getByRole("region", { name: "待跟進私人查詢", exact: true });
+  await expect(worklist.getByRole("alert")).toContainText(/失敗|未能/);
+  await expect(worklist.locator("ul > li")).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "normal";
+  });
+  await worklist.getByRole("button", { name: "重試", exact: true }).click();
+  await expect(worklist.locator("ul > li")).toHaveCount(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("Sales pending private follow-ups show an explicit empty state when none are assigned", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/my-results", role: "agent", state: "empty" });
+  await page.getByRole("button", { name: "查看待跟進私人查詢（0 宗）", exact: true }).click();
+  const worklist = page.getByRole("region", { name: "待跟進私人查詢", exact: true });
+  await expect(worklist.getByText("0 宗", { exact: true })).toBeVisible();
+  await expect(worklist.getByRole("status")).toHaveText("暫時冇由你跟進嘅未結束私人查詢。");
 });
 
 test("private enquiry guards unsaved data and ignores a late result after a role change", async ({
@@ -1192,6 +1301,26 @@ test("private enquiry board separates self-reported outcomes and retains the rec
   });
   await expect(page.getByRole("heading", { name: /系統驗證分享/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: /私人查詢.*手動記錄/ })).toBeVisible();
+  const usage = page.getByRole("region", { name: "私人查詢使用情況（試行指標）", exact: true });
+  await expect(usage).toBeVisible();
+  await expect(usage).toContainText("不能推算未記錄查詢或個人表現");
+  expect(
+    await usage
+      .locator("dl > div")
+      .evaluateAll((items) =>
+        Object.fromEntries(
+          items.map((item) => [
+            item.querySelector("dt")?.textContent?.trim(),
+            item.querySelector("dd")?.textContent?.trim(),
+          ]),
+        ),
+      ),
+  ).toEqual({
+    "期內活躍記錄 Sales": "1",
+    私人查詢已安排下一步: "50%",
+    目前逾期私人跟進: "0",
+  });
+  await expect(usage.getByText("1 / 2 宗", { exact: true })).toBeVisible();
   const reported = page.getByRole("table", { name: "本月私人查詢" });
   await expect(reported.getByRole("columnheader")).toHaveText([
     "記錄人",

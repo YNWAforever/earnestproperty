@@ -9,9 +9,12 @@ import {
   type PrivateListingOption,
 } from "./admin-write-schemas.ts";
 import type { StaffAccess } from "./auth.server";
-import { queryRows, transactionRows } from "./db.server";
+import { dateOrNull, queryRows, stringOrEmpty, stringOrNull, transactionRows } from "./db.server";
 import { canonicalListingCte } from "./public-listing-query.js";
+import type { LeadStage } from "../admin/glossary.ts";
+import type { PrivateFollowUpPriority, PrivateFollowUpRow } from "../admin/private-followups.ts";
 import { staffPhoneSql } from "./staff-phone-sql.ts";
+import { internalTestLeadSql } from "./lead-test-data-sql.ts";
 
 export async function recordPrivateEnquiry(
   input: PrivateEnquiryInput,
@@ -185,4 +188,91 @@ export async function searchPrivateEnquiryListings(
       },
     ];
   });
+}
+
+export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<PrivateFollowUpRow[]> {
+  if (!actor?.staffId || !actor.roles?.includes("agent"))
+    throw new Response("Forbidden", { status: 403 });
+  const rows = await queryRows<{
+    id: string;
+    name: string | null;
+    phone: string | null;
+    stage: string;
+    source: string;
+    listing_no: string | null;
+    property_title: string | null;
+    recorder_name: string;
+    is_reassigned: boolean;
+    created_at: string | Date;
+    last_touched_at: string | Date;
+    next_follow_up_at: string | Date | null;
+    priority: string;
+  }>(
+    `WITH open_private AS (
+       SELECT l.id, l.stage, l.source, l.created_at, l.updated_at,
+              COALESCE(to_jsonb(l)->>'private_listing_no', p.listing_no) AS listing_no,
+              p.title_zh AS property_title,
+              c.name, c.phone,
+              COALESCE(recorder.name_zh, recorder.name_en, recorder.email) AS recorder_name,
+              l.private_recorded_by,
+              recent.last_activity_at,
+              scheduled.next_follow_up_at
+         FROM crm_leads l
+         LEFT JOIN crm_contacts c ON c.id = l.contact_id
+         LEFT JOIN properties p ON p.id = l.property_id
+         LEFT JOIN staff_users recorder ON recorder.id = l.private_recorded_by
+         LEFT JOIN LATERAL (
+           SELECT max(activity.created_at) AS last_activity_at
+             FROM crm_activities activity WHERE activity.lead_id = l.id
+         ) recent ON true
+         LEFT JOIN LATERAL (
+           SELECT follow_up.due_at AS next_follow_up_at
+             FROM crm_activities follow_up
+            WHERE follow_up.lead_id = l.id AND follow_up.activity_type = 'follow_up'
+              AND follow_up.completed_at IS NULL AND follow_up.due_at IS NOT NULL
+            ORDER BY follow_up.created_at DESC, follow_up.id DESC
+            LIMIT 1
+         ) scheduled ON true
+        WHERE l.private_recorded_by IS NOT NULL
+          AND l.assigned_agent_id = $1::uuid
+          AND l.stage NOT IN ('closed_won', 'closed_lost')
+          AND l.quality IS NULL
+          AND NOT ${staffPhoneSql("c.phone")}
+          AND NOT ${internalTestLeadSql("l", "c")}
+     ), classified AS (
+       SELECT open_private.*,
+              GREATEST(updated_at, COALESCE(last_activity_at, updated_at)) AS last_touched_at,
+              CASE
+                WHEN next_follow_up_at IS NOT NULL AND next_follow_up_at < now() THEN 'overdue'
+                WHEN next_follow_up_at IS NULL THEN 'unscheduled'
+                ELSE 'scheduled'
+              END AS priority
+         FROM open_private
+     )
+     SELECT id::text, name, phone, stage::text AS stage, source, listing_no, property_title,
+            COALESCE(NULLIF(trim(recorder_name), ''), 'Sales') AS recorder_name,
+            COALESCE(private_recorded_by <> $1::uuid, true) AS is_reassigned,
+            created_at, last_touched_at, next_follow_up_at, priority
+       FROM classified
+      ORDER BY CASE priority WHEN 'overdue' THEN 0 WHEN 'unscheduled' THEN 1 ELSE 2 END,
+               CASE WHEN priority = 'overdue' THEN next_follow_up_at END ASC,
+               CASE WHEN priority = 'scheduled' THEN next_follow_up_at END ASC,
+               last_touched_at ASC, id ASC`,
+    [actor.staffId],
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    name: stringOrNull(row.name),
+    phone: stringOrNull(row.phone),
+    stage: row.stage as LeadStage,
+    source: row.source,
+    listingNo: stringOrNull(row.listing_no),
+    propertyTitle: stringOrNull(row.property_title),
+    recorderName: stringOrEmpty(row.recorder_name),
+    isReassigned: row.is_reassigned === true,
+    createdAt: dateOrNull(row.created_at) ?? "",
+    lastTouchedAt: dateOrNull(row.last_touched_at) ?? "",
+    nextFollowUpAt: dateOrNull(row.next_follow_up_at),
+    priority: row.priority as PrivateFollowUpPriority,
+  }));
 }
