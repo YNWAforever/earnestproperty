@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { RefreshCw } from "lucide-react";
+import { ChevronDown, RefreshCw } from "lucide-react";
 
 import { AdminStaffWorkspace } from "@/components/admin/AdminStaffWorkspace";
+import { MyPrivateFollowUps } from "@/components/admin/leads/MyPrivateFollowUps";
 import { useStaffWorkspaceCurrent } from "@/hooks/use-staff-workspace";
 import { adminErrorMessage } from "@/components/admin/admin-error-text";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
@@ -49,25 +50,48 @@ function ResultGrid({
 }: {
   headingId: string;
   heading: string;
-  items: { label: string; value: number }[];
+  items: {
+    label: string;
+    value: number;
+    action?: { expanded: boolean; controls: string; label: string; onClick: () => void };
+  }[];
 }) {
+  const columns =
+    items.length === 4
+      ? "grid-cols-2 sm:grid-cols-4"
+      : items.length === 3
+        ? "grid-cols-3"
+        : "grid-cols-2";
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <h2 id={headingId} className="text-base font-semibold">
         {heading}
       </h2>
-      <dl
-        className={`grid gap-3 ${
-          items.length === 4 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"
-        }`}
-      >
+      <dl className={`grid gap-3 ${columns}`}>
         {items.map((item) => (
           <div key={item.label} className="rounded-lg border bg-card p-3 sm:p-4">
             <dt className="text-xs font-medium leading-snug text-muted-foreground sm:text-sm">
               {item.label}
             </dt>
             <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
-              {item.value}
+              {item.action ? (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded-sm text-2xl font-semibold tabular-nums underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  aria-label={item.action.label}
+                  aria-expanded={item.action.expanded}
+                  aria-controls={item.action.controls}
+                  onClick={item.action.onClick}
+                >
+                  {item.value}
+                  <ChevronDown
+                    className={`h-4 w-4 text-muted-foreground transition-transform ${item.action.expanded ? "rotate-180" : ""}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              ) : (
+                item.value
+              )}
             </dd>
           </div>
         ))}
@@ -84,6 +108,7 @@ function MyResults({ identity }: { identity: string }) {
   const [data, setData] = useState<SalesResultsData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [followUpsOpen, setFollowUpsOpen] = useState(false);
   const requestIdRef = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -166,9 +191,21 @@ function MyResults({ identity }: { identity: string }) {
               { label: "私人查詢", value: data.private.enquiries },
               { label: "已約睇樓", value: data.private.viewings },
               { label: "已成交", value: data.private.closedWon },
-              { label: "待跟進", value: data.private.pendingFollowUps },
+              {
+                label: "待跟進",
+                value: data.private.pendingFollowUps,
+                action: {
+                  expanded: followUpsOpen,
+                  controls: "my-private-followups",
+                  label: `${followUpsOpen ? "收起" : "查看"}待跟進私人查詢（${data.private.pendingFollowUps} 宗）`,
+                  onClick: () => setFollowUpsOpen((open) => !open),
+                },
+              },
             ]}
           />
+          {followUpsOpen ? (
+            <MyPrivateFollowUps isCurrent={isWorkspaceCurrent} onChanged={() => void refresh()} />
+          ) : null}
           <ResultGrid
             headingId="my-verified-results-heading"
             heading="系統驗證分享"

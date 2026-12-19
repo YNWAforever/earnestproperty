@@ -39,6 +39,15 @@ export type ShareResultsData = {
   generatedAt: string;
   rows: ShareResultRow[];
   privateRows: PrivateResultRow[];
+  usage: PrivateUsageSummary;
+};
+
+/** Aggregated adoption proxies; only system-recorded private enquiries are observable. */
+export type PrivateUsageSummary = {
+  activeRecorders: number;
+  recordedEnquiries: number;
+  withNextStep: number;
+  overdueFollowUps: number;
 };
 
 export type SalesResultsData = {

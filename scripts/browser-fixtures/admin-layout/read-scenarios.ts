@@ -9,6 +9,7 @@ import type {
   ShareResultOutcome,
 } from "../../../src/lib/admin/share-results";
 import type { PrivateListingOption } from "../../../src/lib/neon/admin-write-schemas";
+import type { PrivateFollowUpRow } from "../../../src/lib/admin/private-followups";
 export const fetchAgentShareLinkContext = read("share-context", async () => {
   const context = await base.fetchAgentShareLinkContext();
   if (scenario.mode !== "share-ready") return context;
@@ -59,21 +60,32 @@ export const fetchShareResults = read(
         closedWon: 1,
       },
     ],
+    usage: {
+      activeRecorders: 1,
+      recordedEnquiries: 2,
+      withNextStep: 1,
+      overdueFollowUps: 0,
+    },
   }),
-  (value) => ({ ...value, rows: [directRow], privateRows: [] }),
+  (value) => ({
+    ...value,
+    rows: [directRow],
+    privateRows: [],
+    usage: { activeRecorders: 0, recordedEnquiries: 0, withNextStep: 0, overdueFollowUps: 0 },
+  }),
 );
 
 const personal = {
   week: {
-    private: { enquiries: 2, viewings: 1, closedWon: 0, pendingFollowUps: 2 },
+    private: { enquiries: 2, viewings: 1, closedWon: 0, pendingFollowUps: 3 },
     verified: { enquiries: 3, viewings: 1, closedWon: 0 },
   },
   month: {
-    private: { enquiries: 5, viewings: 3, closedWon: 1, pendingFollowUps: 2 },
+    private: { enquiries: 5, viewings: 3, closedWon: 1, pendingFollowUps: 3 },
     verified: { enquiries: 4, viewings: 2, closedWon: 1 },
   },
   all: {
-    private: { enquiries: 9, viewings: 6, closedWon: 3, pendingFollowUps: 2 },
+    private: { enquiries: 9, viewings: 6, closedWon: 3, pendingFollowUps: 3 },
     verified: { enquiries: 6, viewings: 4, closedWon: 2 },
   },
 } as const;
@@ -90,6 +102,95 @@ export const fetchMySalesResults = read(
     private: { enquiries: 0, viewings: 0, closedWon: 0, pendingFollowUps: 0 },
     verifiedShare: { enquiries: 0, viewings: 0, closedWon: 0 },
   }),
+);
+
+function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
+  const now = Date.now();
+  const at = (offsetMs: number) => new Date(now + offsetMs).toISOString();
+  const base: PrivateFollowUpRow[] = [
+    {
+      id: "40000000-0000-4000-8000-000000000001",
+      name: "合成逾期客戶",
+      phone: "61110001",
+      stage: "contacted",
+      source: "private_whatsapp",
+      listingNo: "EP123",
+      propertyTitle: "合成深灣花園 高層",
+      recorderName: "合成同事甲",
+      isReassigned: false,
+      createdAt: at(-5 * 24 * 60 * 60 * 1000),
+      lastTouchedAt: at(-3 * 24 * 60 * 60 * 1000),
+      nextFollowUpAt: at(-24 * 60 * 60 * 1000),
+      priority: "overdue",
+    },
+    {
+      id: "40000000-0000-4000-8000-000000000002",
+      name: "合成未排客戶",
+      phone: "61110002",
+      stage: "new",
+      source: "private_whatsapp",
+      listingNo: null,
+      propertyTitle: null,
+      recorderName: "合成同事乙",
+      isReassigned: true,
+      createdAt: at(-6 * 24 * 60 * 60 * 1000),
+      lastTouchedAt: at(-4 * 24 * 60 * 60 * 1000),
+      nextFollowUpAt: null,
+      priority: "unscheduled",
+    },
+    {
+      id: "40000000-0000-4000-8000-000000000003",
+      name: "合成已排客戶",
+      phone: "61110003",
+      stage: "contacted",
+      source: "private_phone",
+      listingNo: "EP555",
+      propertyTitle: "合成汀九村屋",
+      recorderName: "合成同事甲",
+      isReassigned: false,
+      createdAt: at(-2 * 24 * 60 * 60 * 1000),
+      lastTouchedAt: at(-60 * 60 * 1000),
+      nextFollowUpAt: at(2 * 24 * 60 * 60 * 1000),
+      priority: "scheduled",
+    },
+  ];
+  const notes =
+    (
+      window as unknown as {
+        dailyWorkFixture?: { acceptedNotes?: { input: Record<string, unknown> }[] };
+      }
+    ).dailyWorkFixture?.acceptedNotes ?? [];
+  return base.map((row) => {
+    const activities = notes.filter((entry) => entry.input.lead_id === row.id);
+    if (!activities.length) return row;
+    const dueTimes = activities
+      .filter((entry) => entry.input.activity_type === "follow_up")
+      .map((entry) => Date.parse(String(entry.input.due_at ?? "")))
+      .filter(Number.isFinite)
+      .sort((left, right) => left - right);
+    const nextDue = dueTimes[0];
+    return {
+      ...row,
+      lastTouchedAt: new Date().toISOString(),
+      nextFollowUpAt: nextDue === undefined ? null : new Date(nextDue).toISOString(),
+      priority:
+        nextDue === undefined ? "unscheduled" : nextDue < Date.now() ? "overdue" : "scheduled",
+    };
+  });
+}
+export const fetchMyPrivateFollowUps = read(
+  "my-followups",
+  async () =>
+    fixturePrivateFollowUps().sort((left, right) => {
+      const priorityOrder = { overdue: 0, unscheduled: 1, scheduled: 2 } as const;
+      return (
+        priorityOrder[left.priority] - priorityOrder[right.priority] ||
+        (left.nextFollowUpAt ?? "").localeCompare(right.nextFollowUpAt ?? "") ||
+        left.lastTouchedAt.localeCompare(right.lastTouchedAt) ||
+        left.id.localeCompare(right.id)
+      );
+    }),
+  () => [],
 );
 
 const listingOptions: PrivateListingOption[] = [

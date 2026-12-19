@@ -476,6 +476,290 @@ test("Sales personal results separate self-reported credit, current follow-up wo
   });
 });
 
+test("manager usage indicators measure recorded private enquiries, next steps and overdue follow-ups only", async () => {
+  await withDb(async () => {
+    const salesA = await addStaff({ nameZh: "合成甲" });
+    const salesB = await addStaff({ nameZh: "合成乙" });
+    const manager = actorFor(await addStaff({ nameZh: "合成經理" }), ["manager"]);
+    const actorA = actorFor(salesA, ["agent"]);
+    const actorB = actorFor(salesB, ["agent"]);
+    const unscheduled = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "未排客戶", phone: "61120001" }),
+      actorA,
+    );
+    const scheduled = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "已排客戶", phone: "61120002" }),
+      actorB,
+    );
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+       VALUES ($1, $2, 'follow_up', '合成電話跟進', now() + interval '1 day', NULL)`,
+      [scheduled.leadId, salesB],
+    );
+    const overdue = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "逾期客戶", phone: "61120003" }),
+      actorA,
+    );
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+       VALUES ($1, $2, 'follow_up', '合成電話跟進', now() - interval '2 days', NULL),
+              ($1, $2, 'follow_up', '合成電話跟進', now() - interval '1 day', NULL)`,
+      [overdue.leadId, salesA],
+    );
+    const olderViewed = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "舊睇樓客戶", phone: "61120004" }),
+      actorA,
+    );
+    await addViewing(olderViewed.leadId, salesA);
+    await setLeadTimes(olderViewed.leadId, {
+      createdAtSql: `${WEEK_START} - interval '1 second'`,
+    });
+    await addLead(); // Organic, not self-reported: must never inflate Sales adoption.
+
+    const weekly = await adminData.getShareResults("week", manager);
+    assert.deepEqual(weekly.usage, {
+      activeRecorders: 2,
+      recordedEnquiries: 3,
+      withNextStep: 2,
+      overdueFollowUps: 1,
+    });
+    const allTime = await adminData.getShareResults("all", manager);
+    assert.deepEqual(allTime.usage, {
+      activeRecorders: 2,
+      recordedEnquiries: 4,
+      withNextStep: 3,
+      overdueFollowUps: 1,
+    });
+    assert.equal(
+      allTime.usage.recordedEnquiries,
+      allTime.privateRows.reduce((sum, row) => sum + row.privateEnquiries, 0),
+    );
+
+    await adminData.markAdminLeadQuality(
+      {
+        id: olderViewed.leadId,
+        quality: "test",
+        expected_version: await leadVersion(olderViewed.leadId),
+      },
+      manager,
+    );
+    assert.deepEqual((await adminData.getShareResults("all", manager)).usage, {
+      activeRecorders: 2,
+      recordedEnquiries: 3,
+      withNextStep: 2,
+      overdueFollowUps: 1,
+    });
+    const rescheduledDueAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    await adminData.createAdminLeadActivity(
+      {
+        lead_id: overdue.leadId,
+        activity_type: "follow_up",
+        body: "重新安排跟進",
+        due_at: rescheduledDueAt,
+        completed_at: null,
+      },
+      actorA,
+    );
+    assert.deepEqual((await adminData.getShareResults("all", manager)).usage, {
+      activeRecorders: 2,
+      recordedEnquiries: 3,
+      withNextStep: 2,
+      overdueFollowUps: 0,
+    });
+    const rescheduledRow = (await adminData.getMyPrivateFollowUps(actorA)).find(
+      (row) => row.id === overdue.leadId,
+    );
+    assert.equal(rescheduledRow?.priority, "scheduled");
+    assert.equal(rescheduledRow?.nextFollowUpAt, rescheduledDueAt);
+  });
+});
+
+test("Sales private follow-up worklist is assigned-scope only and orders overdue, unscheduled then scheduled", async () => {
+  await withDb(async () => {
+    const salesA = await addStaff({ nameZh: "合成甲" });
+    const salesB = await addStaff({ nameZh: "合成乙" });
+    const actorA = actorFor(salesA, ["agent"]);
+    const actorB = actorFor(salesB, ["agent"]);
+    const manager = actorFor(await addStaff({ nameZh: "合成經理" }), ["manager"]);
+    await assert.rejects(
+      () => adminData.getMyPrivateFollowUps(manager),
+      (error) => error instanceof Response && error.status === 403,
+    );
+    await assert.rejects(
+      () => adminData.getMyPrivateFollowUps(actorFor(manager.staffId, ["viewer"])),
+      (error) => error instanceof Response && error.status === 403,
+    );
+    const property = await one(
+      `INSERT INTO properties (listing_no, title_zh, deal_type, district_slug, status)
+       VALUES ('EP123', '合成深灣花園 高層', 'sale', 'test', 'active') RETURNING id`,
+    );
+    const overdue = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "逾期客戶", phone: "61130001" }),
+      actorA,
+    );
+    await run("UPDATE crm_leads SET private_listing_no = 'EP123', property_id = $1 WHERE id = $2", [
+      property.id,
+      overdue.leadId,
+    ]);
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at, created_at)
+       VALUES ($1, $2, 'follow_up', '合成逾期', now() - interval '1 day', NULL, now() - interval '2 days')`,
+      [overdue.leadId, salesA],
+    );
+    const oldUnscheduled = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "最耐未更新客戶", phone: "61130002" }),
+      actorA,
+    );
+    await run(
+      "UPDATE crm_leads SET updated_at = now() - interval '8 days', created_at = now() - interval '8 days' WHERE id = $1",
+      [oldUnscheduled.leadId],
+    );
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, created_at)
+       VALUES ($1, $2, 'note', '合成舊備註', now() - interval '7 days')`,
+      [oldUnscheduled.leadId, salesA],
+    );
+    const newUnscheduled = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "較新未排客戶", phone: "61130003" }),
+      actorA,
+    );
+    await run("UPDATE crm_leads SET updated_at = now() - interval '2 days' WHERE id = $1", [
+      newUnscheduled.leadId,
+    ]);
+    const dueSoon = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "最快到期客戶", phone: "61130004", channel: "phone" }),
+      actorA,
+    );
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+       VALUES ($1, $2, 'follow_up', '合成跟進', now() + interval '1 day', NULL)`,
+      [dueSoon.leadId, salesA],
+    );
+    const transferred = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "轉交客戶", phone: "61130005" }),
+      actorB,
+    );
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [
+      salesA,
+      transferred.leadId,
+    ]);
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+       VALUES ($1, $2, 'follow_up', '合成跟進', now() + interval '2 days', NULL)`,
+      [transferred.leadId, salesA],
+    );
+
+    const closed = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "已結束客戶", phone: "61130006" }),
+      actorA,
+    );
+    await run("UPDATE crm_leads SET stage = 'closed_lost' WHERE id = $1", [closed.leadId]);
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+       VALUES ($1, $2, 'follow_up', '合成逾期', now() - interval '1 day', NULL)`,
+      [closed.leadId, salesA],
+    );
+    const reassignedAway = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "已轉走客戶", phone: "61130007" }),
+      actorA,
+    );
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [
+      salesB,
+      reassignedAway.leadId,
+    ]);
+    const marked = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "測試客戶", phone: "61130008" }),
+      actorA,
+    );
+    await adminData.markAdminLeadQuality(
+      { id: marked.leadId, quality: "test", expected_version: await leadVersion(marked.leadId) },
+      manager,
+    );
+    const verified = await addLead({ shareAgentId: salesA });
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [salesA, verified]);
+
+    const rows = await adminData.getMyPrivateFollowUps(actorA);
+    assert.deepEqual(
+      rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        priority: row.priority,
+        isReassigned: row.isReassigned,
+        recorderName: row.recorderName,
+      })),
+      [
+        {
+          id: overdue.leadId,
+          name: "逾期客戶",
+          priority: "overdue",
+          isReassigned: false,
+          recorderName: "合成甲",
+        },
+        {
+          id: oldUnscheduled.leadId,
+          name: "最耐未更新客戶",
+          priority: "unscheduled",
+          isReassigned: false,
+          recorderName: "合成甲",
+        },
+        {
+          id: newUnscheduled.leadId,
+          name: "較新未排客戶",
+          priority: "unscheduled",
+          isReassigned: false,
+          recorderName: "合成甲",
+        },
+        {
+          id: dueSoon.leadId,
+          name: "最快到期客戶",
+          priority: "scheduled",
+          isReassigned: false,
+          recorderName: "合成甲",
+        },
+        {
+          id: transferred.leadId,
+          name: "轉交客戶",
+          priority: "scheduled",
+          isReassigned: true,
+          recorderName: "合成乙",
+        },
+      ],
+    );
+    assert.equal(rows[0].listingNo, "EP123");
+    assert.equal(rows[0].propertyTitle, "合成深灣花園 高層");
+    assert.equal(rows[0].phone, "85261130001");
+    assert.equal(rows[0].source, "private_whatsapp");
+    assert.equal(rows[0].stage, "new");
+    assert.equal(typeof rows[0].createdAt, "string");
+    assert.equal(typeof rows[0].lastTouchedAt, "string");
+    assert.ok(rows[0].nextFollowUpAt);
+    assert.equal(rows[1].nextFollowUpAt, null);
+    assert.ok(Date.parse(rows[3].nextFollowUpAt) < Date.parse(rows[4].nextFollowUpAt));
+    assert.equal(
+      rows.length,
+      (await adminData.getMySalesResults("week", actorA)).private.pendingFollowUps,
+    );
+    const rescheduledDueAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+    await adminData.createAdminLeadActivity(
+      {
+        lead_id: overdue.leadId,
+        activity_type: "follow_up",
+        body: "重新安排跟進",
+        due_at: rescheduledDueAt,
+        completed_at: null,
+      },
+      actorA,
+    );
+    const updated = await adminData.getMyPrivateFollowUps(actorA);
+    assert.equal(updated.find((row) => row.id === overdue.leadId)?.priority, "scheduled");
+    assert.equal(
+      updated.find((row) => row.id === overdue.leadId)?.nextFollowUpAt,
+      rescheduledDueAt,
+    );
+    assert.equal((await adminData.getShareResults("all", manager)).usage.overdueFollowUps, 0);
+  });
+});
+
 test("private listing search returns active canonical rent and sale choices by estate title or public number", async () => {
   await withDb(async () => {
     const agentId = await addStaff();

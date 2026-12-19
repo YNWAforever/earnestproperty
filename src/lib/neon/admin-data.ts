@@ -21,6 +21,7 @@ import { ServerFnResponseError, unwrapServerFnResponse } from "./server-fn-respo
 import { deriveAgentProfileEditorContext } from "./staff-security-policy";
 import { isHoneypotFilled } from "../public-form-honeypot";
 import type { TransactionPerformanceInput } from "./transaction-performance.types.ts";
+import type { PrivateFollowUpRow } from "../admin/private-followups";
 import {
   adminAgentProfileSchema,
   adminAiTagDecisionSchema,
@@ -712,6 +713,16 @@ export async function fetchMySalesResults(options: {
   return callStaffServerFn(async () =>
     fetchMySalesResultsServer(await withStaffAuthHeaders(options)),
   );
+}
+
+const fetchMyPrivateFollowUpsServer = createServerFn({ method: "GET" }).handler(async () => {
+  const staff = await requireStaff(["agent"]);
+  const adminData = await import("./admin-data.server");
+  return adminData.getMyPrivateFollowUps(staff);
+});
+
+export async function fetchMyPrivateFollowUps(): Promise<PrivateFollowUpRow[]> {
+  return callStaffServerFn(async () => fetchMyPrivateFollowUpsServer(await withStaffAuthHeaders()));
 }
 
 export async function completeAdminLeadActivity(options: {

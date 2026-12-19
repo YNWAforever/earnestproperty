@@ -18,9 +18,11 @@ import {
   SHARE_RESULTS_PERIODS,
   isShareResultsPeriod,
   shareResultSearch,
+  type PrivateUsageSummary,
   type ShareResultsData,
   type ShareResultsPeriod,
 } from "@/lib/admin/share-results";
+import { nextStepRateLabel } from "@/lib/admin/private-followups";
 import { fetchShareResults } from "@/lib/neon/admin-data";
 
 function parseShareResultsSearch(search: Record<string, unknown>): {
@@ -147,9 +149,46 @@ function ShareResults({ identity }: { identity: string }) {
               <p className="text-sm text-muted-foreground">暫無私人查詢紀錄。</p>
             )}
           </section>
+          <section aria-labelledby="private-usage-heading" className="space-y-2">
+            <h2 id="private-usage-heading" className="font-semibold">
+              私人查詢使用情況（試行指標）
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              只反映系統內已記錄嘅私人查詢，不能推算未記錄查詢或個人表現。
+            </p>
+            <PrivateUsageMetrics usage={data.usage} />
+          </section>
         </div>
       ) : null}
     </AdminShell>
+  );
+}
+
+function PrivateUsageMetrics({ usage }: { usage: PrivateUsageSummary }) {
+  return (
+    <dl className="grid gap-3 sm:grid-cols-3">
+      <div className="rounded-lg border bg-card p-3 sm:p-4">
+        <dt className="text-sm font-medium text-muted-foreground">期內活躍記錄 Sales</dt>
+        <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+          {usage.activeRecorders}
+        </dd>
+      </div>
+      <div className="rounded-lg border bg-card p-3 sm:p-4">
+        <dt className="text-sm font-medium text-muted-foreground">私人查詢已安排下一步</dt>
+        <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+          {nextStepRateLabel(usage.withNextStep, usage.recordedEnquiries)}
+        </dd>
+        <dd className="mt-1 text-xs text-muted-foreground">
+          {usage.withNextStep} / {usage.recordedEnquiries} 宗
+        </dd>
+      </div>
+      <div className="rounded-lg border bg-card p-3 sm:p-4">
+        <dt className="text-sm font-medium text-muted-foreground">目前逾期私人跟進</dt>
+        <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+          {usage.overdueFollowUps}
+        </dd>
+      </div>
+    </dl>
   );
 }
 

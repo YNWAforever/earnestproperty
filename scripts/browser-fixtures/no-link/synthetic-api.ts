@@ -748,6 +748,7 @@ export const fetchMySalesResults = async ({
   private: { enquiries: 0, viewings: 0, closedWon: 0, pendingFollowUps: 0 },
   verifiedShare: { enquiries: 0, viewings: 0, closedWon: 0 },
 });
+export const fetchMyPrivateFollowUps = async () => [];
 export const bulkUpdateAdminLeads = () => noMutation("bulkLeads");
 export const updateAdminLead = () => noMutation("updateLead");
 export const markAdminLeadQuality = () => noMutation("markLeadQuality");
