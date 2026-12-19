@@ -140,6 +140,13 @@ function MyResults({ identity }: { identity: string }) {
     void navigate({ search: next === "week" ? {} : { period: next }, resetScroll: false });
   }
 
+  const noPrivateActivity =
+    data?.period === period &&
+    data.private.enquiries === 0 &&
+    data.private.viewings === 0 &&
+    data.private.closedWon === 0 &&
+    data.private.pendingFollowUps === 0;
+
   return (
     <AdminShell
       title={ADMIN_TERMS.myResults}
@@ -153,17 +160,24 @@ function MyResults({ identity }: { identity: string }) {
         </nav>
       }
       actions={
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-11 lg:h-9"
-          disabled={loading}
-          onClick={() => void refresh()}
-        >
-          <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-          重新整理
-        </Button>
+        <>
+          <Button asChild size="sm" className="h-11 lg:h-9">
+            <Link to="/admin/leads" search={{ capture: "private" }}>
+              {ADMIN_TERMS.recordPrivateEnquiry}
+            </Link>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-11 lg:h-9"
+            disabled={loading}
+            onClick={() => void refresh()}
+          >
+            <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
+            重新整理
+          </Button>
+        </>
       }
     >
       <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="成效期間">
@@ -185,6 +199,24 @@ function MyResults({ identity }: { identity: string }) {
       {loading && !data ? <Skeleton className="h-64 w-full rounded-lg" /> : null}
       {data?.period === period ? (
         <div className="space-y-6">
+          {noPrivateActivity ? (
+            <section
+              aria-labelledby="my-private-start-heading"
+              className="rounded-lg border bg-muted/30 p-4"
+            >
+              <h2 id="my-private-start-heading" className="text-base font-semibold">
+                這段期間未有私人查詢記錄
+              </h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                收到私人 WhatsApp 或電話查詢後，可先記錄再設定下一步。
+              </p>
+              <Button asChild className="mt-3 h-11">
+                <Link to="/admin/leads" search={{ capture: "private" }}>
+                  {ADMIN_TERMS.recordPrivateEnquiry}
+                </Link>
+              </Button>
+            </section>
+          ) : null}
           <ResultGrid
             headingId="my-private-results-heading"
             heading="私人查詢（Sales 手動記錄）"

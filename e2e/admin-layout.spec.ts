@@ -285,6 +285,7 @@ test("manager overview surfaces pending private requests and links to share resu
   await fixture.open(page, { path: "/admin", role: "manager", width: 1280 });
   const card = page.getByRole("link", { name: "私人查詢申請：1", exact: true });
   await expect(card).toHaveAttribute("href", "/admin/leads/share-results");
+  await expect(page.getByRole("link", { name: /私人查詢待跟進/ })).toHaveCount(0);
   const today = page.locator('[aria-labelledby="overview-today"]');
   await expect(today.getByRole("link", { name: /私人查詢申請/ })).toHaveAttribute(
     "href",
@@ -554,6 +555,47 @@ for (const width of [320, 1440]) {
       "true",
     );
     expect(await metrics(privateHeading)).toMatchObject({ 私人查詢: "9" });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  });
+}
+
+for (const width of [320, 390, 1440]) {
+  test(`Sales overview links own private follow-up summary and capture action at ${width}`, async ({
+    page,
+  }) => {
+    await fixture.open(page, { path: "/admin", role: "agent", width });
+    const tile = page.getByRole("link", { name: "私人查詢待跟進：3", exact: true });
+    await expect(tile).toBeVisible();
+    await expect(tile).toHaveAttribute("href", "/admin/my-results#my-private-followups");
+    await expect(tile).toContainText("未排下一步 1 · 逾期 1");
+    await tile.click();
+    await expect(page).toHaveURL(/\/admin\/my-results#my-private-followups$/);
+    await expect(
+      page.getByRole("heading", { level: 1, name: "我的成效", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "記錄私人查詢", exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  });
+}
+
+for (const width of [320, 390, 1440]) {
+  test(`Sales my-results shows private enquiry zero-state guidance at ${width}`, async ({
+    page,
+  }) => {
+    await fixture.open(page, { path: "/admin/my-results", role: "agent", width, state: "empty" });
+    const start = page.getByRole("region", {
+      name: "這段期間未有私人查詢記錄",
+      exact: true,
+    });
+    await expect(start).toBeVisible();
+    await expect(start.getByRole("link", { name: "記錄私人查詢", exact: true })).toHaveAttribute(
+      "href",
+      "/admin/leads?capture=private",
+    );
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,
     );

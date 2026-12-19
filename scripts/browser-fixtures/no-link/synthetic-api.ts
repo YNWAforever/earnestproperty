@@ -776,6 +776,7 @@ export async function fetchAdminOverview() {
     contacts: 3,
     activeCampaigns: null,
     pendingPrivateRequests: actor === "manager" ? 0 : null,
+    myPrivateFollowUps: actor === "manager" ? null : { open: 0, unscheduled: 0, overdue: 0 },
     scope: actor === "manager" ? "all" : "own",
     checkedAt: now,
   };

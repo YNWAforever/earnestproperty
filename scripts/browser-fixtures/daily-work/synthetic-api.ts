@@ -83,6 +83,11 @@ export async function fetchAdminOverview() {
     contacts: scopedCount(),
     activeCampaigns: null,
     pendingPrivateRequests: state.empty ? 0 : ["admin", "manager"].includes(state.role) ? 1 : null,
+    myPrivateFollowUps: ["admin", "manager"].includes(state.role)
+      ? null
+      : state.empty
+        ? { open: 0, unscheduled: 0, overdue: 0 }
+        : { open: 3, unscheduled: 1, overdue: 1 },
     scope: ["admin", "manager"].includes(state.role) ? "all" : "own",
     checkedAt: now,
   };

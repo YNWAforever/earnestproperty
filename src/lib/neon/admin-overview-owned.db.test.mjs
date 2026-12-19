@@ -83,6 +83,61 @@ test(
           assert.equal(leads.total, n);
           assert.equal(overview.openConversations, conversations.total);
         });
+      await t.test(
+        "Sales overview private follow-up summary only counts own open customer work",
+        async () => {
+          const addPrivateLead = async (
+            recorderId,
+            assigneeId,
+            {
+              stage = "new",
+              contactName = "Synthetic private contact",
+              phone = null,
+              source = "manual",
+            } = {},
+          ) => {
+            const [contact] = await query(
+              "INSERT INTO crm_contacts(name, phone, source) VALUES($1,$2,$3) RETURNING id",
+              [contactName, phone, source],
+            );
+            const [lead] = await query(
+              `INSERT INTO crm_leads(
+                 contact_id, assigned_agent_id, stage, source,
+                 private_recorded_by, private_request_id, private_request_hash
+               ) VALUES ($1,$2,$3,'private_whatsapp',$4,$5,'hash') RETURNING id`,
+              [contact.id, assigneeId, stage, recorderId, randomUUID()],
+            );
+            return lead.id;
+          };
+
+          const overdueLead = await addPrivateLead(staff[0].staffId, staff[0].staffId);
+          await query(
+            `INSERT INTO crm_activities(lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+             VALUES ($1,$2,'follow_up','合成私人跟進', now() - interval '1 day', NULL)`,
+            [overdueLead, staff[0].staffId],
+          );
+          await addPrivateLead(staff[1].staffId, staff[0].staffId);
+          await addPrivateLead(staff[1].staffId, staff[1].staffId);
+          await addPrivateLead(staff[0].staffId, staff[0].staffId, { stage: "closed_lost" });
+          await addPrivateLead(staff[0].staffId, staff[0].staffId, {
+            contactName: "[內部測試] 合成私人查詢",
+          });
+          await query("UPDATE staff_users SET phone='61230000' WHERE id=$1", [staff[2].staffId]);
+          await addPrivateLead(staff[0].staffId, staff[0].staffId, { phone: "61230000" });
+
+          assert.deepEqual((await getAdminOverview(staff[0])).myPrivateFollowUps, {
+            open: 2,
+            unscheduled: 1,
+            overdue: 1,
+          });
+          assert.deepEqual((await getAdminOverview(staff[1])).myPrivateFollowUps, {
+            open: 1,
+            unscheduled: 1,
+            overdue: 0,
+          });
+          assert.equal((await getAdminOverview(staff[2])).myPrivateFollowUps, null);
+        },
+      );
     });
   },
 );
