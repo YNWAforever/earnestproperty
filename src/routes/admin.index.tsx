@@ -6,6 +6,7 @@ import {
   ClipboardList,
   ContactRound,
   HeartPulse,
+  ListChecks,
   MessageCircle,
   RefreshCw,
   ShieldCheck,
@@ -166,6 +167,8 @@ function AdminHome() {
     readActivity,
   );
   const isAdmin = roles.includes("admin");
+  const showPrivateFollowUps = roles.includes("agent");
+  const privateFollowUpSummary = overview.data?.myPrivateFollowUps;
   const attention = team.data?.members.filter((member) => member.needsAttention) ?? [];
   const staffActivity =
     activity.data?.rows.filter((entry) => entry.action.startsWith("staff.")) ?? [];
@@ -216,7 +219,9 @@ function AdminHome() {
             WhatsApp／電話跟進請記錄在客戶查詢。
           </p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div
+          className={`grid gap-3 ${showPrivateFollowUps ? "sm:grid-cols-2 xl:grid-cols-4" : "sm:grid-cols-3"}`}
+        >
           <WorkMetricCard
             icon={MessageCircle}
             label="待回覆"
@@ -243,6 +248,22 @@ function AdminHome() {
             value={attentionCounts?.todayFollowups}
             hint="到期或逾期未完成"
           />
+          {showPrivateFollowUps ? (
+            <WorkMetricCard
+              icon={ListChecks}
+              label="私人查詢待跟進"
+              value={privateFollowUpSummary?.open}
+              hint={
+                privateFollowUpSummary
+                  ? privateFollowUpSummary.open === 0
+                    ? "暫時沒有待跟進私人查詢"
+                    : `未排下一步 ${privateFollowUpSummary.unscheduled} · 逾期 ${privateFollowUpSummary.overdue}`
+                  : "只計你負責的私人查詢"
+              }
+              to="/admin/my-results"
+              hash="my-private-followups"
+            />
+          ) : null}
         </div>
       </section>
 
@@ -637,13 +658,15 @@ function WorkMetricCard({
   hint,
   to,
   search,
+  hash,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
   value: number | undefined;
   hint: string;
-  to?: "/admin/whatsapp";
+  to?: "/admin/whatsapp" | "/admin/my-results";
   search?: { status?: string };
+  hash?: string;
 }) {
   const shown = typeof value === "number" ? value.toLocaleString("zh-HK") : "—";
   const tileName = `${label}：${shown}`;
@@ -664,6 +687,7 @@ function WorkMetricCard({
     <Link
       to={to}
       search={search}
+      hash={hash}
       aria-label={tileName}
       className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >

@@ -418,6 +418,7 @@ export const fetchAdminOverview = read("overview", base.fetchAdminOverview, (val
   openConversations: 0,
   contacts: 0,
   pendingPrivateRequests: 0,
+  myPrivateFollowUps: value.myPrivateFollowUps ? { open: 0, unscheduled: 0, overdue: 0 } : null,
 }));
 export const fetchCommandCenter = read("command-center", base.fetchCommandCenter, (value) => ({
   ...value,

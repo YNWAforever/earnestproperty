@@ -4,6 +4,7 @@ export {
   searchPrivateEnquiryListings,
   getMyPrivateFollowUps,
 } from "./private-enquiry.server.ts";
+import { getMyPrivateFollowUps } from "./private-enquiry.server.ts";
 export {
   requestPrivateEnquiryHandoff,
   requestPrivateEnquiryCorrection,
@@ -1065,22 +1066,32 @@ export async function getAdminOverview(actor: StaffAccess) {
   if (!actor) throw new Response("Forbidden", { status: 403 });
   const { readAdminPage } = await import("./admin-pagination.server");
   const isManager = actor.roles.some((role) => role === "admin" || role === "manager");
-  const [inventory, leads, contacts, conversations, managerCounts] = await Promise.all([
-    getPublicInventoryCounts(),
-    readAdminPage({ resource: "leads", stage: "open", limit: 1 }, actor),
-    readAdminPage({ resource: "contacts", limit: 1 }, actor),
-    readAdminPage({ resource: "conversations", status: "open", limit: 1 }, actor),
-    isManager
-      ? queryRows(
-          `SELECT
+  const isAgent = Boolean(actor.staffId) && actor.roles.includes("agent");
+  const [inventory, leads, contacts, conversations, managerCounts, privateFollowUps] =
+    await Promise.all([
+      getPublicInventoryCounts(),
+      readAdminPage({ resource: "leads", stage: "open", limit: 1 }, actor),
+      readAdminPage({ resource: "contacts", limit: 1 }, actor),
+      readAdminPage({ resource: "conversations", status: "open", limit: 1 }, actor),
+      isManager
+        ? queryRows(
+            `SELECT
              (SELECT count(*)::int FROM whatsapp_campaigns
                WHERE status IN ('draft', 'review', 'queued', 'sending')) AS active_campaigns,
              (SELECT count(*)::int FROM crm_private_enquiry_requests
                WHERE status = 'pending') AS pending_private_requests`,
-        )
-      : Promise.resolve(null),
-  ]);
+          )
+        : Promise.resolve(null),
+      isAgent ? getMyPrivateFollowUps(actor) : Promise.resolve(null),
+    ]);
   const counts = managerCounts?.[0] ?? {};
+  const myPrivateFollowUps = privateFollowUps
+    ? {
+        open: privateFollowUps.length,
+        unscheduled: privateFollowUps.filter((row) => row.priority === "unscheduled").length,
+        overdue: privateFollowUps.filter((row) => row.priority === "overdue").length,
+      }
+    : null;
   return {
     publicProperties: inventory.publicProperties,
     publicOffers: inventory.publicOffers,
@@ -1090,6 +1101,7 @@ export async function getAdminOverview(actor: StaffAccess) {
     openConversations: conversations.total,
     activeCampaigns: isManager ? Number(counts.active_campaigns ?? 0) : null,
     pendingPrivateRequests: isManager ? Number(counts.pending_private_requests ?? 0) : null,
+    myPrivateFollowUps,
     scope: agentScope(actor) ? ("own" as const) : ("all" as const),
     checkedAt: new Date().toISOString(),
   };
