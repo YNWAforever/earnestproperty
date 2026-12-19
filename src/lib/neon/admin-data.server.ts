@@ -1,5 +1,5 @@
 import "@tanstack/react-start/server-only";
-export { recordPrivateEnquiry } from "./private-enquiry.server.ts";
+export { recordPrivateEnquiry, searchPrivateEnquiryListings } from "./private-enquiry.server.ts";
 import { conversationDeadline } from "@/lib/admin/ai-result-presentation";
 
 import {
@@ -30,6 +30,7 @@ import {
   isShareResultsPeriod,
   normalizePrivateResultsRows,
   normalizeShareResultsRows,
+  type SalesResultsData,
   type ShareResultRow,
   type ShareResultsData,
   type ShareResultsPeriod,
@@ -5801,6 +5802,74 @@ export async function getShareResults(
     generatedAt: new Date().toISOString(),
     rows: normalizeShareResultsRows(rows.filter((row) => !row.is_private).map(mapRow)),
     privateRows: normalizePrivateResultsRows(rows.filter((row) => row.is_private).map(mapRow)),
+  };
+}
+
+export async function getMySalesResults(
+  period: ShareResultsPeriod,
+  actor: StaffAccess,
+): Promise<SalesResultsData> {
+  if (!actor?.staffId || !actor.roles?.includes("agent"))
+    throw new Response("Forbidden", { status: 403 });
+  if (!isShareResultsPeriod(period)) throw new Response("Invalid period", { status: 400 });
+  const rows = await queryRows<{
+    private_enquiries: number;
+    private_viewings: number;
+    private_closed_won: number;
+    pending_followups: number;
+    share_enquiries: number;
+    share_viewings: number;
+    share_closed_won: number;
+  }>(
+    `WITH lead_flags AS (
+       SELECT l.private_recorded_by, l.share_agent_id, l.assigned_agent_id, l.stage,
+              ${shareResultOutcomeSql(period, "share")} AS share_in_period,
+              ${shareResultOutcomeSql(period, "viewing")} AS viewed_in_period,
+              ${shareResultOutcomeSql(period, "won")} AS won_in_period
+         FROM crm_leads l
+         LEFT JOIN crm_contacts c ON c.id = l.contact_id
+        WHERE l.quality IS NULL
+          AND NOT ${staffPhoneSql("c.phone")}
+          AND NOT ${internalTestLeadSql("l", "c")}
+     )
+     SELECT
+       count(*) FILTER (WHERE f.private_recorded_by = $1::uuid AND f.share_in_period)::int
+         AS private_enquiries,
+       count(*) FILTER (WHERE f.private_recorded_by = $1::uuid AND f.viewed_in_period)::int
+         AS private_viewings,
+       count(*) FILTER (WHERE f.private_recorded_by = $1::uuid AND f.won_in_period)::int
+         AS private_closed_won,
+       count(*) FILTER (
+         WHERE f.private_recorded_by IS NOT NULL AND f.assigned_agent_id = $1::uuid
+           AND f.stage NOT IN ('closed_won', 'closed_lost')
+       )::int AS pending_followups,
+       count(*) FILTER (
+         WHERE f.private_recorded_by IS NULL AND f.share_agent_id = $1::uuid AND f.share_in_period
+       )::int AS share_enquiries,
+       count(*) FILTER (
+         WHERE f.private_recorded_by IS NULL AND f.share_agent_id = $1::uuid AND f.viewed_in_period
+       )::int AS share_viewings,
+       count(*) FILTER (
+         WHERE f.private_recorded_by IS NULL AND f.share_agent_id = $1::uuid AND f.won_in_period
+       )::int AS share_closed_won
+       FROM lead_flags f`,
+    [actor.staffId],
+  );
+  const row = rows[0] ?? {};
+  return {
+    period,
+    generatedAt: new Date().toISOString(),
+    private: {
+      enquiries: numberOrNull(row.private_enquiries) ?? 0,
+      viewings: numberOrNull(row.private_viewings) ?? 0,
+      closedWon: numberOrNull(row.private_closed_won) ?? 0,
+      pendingFollowUps: numberOrNull(row.pending_followups) ?? 0,
+    },
+    verifiedShare: {
+      enquiries: numberOrNull(row.share_enquiries) ?? 0,
+      viewings: numberOrNull(row.share_viewings) ?? 0,
+      closedWon: numberOrNull(row.share_closed_won) ?? 0,
+    },
   };
 }
 

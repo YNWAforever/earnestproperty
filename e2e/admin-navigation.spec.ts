@@ -41,7 +41,7 @@ test("NAV-01 desktop collapse persists only the preference and keeps named links
   expect((await sidebar.boundingBox())!.width).toBe(256);
 });
 
-test("NAV-02/03 role-filtered groups retain five daily, five agent and one viewer visible destinations", async ({
+test("NAV-02/03 role-filtered groups retain five daily, six agent and one viewer visible destinations", async ({
   page,
 }) => {
   await fixture.open(page);
@@ -80,7 +80,7 @@ test("NAV-02/03 role-filtered groups retain five daily, five agent and one viewe
   await expect(nav.getByRole("link")).toHaveCount(16);
 
   await page.evaluate(() => window.dailyWorkFixture.changeContext("actor-a", "agent"));
-  await expect(nav.getByRole("link")).toHaveCount(5);
+  await expect(nav.getByRole("link")).toHaveCount(6);
   await expect(nav.locator("[data-admin-nav-group-label]")).toHaveText(["日常工作"]);
   await expect(nav.locator("[data-admin-nav-group-toggle]")).toHaveCount(0);
   expect(
@@ -89,6 +89,7 @@ test("NAV-02/03 role-filtered groups retain five daily, five agent and one viewe
       .evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
   ).toEqual([
     "/admin",
+    "/admin/my-results",
     "/admin/leads",
     "/admin/whatsapp",
     "/admin/listings",
@@ -321,6 +322,13 @@ for (const width of [390, 1440]) {
       await expectAccessibleNavigation(page);
     });
   }
+}
+
+for (const width of [390, 1440]) {
+  test(`NAV axe /admin/my-results agent at ${width}px`, async ({ page }) => {
+    await fixture.open(page, { path: "/admin/my-results", role: "agent", width });
+    await expectAccessibleNavigation(page);
+  });
 }
 
 test("NAV axe expanded mobile drawer", async ({ page }) => {

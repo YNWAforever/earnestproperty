@@ -2,12 +2,14 @@ import "@tanstack/react-start/server-only";
 import { createHash } from "node:crypto";
 import { normalizePhone, PHONE_LOCK_PREFIX, phoneMatchSql } from "../phone.js";
 import {
+  privateListingSearchSchema,
   privateEnquirySchema,
   type PrivateEnquiryInput,
   type PrivateEnquiryResult,
+  type PrivateListingOption,
 } from "./admin-write-schemas.ts";
 import type { StaffAccess } from "./auth.server";
-import { transactionRows } from "./db.server";
+import { queryRows, transactionRows } from "./db.server";
 import { canonicalListingCte } from "./public-listing-query.js";
 import { staffPhoneSql } from "./staff-phone-sql.ts";
 
@@ -132,4 +134,55 @@ export async function recordPrivateEnquiry(
   )
     return { status };
   throw new Error("Private enquiry could not be recorded");
+}
+
+export async function searchPrivateEnquiryListings(
+  input: unknown,
+  actor: StaffAccess,
+): Promise<PrivateListingOption[]> {
+  if (
+    !actor?.staffId ||
+    !actor.roles?.some((role) => role === "admin" || role === "manager" || role === "agent")
+  )
+    throw new Response("Forbidden", { status: 403 });
+  const parsed = privateListingSearchSchema.safeParse(input);
+  if (!parsed.success) throw new Response("Invalid listing search", { status: 400 });
+  const rows = await queryRows<{
+    public_listing_no: string;
+    title: string | null;
+    estate_name: string | null;
+    deal_type: string;
+  }>(
+    `${canonicalListingCte("true", true)}
+     SELECT g.public_listing_no,
+            COALESCE(NULLIF(trim(p.title_zh), ''), NULLIF(trim(p.title_en), '')) AS title,
+            COALESCE(NULLIF(trim(e.name_zh), ''), NULLIF(trim(e.name_en), '')) AS estate_name,
+            p.deal_type::text AS deal_type
+       FROM eligible_groups g
+       JOIN properties p ON p.id = g.id
+       LEFT JOIN estates e ON e.id = p.estate_id
+      WHERE position(lower($1) in lower(g.public_listing_no)) > 0
+         OR position(lower($1) in lower(COALESCE(p.title_zh, ''))) > 0
+         OR position(lower($1) in lower(COALESCE(p.title_en, ''))) > 0
+         OR position(lower($1) in lower(COALESCE(e.name_zh, ''))) > 0
+         OR position(lower($1) in lower(COALESCE(e.name_en, ''))) > 0
+      ORDER BY CASE WHEN upper(g.public_listing_no) = upper($1) THEN 0
+                    WHEN upper(g.public_listing_no) LIKE upper($1) || '%' THEN 1 ELSE 2 END,
+               p.source_updated_at DESC NULLS LAST, p.last_seen_at DESC NULLS LAST,
+               p.updated_at DESC NULLS LAST, g.public_listing_no, p.deal_type, p.id
+      LIMIT 8`,
+    [parsed.data.query.trim()],
+  );
+  return rows.flatMap((row) => {
+    const title = row.title?.trim();
+    if (!title || (row.deal_type !== "rent" && row.deal_type !== "sale")) return [];
+    return [
+      {
+        publicListingNo: row.public_listing_no,
+        title,
+        estateName: row.estate_name?.trim() || null,
+        dealType: row.deal_type as "rent" | "sale",
+      },
+    ];
+  });
 }

@@ -6,7 +6,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useDirtyCloseGuard, useRouteLeaveGuard } from "@/hooks/use-unsaved-changes-guard";
 import { ADMIN_TERMS, LEAD_SOURCE_LABELS } from "@/lib/admin/glossary";
 import { recordPrivateEnquiry } from "@/lib/neon/admin-data";
-import { privateEnquirySchema } from "@/lib/neon/admin-write-schemas";
+import { privateEnquirySchema, type PrivateListingOption } from "@/lib/neon/admin-write-schemas";
+import { PrivateEnquiryNextStep } from "./PrivateEnquiryNextStep";
+import { PrivateListingLookup } from "./PrivateListingLookup";
 
 const refusalMessages = {
   restricted: "未能為此號碼新增查詢，請聯絡主管核對。",
@@ -18,18 +20,26 @@ const refusalMessages = {
 export function PrivateEnquiryDialog({
   isCurrent,
   onClose,
+  onCreated,
+  onChanged,
   onOpenLead,
 }: {
   isCurrent: () => boolean;
   onClose: () => void;
-  onOpenLead: (leadId: string, existing: boolean) => void;
+  onCreated: () => void;
+  onChanged: () => void;
+  onOpenLead: (leadId: string) => void;
 }) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [nextBusy, setNextBusy] = useState(false);
   const [error, setError] = useState("");
   const [chooseDeal, setChooseDeal] = useState(false);
+  const [listingQuery, setListingQuery] = useState("");
+  const [listingSelected, setListingSelected] = useState<PrivateListingOption | null>(null);
   const [existingId, setExistingId] = useState<string | null>(null);
+  const [createdId, setCreatedId] = useState<string | null>(null);
   const pending = useRef(false);
   const mounted = useRef(true);
   useLayoutEffect(() => {
@@ -42,11 +52,26 @@ export function PrivateEnquiryDialog({
   const { requestClose, dialog } = useDirtyCloseGuard({ isDirty: dirty, onClose });
   const { dialog: leaveDialog } = useRouteLeaveGuard(dirty);
 
+  function clearRefusals() {
+    setError("");
+    setExistingId(null);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current || existingId || !active()) return;
+    if (pending.current || existingId || createdId || !active()) return;
     const data = new FormData(event.currentTarget);
-    const input = privateEnquirySchema.safeParse({ ...Object.fromEntries(data), requestId });
+    const raw: Record<string, unknown> = {
+      ...Object.fromEntries(data),
+      listingNo: listingQuery,
+      requestId,
+    };
+    const selectedDeal =
+      listingSelected && listingSelected.publicListingNo === listingQuery.trim()
+        ? listingSelected.dealType
+        : undefined;
+    if (selectedDeal) raw.dealType = selectedDeal;
+    const input = privateEnquirySchema.safeParse(raw);
     if (!input.success) {
       const field = input.error.issues[0]?.path[0];
       setError(field === "phone" ? "請輸入一個有效的聯絡電話。" : "請填寫客戶稱呼。");
@@ -63,7 +88,11 @@ export function PrivateEnquiryDialog({
       if (result.status === "choose_deal") setChooseDeal(true);
       else if (!("leadId" in result)) setError(refusalMessages[result.status]);
       else if (result.status === "existing") setExistingId(result.leadId);
-      else onOpenLead(result.leadId, false);
+      else {
+        setDirty(false);
+        setCreatedId(result.leadId);
+        onCreated();
+      }
     } catch {
       if (active()) setError("未能確認是否已儲存，請保留原有資料再重試。");
     } finally {
@@ -77,116 +106,139 @@ export function PrivateEnquiryDialog({
       <Dialog
         open
         onOpenChange={(open) => {
-          if (!open && !pending.current) requestClose();
+          if (!open && !pending.current && !nextBusy) requestClose();
         }}
       >
         <DialogContent className="max-h-[92dvh] w-[calc(100%-1rem)] gap-3 overflow-y-auto rounded-lg p-4 sm:p-6">
-          <DialogTitle>{ADMIN_TERMS.recordPrivateEnquiry}</DialogTitle>
-          <DialogDescription>只作內部記錄，不會發送訊息。</DialogDescription>
-          <form
-            autoComplete="off"
-            onSubmit={submit}
-            onChange={() => {
-              setDirty(true);
-              setError("");
-              setExistingId(null);
-            }}
-          >
-            <fieldset className="min-w-0 space-y-3 text-sm font-medium" disabled={busy}>
-              <fieldset className="grid min-w-0 grid-cols-[auto_1fr] gap-2">
-                <legend className="mb-1">聯絡方式</legend>
-                {(["whatsapp", "phone"] as const).map((channel) => (
-                  <label
-                    key={channel}
-                    className="flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-md border px-2 has-[:checked]:border-primary has-[:checked]:bg-muted"
-                  >
-                    <input
-                      type="radio"
-                      name="channel"
-                      value={channel}
-                      defaultChecked={channel === "whatsapp"}
-                      className="size-4 accent-primary"
-                    />
-                    {channel === "whatsapp"
-                      ? LEAD_SOURCE_LABELS.private_whatsapp
-                      : LEAD_SOURCE_LABELS.phone}
-                  </label>
-                ))}
-              </fieldset>
-              <label className="block">
-                客戶稱呼
-                <Input name="name" className="mt-1 h-11" required maxLength={80} />
-              </label>
-              <label className="block">
-                聯絡電話
-                <Input name="phone" type="tel" className="mt-1 h-11" required maxLength={48} />
-              </label>
-              <label className="block">
-                樓盤編號（選填）
-                <Input
-                  name="listingNo"
-                  className="mt-1 h-11"
-                  maxLength={40}
-                  onChange={() => setChooseDeal(false)}
-                />
-              </label>
-              {chooseDeal ? (
-                <fieldset className="flex gap-4">
-                  <legend role="status">同一編號有租盤及售盤，請選擇</legend>
-                  {(["rent", "sale"] as const).map((deal) => (
-                    <label key={deal} className="flex min-h-11 cursor-pointer items-center gap-2">
+          <DialogTitle>
+            {createdId ? "私人查詢已記錄" : ADMIN_TERMS.recordPrivateEnquiry}
+          </DialogTitle>
+          <DialogDescription>
+            {createdId ? "已加入客戶查詢。" : "只作內部記錄，不會發送訊息。"}
+          </DialogDescription>
+          {createdId ? (
+            <PrivateEnquiryNextStep
+              leadId={createdId}
+              isCurrent={isCurrent}
+              onChanged={onChanged}
+              onBusyChange={setNextBusy}
+              onClose={onClose}
+              onOpenLead={onOpenLead}
+            />
+          ) : (
+            <form
+              autoComplete="off"
+              onSubmit={submit}
+              onChange={() => {
+                setDirty(true);
+                clearRefusals();
+              }}
+            >
+              <fieldset className="min-w-0 space-y-3 text-sm font-medium" disabled={busy}>
+                <fieldset className="grid min-w-0 grid-cols-[auto_1fr] gap-2">
+                  <legend className="mb-1">聯絡方式</legend>
+                  {(["whatsapp", "phone"] as const).map((channel) => (
+                    <label
+                      key={channel}
+                      className="flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-md border px-2 has-[:checked]:border-primary has-[:checked]:bg-muted"
+                    >
                       <input
                         type="radio"
-                        name="dealType"
-                        value={deal}
-                        required
+                        name="channel"
+                        value={channel}
+                        defaultChecked={channel === "whatsapp"}
                         className="size-4 accent-primary"
                       />
-                      {deal === "rent" ? "租盤" : "售盤"}
+                      {channel === "whatsapp"
+                        ? LEAD_SOURCE_LABELS.private_whatsapp
+                        : LEAD_SOURCE_LABELS.phone}
                     </label>
                   ))}
                 </fieldset>
+                <label className="block">
+                  客戶稱呼
+                  <Input name="name" className="mt-1 h-11" required maxLength={80} />
+                </label>
+                <label className="block">
+                  聯絡電話
+                  <Input name="phone" type="tel" className="mt-1 h-11" required maxLength={48} />
+                </label>
+                <PrivateListingLookup
+                  query={listingQuery}
+                  selected={listingSelected}
+                  disabled={busy}
+                  isCurrent={isCurrent}
+                  onQueryChange={(value) => {
+                    setListingQuery(value);
+                    setListingSelected(null);
+                    setChooseDeal(false);
+                  }}
+                  onSelect={(option) => {
+                    setListingQuery(option.publicListingNo);
+                    setListingSelected(option);
+                    setChooseDeal(false);
+                    setDirty(true);
+                    clearRefusals();
+                  }}
+                />
+                {chooseDeal && !listingSelected ? (
+                  <fieldset className="flex gap-4">
+                    <legend role="status">同一編號有租盤及售盤，請選擇</legend>
+                    {(["rent", "sale"] as const).map((deal) => (
+                      <label key={deal} className="flex min-h-11 cursor-pointer items-center gap-2">
+                        <input
+                          type="radio"
+                          name="dealType"
+                          value={deal}
+                          required
+                          className="size-4 accent-primary"
+                        />
+                        {deal === "rent" ? "租盤" : "售盤"}
+                      </label>
+                    ))}
+                  </fieldset>
+                ) : null}
+                <label className="block">
+                  備註（選填）
+                  <Textarea name="note" rows={2} className="mt-1 min-h-16" maxLength={1000} />
+                </label>
+              </fieldset>
+              {error ? (
+                <p role="alert" className="mt-3 text-sm text-destructive">
+                  {error}
+                </p>
               ) : null}
-              <label className="block">
-                備註（選填）
-                <Textarea name="note" rows={2} className="mt-1 min-h-16" maxLength={1000} />
-              </label>
-            </fieldset>
-            {error ? (
-              <p role="alert" className="mt-3 text-sm text-destructive">
-                {error}
-              </p>
-            ) : null}
-            {existingId ? (
-              <p role="status" className="mt-3 text-sm">
-                這個電話已有跟進中的查詢。新填的資料未有儲存。
-              </p>
-            ) : null}
-            <div className="mt-4 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11"
-                disabled={busy}
-                onClick={requestClose}
-              >
-                取消
-              </Button>
               {existingId ? (
+                <p role="status" className="mt-3 text-sm">
+                  這個電話已有跟進中的查詢。新填的資料未有儲存。
+                </p>
+              ) : null}
+              <div className="mt-4 flex justify-end gap-2">
                 <Button
                   type="button"
+                  variant="outline"
                   className="h-11"
-                  onClick={() => active() && onOpenLead(existingId, true)}
+                  disabled={busy}
+                  onClick={requestClose}
                 >
-                  開啟現有查詢
+                  取消
                 </Button>
-              ) : (
-                <Button type="submit" className="h-11" disabled={busy}>
-                  {busy ? "儲存中…" : "儲存查詢"}
-                </Button>
-              )}
-            </div>
-          </form>
+                {existingId ? (
+                  <Button
+                    type="button"
+                    className="h-11"
+                    onClick={() => active() && onOpenLead(existingId)}
+                  >
+                    開啟現有查詢
+                  </Button>
+                ) : (
+                  <Button type="submit" className="h-11" disabled={busy}>
+                    {busy ? "儲存中…" : "儲存查詢"}
+                  </Button>
+                )}
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
       {dialog}

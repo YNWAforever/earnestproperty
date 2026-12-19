@@ -9,6 +9,15 @@ export const routeCases = [
     title: "總覽",
   },
   {
+    id: "ROUTE-27",
+    path: "/admin/my-results",
+    route: "/admin/my-results",
+    variant: "standard",
+    roles: ["agent"],
+    states: ["normal", "empty", "error"],
+    title: "我的成效",
+  },
+  {
     id: "ROUTE-02",
     path: "/admin/leads",
     route: "/admin/leads",

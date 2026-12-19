@@ -737,6 +737,17 @@ export const rejectAdminAiTag = () => noMutation("rejectTag");
 export const createAdminLeadActivity = () => noMutation("leadActivity");
 export const recordAdminLeadViewing = () => noMutation("recordLeadViewing");
 export const recordPrivateEnquiry = () => noMutation("recordPrivateEnquiry");
+export const searchPrivateListingOptions = async () => [];
+export const fetchMySalesResults = async ({
+  data,
+}: {
+  data: { period: "week" | "month" | "all" };
+}) => ({
+  period: data.period,
+  generatedAt: "2026-10-03T00:00:00.000Z",
+  private: { enquiries: 0, viewings: 0, closedWon: 0, pendingFollowUps: 0 },
+  verifiedShare: { enquiries: 0, viewings: 0, closedWon: 0 },
+});
 export const bulkUpdateAdminLeads = () => noMutation("bulkLeads");
 export const updateAdminLead = () => noMutation("updateLead");
 export const markAdminLeadQuality = () => noMutation("markLeadQuality");

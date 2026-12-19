@@ -1,4 +1,5 @@
 import { Route as Page0 } from "../../../src/routes/admin.index";
+import { Route as MyResultsPage } from "../../../src/routes/admin.my-results";
 import { Route as Page1 } from "../../../src/routes/admin.leads";
 import { Route as Page2 } from "../../../src/routes/admin.leads_.command-center";
 import { Route as ShareResultsPage } from "../../../src/routes/admin.leads_.share-results";
@@ -61,6 +62,11 @@ const root = createRootRoute({
 const router = createRouter({
   routeTree: root.addChildren([
     Page0.update({ id: "/admin", path: "/admin", getParentRoute: () => root } as never),
+    MyResultsPage.update({
+      id: "/admin/my-results",
+      path: "/admin/my-results",
+      getParentRoute: () => root,
+    } as never),
     Page1.update({ id: "/admin/leads", path: "/admin/leads", getParentRoute: () => root } as never),
     Page2.update({
       id: "/admin/leads/command-center",
