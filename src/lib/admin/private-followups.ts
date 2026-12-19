@@ -9,6 +9,66 @@ export const PRIVATE_FOLLOWUP_PRIORITY_LABELS: Record<PrivateFollowUpPriority, s
   scheduled: "已排跟進",
 };
 
+export const PRIVATE_VOID_REASONS = [
+  "duplicate_or_wrong_customer",
+  "wrong_channel",
+  "wrong_listing",
+  "test_internal",
+  "other",
+] as const;
+export type PrivateVoidReason = (typeof PRIVATE_VOID_REASONS)[number];
+export const PRIVATE_VOID_REASON_LABELS: Record<PrivateVoidReason, string> = {
+  duplicate_or_wrong_customer: "重複／錯客戶",
+  wrong_channel: "錯誤渠道",
+  wrong_listing: "錯誤樓盤",
+  test_internal: "測試／內部",
+  other: "其他",
+};
+
+export type PrivateEnquiryRequestKind = "handoff" | "correction";
+export type PrivateEnquiryRequestStatus = "pending" | "approved" | "declined" | "superseded";
+
+export type PrivateEnquiryRequestRow = {
+  id: string;
+  kind: PrivateEnquiryRequestKind;
+  requesterName: string;
+  leadId: string;
+  leadName: string | null;
+  leadPhone: string | null;
+  currentOwnerName: string;
+  currentSource: string;
+  currentListingNo: string | null;
+  currentPropertyTitle: string | null;
+  requestedChannel: "whatsapp" | "phone" | null;
+  requestedListingNo: string | null;
+  requestedPropertyTitle: string | null;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type ManagedPrivateEnquiryRow = {
+  id: string;
+  name: string | null;
+  phone: string | null;
+  stage: LeadStage;
+  source: string;
+  listingNo: string | null;
+  propertyTitle: string | null;
+  assignedAgentName: string;
+  recordedByName: string;
+  version: string;
+  createdAt: string;
+};
+
+export type MyPrivateRequestRow = {
+  id: string;
+  kind: PrivateEnquiryRequestKind;
+  status: PrivateEnquiryRequestStatus;
+  leadId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+};
+
 /** Own, currently assigned and still-open private enquiry. Never a colleague ranking. */
 export type PrivateFollowUpRow = {
   id: string;
@@ -20,6 +80,7 @@ export type PrivateFollowUpRow = {
   propertyTitle: string | null;
   recorderName: string;
   isReassigned: boolean;
+  version: string;
   createdAt: string;
   lastTouchedAt: string;
   nextFollowUpAt: string | null;

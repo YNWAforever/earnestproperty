@@ -21,7 +21,12 @@ import { ServerFnResponseError, unwrapServerFnResponse } from "./server-fn-respo
 import { deriveAgentProfileEditorContext } from "./staff-security-policy";
 import { isHoneypotFilled } from "../public-form-honeypot";
 import type { TransactionPerformanceInput } from "./transaction-performance.types.ts";
-import type { PrivateFollowUpRow } from "../admin/private-followups";
+import type {
+  ManagedPrivateEnquiryRow,
+  MyPrivateRequestRow,
+  PrivateEnquiryRequestRow,
+  PrivateFollowUpRow,
+} from "../admin/private-followups";
 import {
   adminAgentProfileSchema,
   adminAiTagDecisionSchema,
@@ -35,9 +40,21 @@ import {
   adminLeadViewingSchema,
   privateEnquirySchema,
   privateListingSearchSchema,
+  privateHandoffRequestSchema,
+  privateCorrectionRequestSchema,
+  privateDirectCorrectionSchema,
+  privateRequestDecisionSchema,
+  privateVoidSchema,
   type PrivateEnquiryInput,
   type PrivateEnquiryResult,
   type PrivateListingOption,
+  type PrivateHandoffRequestInput,
+  type PrivateHandoffRequestResult,
+  type PrivateCorrectionRequestInput,
+  type PrivateDirectCorrectionInput,
+  type PrivateRequestDecisionInput,
+  type PrivateVoidInput,
+  type PrivateMutationResult,
   adminLeadUpdateSchema,
   adminMediaAssetUpdateSchema,
   adminPropertySchema,
@@ -723,6 +740,140 @@ const fetchMyPrivateFollowUpsServer = createServerFn({ method: "GET" }).handler(
 
 export async function fetchMyPrivateFollowUps(): Promise<PrivateFollowUpRow[]> {
   return callStaffServerFn(async () => fetchMyPrivateFollowUpsServer(await withStaffAuthHeaders()));
+}
+
+const fetchMyPrivateEnquiryRequestsServer = createServerFn({ method: "GET" }).handler(async () => {
+  const staff = await requireStaff(["agent"]);
+  const adminData = await import("./admin-data.server");
+  return adminData.getMyPrivateEnquiryRequests(staff);
+});
+
+export async function fetchMyPrivateEnquiryRequests(): Promise<MyPrivateRequestRow[]> {
+  return callStaffServerFn(async () =>
+    fetchMyPrivateEnquiryRequestsServer(await withStaffAuthHeaders()),
+  );
+}
+
+const fetchPrivateEnquiryReviewServer = createServerFn({ method: "GET" }).handler(async () => {
+  const staff = await requireStaff(["admin", "manager"]);
+  const adminData = await import("./admin-data.server");
+  return adminData.getPrivateEnquiryReview(staff);
+});
+
+export async function fetchPrivateEnquiryReview(): Promise<{
+  requests: PrivateEnquiryRequestRow[];
+  records: ManagedPrivateEnquiryRow[];
+}> {
+  return callStaffServerFn(async () =>
+    fetchPrivateEnquiryReviewServer(await withStaffAuthHeaders()),
+  );
+}
+
+const requestPrivateEnquiryHandoffServer = createServerFn({ method: "POST" })
+  .inputValidator((data: PrivateHandoffRequestInput) => privateHandoffRequestSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.requestPrivateEnquiryHandoff(data, staff);
+  });
+
+export async function requestPrivateEnquiryHandoff(
+  options: { data: PrivateHandoffRequestInput },
+  isCurrent?: () => boolean,
+): Promise<PrivateHandoffRequestResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => requestPrivateEnquiryHandoffServer(prepared),
+      isCurrent,
+    ),
+  );
+}
+
+const requestPrivateEnquiryCorrectionServer = createServerFn({ method: "POST" })
+  .inputValidator((data: PrivateCorrectionRequestInput) =>
+    privateCorrectionRequestSchema.parse(data),
+  )
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.requestPrivateEnquiryCorrection(data, staff);
+  });
+
+export async function requestPrivateEnquiryCorrection(
+  options: { data: PrivateCorrectionRequestInput },
+  isCurrent?: () => boolean,
+): Promise<PrivateMutationResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => requestPrivateEnquiryCorrectionServer(prepared),
+      isCurrent,
+    ),
+  );
+}
+
+const resolvePrivateEnquiryRequestServer = createServerFn({ method: "POST" })
+  .inputValidator((data: PrivateRequestDecisionInput) => privateRequestDecisionSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.resolvePrivateEnquiryRequest(data, staff);
+  });
+
+export async function resolvePrivateEnquiryRequest(
+  options: { data: PrivateRequestDecisionInput },
+  isCurrent?: () => boolean,
+): Promise<PrivateMutationResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => resolvePrivateEnquiryRequestServer(prepared),
+      isCurrent,
+    ),
+  );
+}
+
+const correctPrivateEnquiryRecordServer = createServerFn({ method: "POST" })
+  .inputValidator((data: PrivateDirectCorrectionInput) => privateDirectCorrectionSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.correctPrivateEnquiryRecord(data, staff);
+  });
+
+export async function correctPrivateEnquiryRecord(
+  options: { data: PrivateDirectCorrectionInput },
+  isCurrent?: () => boolean,
+): Promise<PrivateMutationResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => correctPrivateEnquiryRecordServer(prepared),
+      isCurrent,
+    ),
+  );
+}
+
+const voidPrivateEnquiryRecordServer = createServerFn({ method: "POST" })
+  .inputValidator((data: PrivateVoidInput) => privateVoidSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.voidPrivateEnquiryRecord(data, staff);
+  });
+
+export async function voidPrivateEnquiryRecord(
+  options: { data: PrivateVoidInput },
+  isCurrent?: () => boolean,
+): Promise<PrivateMutationResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => voidPrivateEnquiryRecordServer(prepared),
+      isCurrent,
+    ),
+  );
 }
 
 export async function completeAdminLeadActivity(options: {

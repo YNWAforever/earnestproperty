@@ -17,6 +17,7 @@ const BASE = [
   "20261216130000_share_channel_attribution.sql",
   "20261218130000_crm_lead_closed_won_at.sql",
   "20261219090000_crm_private_enquiries.sql",
+  "20261219100000_crm_private_enquiry_workflows.sql",
 ].map(sql);
 const SHIM = `
 ALTER TABLE properties ADD COLUMN IF NOT EXISTS source_authority text;
@@ -288,7 +289,7 @@ test("open verified leads keep their owner and credit, closed leads reuse contac
     const verified = await addLead({ contactId: contact.id, shareAgentId: sales });
     await run("UPDATE crm_leads SET assigned_agent_id = $1", [sales]);
     assert.deepEqual(await adminData.recordPrivateEnquiry(privateInput(), other), {
-      status: "restricted",
+      status: "other_owner",
     });
     assert.deepEqual(await adminData.recordPrivateEnquiry(privateInput(), writer), {
       status: "existing",
@@ -992,7 +993,7 @@ test("the next Hong Kong week and month start outside the current board and list
       await run("DELETE FROM crm_activities WHERE lead_id = $1", [leadId]);
     }
     const all = await adminData.getShareResults("all", actor);
-    assert.equal(all.rows[0].name, "Former colleague");
+    assert.equal(all.rows[0].name, "Former colleague（前同事）");
     assert.equal(all.rows[0].closedWon, 1);
     await assert.rejects(
       () => adminData.getShareResults("all", actorFor(adminId, ["viewer"])),

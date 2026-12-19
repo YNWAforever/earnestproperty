@@ -5,13 +5,14 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useDirtyCloseGuard, useRouteLeaveGuard } from "@/hooks/use-unsaved-changes-guard";
 import { ADMIN_TERMS, LEAD_SOURCE_LABELS } from "@/lib/admin/glossary";
-import { recordPrivateEnquiry } from "@/lib/neon/admin-data";
+import { recordPrivateEnquiry, requestPrivateEnquiryHandoff } from "@/lib/neon/admin-data";
 import { privateEnquirySchema, type PrivateListingOption } from "@/lib/neon/admin-write-schemas";
 import { PrivateEnquiryNextStep } from "./PrivateEnquiryNextStep";
 import { PrivateListingLookup } from "./PrivateListingLookup";
 
 const refusalMessages = {
   restricted: "未能為此號碼新增查詢，請聯絡主管核對。",
+  other_owner: "這個電話已有其他同事跟進。",
   conflict: "上次提交嘅資料有變，請先到客戶查詢核對記錄。",
   staff_number: "這是同事或通知號碼，請輸入客戶電話。",
   listing_not_found: "找不到相符的公開樓盤，請核對樓盤編號或留空。",
@@ -40,6 +41,9 @@ export function PrivateEnquiryDialog({
   const [listingSelected, setListingSelected] = useState<PrivateListingOption | null>(null);
   const [existingId, setExistingId] = useState<string | null>(null);
   const [createdId, setCreatedId] = useState<string | null>(null);
+  const [handoffPhone, setHandoffPhone] = useState<string | null>(null);
+  const [handoffNote, setHandoffNote] = useState("");
+  const handoffRequestId = useRef(crypto.randomUUID());
   const pending = useRef(false);
   const mounted = useRef(true);
   useLayoutEffect(() => {
@@ -55,6 +59,8 @@ export function PrivateEnquiryDialog({
   function clearRefusals() {
     setError("");
     setExistingId(null);
+    setHandoffPhone(null);
+    setHandoffNote("");
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -86,7 +92,10 @@ export function PrivateEnquiryDialog({
       const result = await recordPrivateEnquiry({ data: input.data }, active);
       if (!active()) return;
       if (result.status === "choose_deal") setChooseDeal(true);
-      else if (!("leadId" in result)) setError(refusalMessages[result.status]);
+      else if (result.status === "other_owner") {
+        setHandoffPhone(input.data.phone);
+        setError(refusalMessages.other_owner);
+      } else if (!("leadId" in result)) setError(refusalMessages[result.status]);
       else if (result.status === "existing") setExistingId(result.leadId);
       else {
         setDirty(false);
@@ -95,6 +104,40 @@ export function PrivateEnquiryDialog({
       }
     } catch {
       if (active()) setError("未能確認是否已儲存，請保留原有資料再重試。");
+    } finally {
+      pending.current = false;
+      if (active()) setBusy(false);
+    }
+  }
+
+  async function requestHandoff() {
+    if (!handoffPhone || pending.current || !active()) return;
+    pending.current = true;
+    setBusy(true);
+    setHandoffNote("");
+    try {
+      const result = await requestPrivateEnquiryHandoff(
+        { data: { requestId: handoffRequestId.current, phone: handoffPhone } },
+        active,
+      );
+      if (!active()) return;
+      if (result.status === "approved" && result.leadId) {
+        setDirty(false);
+        onOpenLead(result.leadId);
+        return;
+      }
+      if (result.status === "already_owned") {
+        setDirty(false);
+        onOpenLead(result.leadId);
+        return;
+      }
+      if (result.status === "pending") setHandoffNote("已交主管處理。");
+      else if (result.status === "declined") setHandoffNote("主管未批准這次接手。");
+      else if (result.status === "approved" || result.status === "superseded")
+        setHandoffNote("這次申請已結束，請重新核對。");
+      else setHandoffNote("未能提交接手申請，請聯絡主管核對。");
+    } catch {
+      if (active()) setHandoffNote("未能確認申請是否已提交，請保留資料再重試。");
     } finally {
       pending.current = false;
       if (active()) setBusy(false);
@@ -213,6 +256,11 @@ export function PrivateEnquiryDialog({
                   這個電話已有跟進中的查詢。新填的資料未有儲存。
                 </p>
               ) : null}
+              {handoffNote ? (
+                <p role="status" className="mt-3 text-sm">
+                  {handoffNote}
+                </p>
+              ) : null}
               <div className="mt-4 flex justify-end gap-2">
                 <Button
                   type="button"
@@ -223,7 +271,16 @@ export function PrivateEnquiryDialog({
                 >
                   取消
                 </Button>
-                {existingId ? (
+                {handoffPhone && !handoffNote.startsWith("已交") ? (
+                  <Button
+                    type="button"
+                    className="h-11"
+                    disabled={busy}
+                    onClick={() => void requestHandoff()}
+                  >
+                    請主管處理
+                  </Button>
+                ) : existingId ? (
                   <Button
                     type="button"
                     className="h-11"

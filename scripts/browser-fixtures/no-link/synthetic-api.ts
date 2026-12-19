@@ -737,6 +737,11 @@ export const rejectAdminAiTag = () => noMutation("rejectTag");
 export const createAdminLeadActivity = () => noMutation("leadActivity");
 export const recordAdminLeadViewing = () => noMutation("recordLeadViewing");
 export const recordPrivateEnquiry = () => noMutation("recordPrivateEnquiry");
+export const requestPrivateEnquiryHandoff = () => noMutation("requestPrivateEnquiryHandoff");
+export const requestPrivateEnquiryCorrection = () => noMutation("requestPrivateEnquiryCorrection");
+export const resolvePrivateEnquiryRequest = () => noMutation("resolvePrivateEnquiryRequest");
+export const correctPrivateEnquiryRecord = () => noMutation("correctPrivateEnquiryRecord");
+export const voidPrivateEnquiryRecord = () => noMutation("voidPrivateEnquiryRecord");
 export const searchPrivateListingOptions = async () => [];
 export const fetchMySalesResults = async ({
   data,
@@ -749,6 +754,8 @@ export const fetchMySalesResults = async ({
   verifiedShare: { enquiries: 0, viewings: 0, closedWon: 0 },
 });
 export const fetchMyPrivateFollowUps = async () => [];
+export const fetchMyPrivateEnquiryRequests = async () => [];
+export const fetchPrivateEnquiryReview = async () => ({ requests: [], records: [] });
 export const bulkUpdateAdminLeads = () => noMutation("bulkLeads");
 export const updateAdminLead = () => noMutation("updateLead");
 export const markAdminLeadQuality = () => noMutation("markLeadQuality");

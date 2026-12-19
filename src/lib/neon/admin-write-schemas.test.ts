@@ -146,6 +146,56 @@ const cases: Case[] = [
     accepts: [{ query: "深灣" }, { query: "  EP123  " }],
   },
   {
+    name: "requestPrivateEnquiryHandoff",
+    schema: schemas.privateHandoffRequestSchema,
+    accepts: [{ requestId: ROW, phone: "5123 4567" }],
+  },
+  {
+    name: "requestPrivateEnquiryCorrection",
+    schema: schemas.privateCorrectionRequestSchema,
+    accepts: [
+      {
+        requestId: ROW,
+        leadId: LEAD,
+        expectedVersion: "2026-10-06T03:04:05.123456Z",
+        channel: "phone",
+        reason: "其實係電話",
+      },
+    ],
+  },
+  {
+    name: "correctPrivateEnquiryRecord",
+    schema: schemas.privateDirectCorrectionSchema,
+    accepts: [
+      {
+        requestId: ROW,
+        leadId: LEAD,
+        expectedVersion: "2026-10-06T03:04:05.123456Z",
+        channel: "whatsapp",
+        listingNo: "EP123",
+        dealType: "sale",
+        reason: "樓盤編號寫錯",
+      },
+    ],
+  },
+  {
+    name: "resolvePrivateEnquiryRequest",
+    schema: schemas.privateRequestDecisionSchema,
+    accepts: [{ id: ROW, action: "approve" }],
+  },
+  {
+    name: "voidPrivateEnquiryRecord",
+    schema: schemas.privateVoidSchema,
+    accepts: [
+      {
+        requestId: ROW,
+        leadId: LEAD,
+        expectedVersion: "2026-10-06T03:04:05.123456Z",
+        reason: "test_internal",
+      },
+    ],
+  },
+  {
     name: "recordAdminLeadViewing",
     schema: schemas.adminLeadViewingSchema,
     accepts: [{ lead_id: LEAD }],
@@ -696,6 +746,11 @@ describe("no staff write keeps a pass-through validator", () => {
       updateAdminLeadServer: "adminLeadUpdateSchema",
       createAdminLeadActivityServer: "adminLeadActivitySchema",
       recordPrivateEnquiryServer: "privateEnquirySchema",
+      requestPrivateEnquiryHandoffServer: "privateHandoffRequestSchema",
+      requestPrivateEnquiryCorrectionServer: "privateCorrectionRequestSchema",
+      resolvePrivateEnquiryRequestServer: "privateRequestDecisionSchema",
+      correctPrivateEnquiryRecordServer: "privateDirectCorrectionSchema",
+      voidPrivateEnquiryRecordServer: "privateVoidSchema",
       recordAdminLeadViewingServer: "adminLeadViewingSchema",
       saveAdminAudienceServer: "adminAudienceSchema",
       deleteAdminAudienceServer: "adminRowIdSchema",

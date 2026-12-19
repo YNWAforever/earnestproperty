@@ -16,6 +16,7 @@ import {
   fetchMyPrivateFollowUps,
   recordAdminLeadViewing,
 } from "@/lib/neon/admin-data";
+import { PrivateCorrectionDialog } from "./PrivateCorrectionDialog";
 
 export function MyPrivateFollowUps({
   isCurrent,
@@ -33,6 +34,7 @@ export function MyPrivateFollowUps({
   const [feedback, setFeedback] = useState<{ id: string; message: string } | null>(null);
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
   const [uncertainId, setUncertainId] = useState<string | null>(null);
+  const [correcting, setCorrecting] = useState<PrivateFollowUpRow | null>(null);
   const requestIdRef = useRef(0);
   const pending = useRef(false);
   const mounted = useRef(true);
@@ -262,6 +264,15 @@ export function MyPrivateFollowUps({
                     >
                       {busy?.id === row.id && busy.action === "viewing" ? "儲存中…" : "已約睇樓"}
                     </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-11"
+                      disabled={busy !== null}
+                      onClick={() => setCorrecting(row)}
+                    >
+                      申請更正
+                    </Button>
                   </div>
                 ) : null}
                 {isEditing && uncertainId !== row.id ? (
@@ -314,6 +325,18 @@ export function MyPrivateFollowUps({
             );
           })}
         </ul>
+      ) : null}
+      {correcting ? (
+        <PrivateCorrectionDialog
+          leadId={correcting.id}
+          version={correcting.version}
+          isCurrent={isCurrent}
+          onClose={() => setCorrecting(null)}
+          onSubmitted={() => {
+            setFeedback({ id: correcting.id, message: "已提交更正申請" });
+            onChanged();
+          }}
+        />
       ) : null}
     </section>
   );

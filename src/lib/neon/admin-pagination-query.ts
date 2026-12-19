@@ -12,6 +12,7 @@ import { staffPhoneSql } from "./staff-phone-sql.ts";
 import { markedContactSql } from "./lead-quality-sql.ts";
 import { internalTestContactSql } from "./lead-test-data-sql.ts";
 import { shareResultOutcomeSql } from "./share-results-sql.ts";
+import { notPrivateVoidedSql } from "./private-enquiry-sql.ts";
 import { internalTestLeadSql } from "./lead-test-data-sql.ts";
 import {
   conversationAwaitingHumanReplySql,
@@ -54,7 +55,10 @@ export function buildAdminPageQuery(
     (!input.status || input.status === "all");
   let source = "";
   if (input.resource === "leads") {
-    const conditions = [scope ? `l.assigned_agent_id=${own}::uuid` : "true"];
+    const conditions = [
+      scope ? `l.assigned_agent_id=${own}::uuid` : "true",
+      notPrivateVoidedSql("l"),
+    ];
     if (input.share || input.privateRecorder)
       conditions.push(`NOT ${internalTestLeadSql("l", "c")}`);
     if (input.privateRecorder)

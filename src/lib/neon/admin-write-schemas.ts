@@ -11,6 +11,8 @@
  */
 import { z } from "zod";
 import { normalizePhone } from "../phone.js";
+import { PRIVATE_VOID_REASONS } from "../admin/private-followups.ts";
+import { LEAD_VERSION_PATTERN } from "./lead-version.ts";
 
 import type { CmsArchiveInput, CmsPublishInput, CmsRestoreInput } from "./admin-cms.types";
 import type {
@@ -97,7 +99,71 @@ export const privateEnquirySchema = z
 export type PrivateEnquiryInput = z.infer<typeof privateEnquirySchema>;
 export type PrivateEnquiryResult =
   | { status: "created" | "replayed" | "existing"; leadId: string }
-  | { status: "restricted" | "conflict" | "listing_not_found" | "staff_number" | "choose_deal" };
+  | {
+      status:
+        | "restricted"
+        | "other_owner"
+        | "conflict"
+        | "listing_not_found"
+        | "staff_number"
+        | "choose_deal";
+    };
+
+export const privateHandoffRequestSchema = z
+  .object({
+    requestId: z.string().uuid(),
+    phone: z
+      .string()
+      .trim()
+      .max(48)
+      .refine((value) => normalizePhone(value) !== null),
+  })
+  .strict();
+export type PrivateHandoffRequestInput = z.infer<typeof privateHandoffRequestSchema>;
+export type PrivateHandoffRequestResult =
+  | { status: "pending" | "declined" | "superseded"; requestId: string }
+  | { status: "approved"; requestId: string; leadId: string | null }
+  | { status: "already_owned"; leadId: string }
+  | { status: "not_applicable" };
+
+const privateCorrectionFields = {
+  requestId: z.string().uuid(),
+  leadId: z.string().uuid(),
+  expectedVersion: z.string().regex(LEAD_VERSION_PATTERN),
+  channel: z.enum(["whatsapp", "phone"]),
+  listingNo: z.string().trim().max(40).optional(),
+  dealType: z.enum(["rent", "sale"]).optional(),
+  reason: z.string().trim().min(1).max(500),
+};
+export const privateCorrectionRequestSchema = z.object(privateCorrectionFields).strict();
+export type PrivateCorrectionRequestInput = z.infer<typeof privateCorrectionRequestSchema>;
+export const privateDirectCorrectionSchema = z.object(privateCorrectionFields).strict();
+export type PrivateDirectCorrectionInput = z.infer<typeof privateDirectCorrectionSchema>;
+export const privateRequestDecisionSchema = z
+  .object({ id: z.string().uuid(), action: z.enum(["approve", "decline"]) })
+  .strict();
+export type PrivateRequestDecisionInput = z.infer<typeof privateRequestDecisionSchema>;
+export const privateVoidSchema = z
+  .object({
+    requestId: z.string().uuid(),
+    leadId: z.string().uuid(),
+    expectedVersion: z.string().regex(LEAD_VERSION_PATTERN),
+    reason: z.enum(PRIVATE_VOID_REASONS),
+  })
+  .strict();
+export type PrivateVoidInput = z.infer<typeof privateVoidSchema>;
+export type PrivateMutationResult =
+  | { ok: true; requestId: string; status?: "pending" | "approved" | "declined" | "superseded" }
+  | {
+      ok: false;
+      error:
+        | "NO_CHANGES"
+        | "NOT_FOUND"
+        | "LISTING_UNAVAILABLE"
+        | "ALREADY_RESOLVED"
+        | "SUPERSEDED"
+        | "ALREADY_VOIDED";
+    };
 
 export const privateListingSearchSchema = z
   .object({

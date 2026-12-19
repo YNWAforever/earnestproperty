@@ -10,8 +10,14 @@ import {
   adminLeadActivitySchema,
   adminLeadViewingSchema,
   privateEnquirySchema,
+  privateHandoffRequestSchema,
+  privateCorrectionRequestSchema,
+  privateRequestDecisionSchema,
+  privateVoidSchema,
   type PrivateEnquiryInput,
   type PrivateEnquiryResult,
+  type PrivateHandoffRequestResult,
+  type PrivateMutationResult,
   adminLeadUpdateSchema,
 } from "../../../src/lib/neon/admin-write-schemas";
 const now = "2026-10-03T00:00:00.000Z";
@@ -227,6 +233,7 @@ export async function recordPrivateEnquiry({
     await new Promise<void>((release) => state.mutationPending.push({ release }));
   if (
     mode === "restricted" ||
+    mode === "other_owner" ||
     mode === "listing_not_found" ||
     mode === "choose_deal" ||
     mode === "staff_number" ||
@@ -237,6 +244,58 @@ export async function recordPrivateEnquiry({
     status: mode === "existing" ? "existing" : "created",
     leadId: "40000000-0000-4000-8000-000000000001",
   };
+}
+
+export async function requestPrivateEnquiryHandoff({
+  data,
+}: {
+  data: { requestId: string; phone: string };
+}): Promise<PrivateHandoffRequestResult> {
+  privateHandoffRequestSchema.parse(data);
+  call("private-handoff", data);
+  if (state.denied || state.role !== "agent")
+    throw new Response("Owned forbidden", { status: 403 });
+  return { status: "pending", requestId: data.requestId };
+}
+
+export async function requestPrivateEnquiryCorrection({
+  data,
+}: {
+  data: Record<string, unknown>;
+}): Promise<PrivateMutationResult> {
+  privateCorrectionRequestSchema.parse(data);
+  call("private-correction", data);
+  if (state.denied || state.role !== "agent")
+    throw new Response("Owned forbidden", { status: 403 });
+  return { ok: true, requestId: String(data.requestId), status: "pending" };
+}
+
+export async function resolvePrivateEnquiryRequest({
+  data,
+}: {
+  data: { id: string; action: "approve" | "decline" };
+}): Promise<PrivateMutationResult> {
+  privateRequestDecisionSchema.parse(data);
+  call("private-decision", data);
+  if (state.denied || !["admin", "manager"].includes(state.role))
+    throw new Response("Owned forbidden", { status: 403 });
+  return {
+    ok: true,
+    requestId: data.id,
+    status: data.action === "approve" ? "approved" : "declined",
+  };
+}
+
+export async function voidPrivateEnquiryRecord({
+  data,
+}: {
+  data: Record<string, unknown>;
+}): Promise<PrivateMutationResult> {
+  privateVoidSchema.parse(data);
+  call("private-void", data);
+  if (state.denied || !["admin", "manager"].includes(state.role))
+    throw new Response("Owned forbidden", { status: 403 });
+  return { ok: true, requestId: String(data.requestId), status: "approved" };
 }
 
 export async function recordAdminLeadViewing({ data }: { data: { lead_id: string } }) {

@@ -88,6 +88,12 @@ export const STAFF_HISTORICAL_COLUMNS = [
   // Quick private enquiries: the Sales member who self-reported the enquiry.
   // Transferring it during staff handover would falsify the results-board credit.
   "private_recorded_by",
+  // Private-enquiry exception requests record the original requester, never ownership.
+  "requester_id",
+  // Who voided a self-reported private record is history, not a handover target.
+  "private_voided_by",
+  // Owner snapshot on an exception request; approval compares it and never rewrites it.
+  "prior_owner_id",
   "property_responsible_staff_id_at_intake",
   "requested_staff_id_snapshot",
   "recipient_staff_id",

@@ -7,6 +7,7 @@ import { useStaffWorkspaceCurrent } from "@/hooks/use-staff-workspace";
 import { adminErrorMessage } from "@/components/admin/admin-error-text";
 import { AdminError, AdminShell } from "@/components/admin/AdminShell";
 import { CustomerWorkflowNav } from "@/components/admin/CustomerWorkflowNav";
+import { PrivateEnquiryReview } from "@/components/admin/leads/PrivateEnquiryReview";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -158,6 +159,7 @@ function ShareResults({ identity }: { identity: string }) {
             </p>
             <PrivateUsageMetrics usage={data.usage} />
           </section>
+          <PrivateEnquiryReview isCurrent={isWorkspaceCurrent} onChanged={() => void refresh()} />
         </div>
       ) : null}
     </AdminShell>
