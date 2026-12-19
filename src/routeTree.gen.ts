@@ -38,6 +38,7 @@ import { Route as AdminEnquiryRouteImport } from './routes/admin.enquiry'
 import { Route as AdminEstatesRouteImport } from './routes/admin.estates'
 import { Route as AdminLeadsRouteImport } from './routes/admin.leads'
 import { Route as AdminListingsRouteImport } from './routes/admin.listings'
+import { Route as AdminMyResultsRouteImport } from './routes/admin.my-results'
 import { Route as AdminOperationsRouteImport } from './routes/admin.operations'
 import { Route as AdminPropertySyncRouteImport } from './routes/admin.property-sync'
 import { Route as AdminSegmentsRouteImport } from './routes/admin.segments'
@@ -241,6 +242,11 @@ const AdminLeadsRoute = AdminLeadsRouteImport.update({
 const AdminListingsRoute = AdminListingsRouteImport.update({
   id: '/listings',
   path: '/listings',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminMyResultsRoute = AdminMyResultsRouteImport.update({
+  id: '/my-results',
+  path: '/my-results',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminOperationsRoute = AdminOperationsRouteImport.update({
@@ -583,6 +589,7 @@ export interface FileRoutesByFullPath {
   '/admin/estates': typeof AdminEstatesRoute
   '/admin/leads': typeof AdminLeadsRoute
   '/admin/listings': typeof AdminListingsRoute
+  '/admin/my-results': typeof AdminMyResultsRoute
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
@@ -671,6 +678,7 @@ export interface FileRoutesByTo {
   '/admin/estates': typeof AdminEstatesRoute
   '/admin/leads': typeof AdminLeadsRoute
   '/admin/listings': typeof AdminListingsRoute
+  '/admin/my-results': typeof AdminMyResultsRoute
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
@@ -762,6 +770,7 @@ export interface FileRoutesById {
   '/admin/estates': typeof AdminEstatesRoute
   '/admin/leads': typeof AdminLeadsRoute
   '/admin/listings': typeof AdminListingsRoute
+  '/admin/my-results': typeof AdminMyResultsRoute
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
@@ -854,6 +863,7 @@ export interface FileRouteTypes {
     | '/admin/estates'
     | '/admin/leads'
     | '/admin/listings'
+    | '/admin/my-results'
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
@@ -942,6 +952,7 @@ export interface FileRouteTypes {
     | '/admin/estates'
     | '/admin/leads'
     | '/admin/listings'
+    | '/admin/my-results'
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
@@ -1032,6 +1043,7 @@ export interface FileRouteTypes {
     | '/admin/estates'
     | '/admin/leads'
     | '/admin/listings'
+    | '/admin/my-results'
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
@@ -1353,6 +1365,13 @@ declare module '@tanstack/react-router' {
       path: '/listings'
       fullPath: '/admin/listings'
       preLoaderRoute: typeof AdminListingsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/my-results': {
+      id: '/admin/my-results'
+      path: '/my-results'
+      fullPath: '/admin/my-results'
+      preLoaderRoute: typeof AdminMyResultsRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/operations': {
@@ -1780,6 +1799,7 @@ interface AdminRouteChildren {
   AdminEstatesRoute: typeof AdminEstatesRoute
   AdminLeadsRoute: typeof AdminLeadsRoute
   AdminListingsRoute: typeof AdminListingsRoute
+  AdminMyResultsRoute: typeof AdminMyResultsRoute
   AdminOperationsRoute: typeof AdminOperationsRoute
   AdminPropertySyncRoute: typeof AdminPropertySyncRoute
   AdminSegmentsRoute: typeof AdminSegmentsRoute
@@ -1810,6 +1830,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminEstatesRoute: AdminEstatesRoute,
   AdminLeadsRoute: AdminLeadsRoute,
   AdminListingsRoute: AdminListingsRoute,
+  AdminMyResultsRoute: AdminMyResultsRoute,
   AdminOperationsRoute: AdminOperationsRoute,
   AdminPropertySyncRoute: AdminPropertySyncRoute,
   AdminSegmentsRoute: AdminSegmentsRoute,

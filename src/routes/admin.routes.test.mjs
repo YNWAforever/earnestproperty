@@ -78,7 +78,14 @@ test("operations shell follows the approved navigation groups and exact Team sta
   for (const [label, paths] of [
     [
       "日常工作",
-      ["/admin", "/admin/leads", "/admin/whatsapp", "/admin/listings", "/admin/transactions"],
+      [
+        "/admin",
+        "/admin/my-results",
+        "/admin/leads",
+        "/admin/whatsapp",
+        "/admin/listings",
+        "/admin/transactions",
+      ],
     ],
     [
       "管理與推廣",
@@ -1074,8 +1081,8 @@ test("protected owner accounts are enforced server-side, not only hidden in the 
 test("sidebar has no duplicate destinations and is fully grouped", () => {
   const entries = ADMIN_NAV_GROUPS.flatMap((group) => group.items);
   const destinations = entries.map((item) => item.to);
-  assert.equal(new Set(destinations).size, 16);
-  assert.equal(destinations.length, 16);
+  assert.equal(new Set(destinations).size, 17);
+  assert.equal(destinations.length, 17);
   assert.ok(!destinations.includes("/admin/leads/command-center"));
   assert.equal(entries.find((item) => item.to === "/admin/property-sync")?.label, "盤源同步");
   assert.ok(

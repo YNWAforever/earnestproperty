@@ -757,7 +757,8 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     panelOpenRef.current = true;
     setSelectedId(id);
     setPanelOpen(true);
-    if (filters.lead !== id) setFilters((current) => ({ ...current, lead: id }), { replace: true });
+    if (filters.lead !== id || filters.capture)
+      setFilters((current) => ({ ...current, lead: id, capture: undefined }), { replace: true });
   }
 
   function handlePanelOpenChange(open: boolean) {
@@ -1608,12 +1609,16 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
           onClose={() =>
             setFilters((current) => ({ ...current, capture: undefined }), { replace: true })
           }
-          onOpenLead={(leadId, existing) => {
+          onCreated={() => {
             if (!isWorkspaceCurrent()) return;
-            if (!existing) {
-              toast.success("已記錄私人查詢");
-              void refreshLeads();
-            }
+            void refreshLeads();
+          }}
+          onChanged={() => {
+            if (!isWorkspaceCurrent()) return;
+            void refreshLeads();
+          }}
+          onOpenLead={(leadId) => {
+            if (!isWorkspaceCurrent()) return;
             openLead(leadId);
           }}
         />

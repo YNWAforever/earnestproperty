@@ -3,10 +3,12 @@ export * from "./synthetic-api";
 import * as base from "./synthetic-api";
 import { read, scenario } from "./read-control";
 import type {
+  SalesResultsData,
   ShareResultsData,
   ShareResultsPeriod,
   ShareResultOutcome,
 } from "../../../src/lib/admin/share-results";
+import type { PrivateListingOption } from "../../../src/lib/neon/admin-write-schemas";
 export const fetchAgentShareLinkContext = read("share-context", async () => {
   const context = await base.fetchAgentShareLinkContext();
   if (scenario.mode !== "share-ready") return context;
@@ -60,6 +62,72 @@ export const fetchShareResults = read(
   }),
   (value) => ({ ...value, rows: [directRow], privateRows: [] }),
 );
+
+const personal = {
+  week: {
+    private: { enquiries: 2, viewings: 1, closedWon: 0, pendingFollowUps: 2 },
+    verified: { enquiries: 3, viewings: 1, closedWon: 0 },
+  },
+  month: {
+    private: { enquiries: 5, viewings: 3, closedWon: 1, pendingFollowUps: 2 },
+    verified: { enquiries: 4, viewings: 2, closedWon: 1 },
+  },
+  all: {
+    private: { enquiries: 9, viewings: 6, closedWon: 3, pendingFollowUps: 2 },
+    verified: { enquiries: 6, viewings: 4, closedWon: 2 },
+  },
+} as const;
+export const fetchMySalesResults = read(
+  "my-results",
+  async ({ data }: { data: { period: ShareResultsPeriod } }): Promise<SalesResultsData> => ({
+    period: data.period,
+    generatedAt: new Date().toISOString(),
+    private: { ...personal[data.period].private },
+    verifiedShare: { ...personal[data.period].verified },
+  }),
+  (value) => ({
+    ...value,
+    private: { enquiries: 0, viewings: 0, closedWon: 0, pendingFollowUps: 0 },
+    verifiedShare: { enquiries: 0, viewings: 0, closedWon: 0 },
+  }),
+);
+
+const listingOptions: PrivateListingOption[] = [
+  {
+    publicListingNo: "EP123",
+    title: "合成深灣花園 高層",
+    estateName: "合成深灣花園",
+    dealType: "sale",
+  },
+  {
+    publicListingNo: "EP123",
+    title: "合成深灣花園 高層",
+    estateName: "合成深灣花園",
+    dealType: "rent",
+  },
+  {
+    publicListingNo: "EP555",
+    title: "合成汀九村屋",
+    estateName: "合成汀九村",
+    dealType: "sale",
+  },
+];
+export async function searchPrivateListingOptions({
+  data,
+}: {
+  data: { query: string };
+}): Promise<PrivateListingOption[]> {
+  const term = data.query.trim().toLowerCase();
+  if (!term) return [];
+  return listingOptions
+    .filter((option) =>
+      [option.publicListingNo, option.title, option.estateName ?? ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(term),
+    )
+    .slice(0, 8);
+}
 
 type LayoutPageInput = Parameters<typeof base.fetchAdminPage>[0] & {
   data: {

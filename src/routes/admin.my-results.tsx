@@ -1,0 +1,185 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { RefreshCw } from "lucide-react";
+
+import { AdminStaffWorkspace } from "@/components/admin/AdminStaffWorkspace";
+import { useStaffWorkspaceCurrent } from "@/hooks/use-staff-workspace";
+import { adminErrorMessage } from "@/components/admin/admin-error-text";
+import { AdminError, AdminShell } from "@/components/admin/AdminShell";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ADMIN_TERMS } from "@/lib/admin/glossary";
+import {
+  SHARE_RESULTS_PERIOD_LABELS,
+  SHARE_RESULTS_PERIODS,
+  isShareResultsPeriod,
+  type SalesResultsData,
+  type ShareResultsPeriod,
+} from "@/lib/admin/share-results";
+import { fetchMySalesResults } from "@/lib/neon/admin-data";
+
+function parseMyResultsSearch(search: Record<string, unknown>): { period?: ShareResultsPeriod } {
+  return isShareResultsPeriod(search.period) && search.period !== "week"
+    ? { period: search.period }
+    : {};
+}
+
+export const Route = createFileRoute("/admin/my-results")({
+  validateSearch: parseMyResultsSearch,
+  head: () => ({
+    meta: [
+      { title: `${ADMIN_TERMS.myResults}｜Earnest Admin` },
+      { name: "robots", content: "noindex" },
+    ],
+  }),
+  component: () => (
+    <AdminStaffWorkspace
+      component={MyResults}
+      title={ADMIN_TERMS.myResults}
+      roles={["agent"]}
+      contentWidth="standard"
+    />
+  ),
+});
+
+function ResultGrid({
+  headingId,
+  heading,
+  items,
+}: {
+  headingId: string;
+  heading: string;
+  items: { label: string; value: number }[];
+}) {
+  return (
+    <section aria-labelledby={headingId} className="space-y-3">
+      <h2 id={headingId} className="text-base font-semibold">
+        {heading}
+      </h2>
+      <dl
+        className={`grid gap-3 ${
+          items.length === 4 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"
+        }`}
+      >
+        {items.map((item) => (
+          <div key={item.label} className="rounded-lg border bg-card p-3 sm:p-4">
+            <dt className="text-xs font-medium leading-snug text-muted-foreground sm:text-sm">
+              {item.label}
+            </dt>
+            <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+              {item.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function MyResults({ identity }: { identity: string }) {
+  const isWorkspaceCurrent = useStaffWorkspaceCurrent(identity);
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const period = search.period ?? "week";
+  const [data, setData] = useState<SalesResultsData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const requestIdRef = useRef(0);
+
+  const refresh = useCallback(async () => {
+    if (!isWorkspaceCurrent()) return;
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await fetchMySalesResults({ data: { period } });
+      if (!isWorkspaceCurrent() || requestId !== requestIdRef.current) return;
+      setData(result);
+    } catch (err) {
+      if (!isWorkspaceCurrent() || requestId !== requestIdRef.current) return;
+      setData(null);
+      setError(adminErrorMessage(err, "未能載入我的成效，請重試。"));
+    } finally {
+      if (isWorkspaceCurrent() && requestId === requestIdRef.current) setLoading(false);
+    }
+  }, [isWorkspaceCurrent, period]);
+
+  useEffect(() => {
+    setData(null);
+    void refresh();
+  }, [refresh]);
+
+  function setPeriod(next: ShareResultsPeriod) {
+    void navigate({ search: next === "week" ? {} : { period: next }, resetScroll: false });
+  }
+
+  return (
+    <AdminShell
+      title={ADMIN_TERMS.myResults}
+      description="私人查詢按原記錄人統計；待跟進按現時負責 Sales；系統驗證分享另計。"
+      contentWidth="standard"
+      breadcrumb={
+        <nav aria-label="麵包屑">
+          <Link to="/admin">後台</Link>
+          {" › "}
+          <span>{ADMIN_TERMS.myResults}</span>
+        </nav>
+      }
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-11 lg:h-9"
+          disabled={loading}
+          onClick={() => void refresh()}
+        >
+          <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
+          重新整理
+        </Button>
+      }
+    >
+      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="成效期間">
+        {SHARE_RESULTS_PERIODS.map((item) => (
+          <Button
+            key={item}
+            type="button"
+            size="sm"
+            className="h-11 min-w-16 lg:h-9"
+            variant={item === period ? "default" : "outline"}
+            aria-pressed={item === period}
+            onClick={() => setPeriod(item)}
+          >
+            {SHARE_RESULTS_PERIOD_LABELS[item]}
+          </Button>
+        ))}
+      </div>
+      {error ? <AdminError message={error} /> : null}
+      {loading && !data ? <Skeleton className="h-64 w-full rounded-lg" /> : null}
+      {data?.period === period ? (
+        <div className="space-y-6">
+          <ResultGrid
+            headingId="my-private-results-heading"
+            heading="私人查詢（Sales 手動記錄）"
+            items={[
+              { label: "私人查詢", value: data.private.enquiries },
+              { label: "已約睇樓", value: data.private.viewings },
+              { label: "已成交", value: data.private.closedWon },
+              { label: "待跟進", value: data.private.pendingFollowUps },
+            ]}
+          />
+          <ResultGrid
+            headingId="my-verified-results-heading"
+            heading="系統驗證分享"
+            items={[
+              { label: "分享查詢", value: data.verifiedShare.enquiries },
+              { label: "已約睇樓", value: data.verifiedShare.viewings },
+              { label: "已成交", value: data.verifiedShare.closedWon },
+            ]}
+          />
+        </div>
+      ) : null}
+    </AdminShell>
+  );
+}

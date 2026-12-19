@@ -20,6 +20,7 @@ export const ADMIN_NAV_GROUPS = [
     collapsible: false,
     items: [
       { to: "/admin", label: "總覽", icon: "overview", activeExact: true },
+      { to: "/admin/my-results", label: "我的成效", icon: "overview", activeExact: true },
       {
         to: "/admin/leads",
         label: "客戶查詢",

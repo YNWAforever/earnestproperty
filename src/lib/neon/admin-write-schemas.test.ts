@@ -141,6 +141,11 @@ const cases: Case[] = [
     ],
   },
   {
+    name: "searchPrivateListingOptions",
+    schema: schemas.privateListingSearchSchema,
+    accepts: [{ query: "深灣" }, { query: "  EP123  " }],
+  },
+  {
     name: "recordAdminLeadViewing",
     schema: schemas.adminLeadViewingSchema,
     accepts: [{ lead_id: LEAD }],

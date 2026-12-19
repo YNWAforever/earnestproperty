@@ -16,6 +16,10 @@ const ROLES = ["admin", "manager", "agent", "viewer"];
 // `permission` is used where the guard is a control-plane permission rather than a role list.
 const FIRST_READ = {
   "/admin": { file: "src/lib/neon/admin-data.ts", anchor: "const fetchAdminOverviewServer" },
+  "/admin/my-results": {
+    file: "src/lib/neon/admin-data.ts",
+    anchor: "const fetchMySalesResultsServer",
+  },
   "/admin/leads": { file: "src/lib/neon/admin-data.ts", anchor: "const fetchAdminLeadsServer" },
   "/admin/whatsapp": {
     file: "src/lib/neon/admin-data.ts",
@@ -93,7 +97,7 @@ test("role guards cover every destination including the customer workflow tabs",
   assert.deepEqual(Object.keys(FIRST_READ).sort(), NAV_ENTRIES.map((e) => e.to).sort());
   const shellTargets = ADMIN_NAV_GROUPS.flatMap((group) => group.items.map((item) => item.to));
   const tabs = ["/admin/leads/command-center", "/admin/leads/share-results"];
-  assert.equal(new Set(shellTargets).size, 16);
+  assert.equal(new Set(shellTargets).size, 17);
   assert.deepEqual(
     [...shellTargets].sort(),
     NAV_ENTRIES.map((entry) => entry.to)
@@ -102,15 +106,22 @@ test("role guards cover every destination including the customer workflow tabs",
   );
   const workflow = read("src/components/admin/CustomerWorkflowNav.tsx");
   for (const tab of tabs) assert.ok(workflow.includes(`to: "${tab}"`));
-  assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "daily")?.items.length, 5);
+  assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "daily")?.items.length, 6);
   assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "management")?.collapsible, true);
   assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "settings")?.collapsible, true);
 });
 
-test("an agent sees five daily destinations and no locked entries", () => {
+test("an agent sees six daily destinations and no locked entries", () => {
   assert.deepEqual(
     visibleNavEntries(["agent"]).map((entry) => entry.to),
-    ["/admin", "/admin/leads", "/admin/whatsapp", "/admin/listings", "/admin/transactions"],
+    [
+      "/admin",
+      "/admin/my-results",
+      "/admin/leads",
+      "/admin/whatsapp",
+      "/admin/listings",
+      "/admin/transactions",
+    ],
   );
   // Hidden, not greyed: the shell no longer has a locked rendering at all.
   const shell = read("src/components/admin/AdminNavigation.tsx");

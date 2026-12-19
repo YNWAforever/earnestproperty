@@ -99,6 +99,31 @@ export type PrivateEnquiryResult =
   | { status: "created" | "replayed" | "existing"; leadId: string }
   | { status: "restricted" | "conflict" | "listing_not_found" | "staff_number" | "choose_deal" };
 
+export const privateListingSearchSchema = z
+  .object({
+    query: z
+      .string()
+      .min(1)
+      .max(80)
+      .refine((value) => value.trim().length > 0)
+      .refine((value) =>
+        [...value].every((character) => {
+          const code = character.charCodeAt(0);
+          return code >= 32 && code !== 127;
+        }),
+      ),
+  })
+  .strict();
+
+export type PrivateListingSearchInput = z.infer<typeof privateListingSearchSchema>;
+
+export type PrivateListingOption = {
+  publicListingNo: string;
+  title: string;
+  estateName: string | null;
+  dealType: "rent" | "sale";
+};
+
 export const adminLeadViewingSchema = z
   .object({
     lead_id: z.string().uuid(),

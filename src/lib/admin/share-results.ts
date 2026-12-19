@@ -41,6 +41,24 @@ export type ShareResultsData = {
   privateRows: PrivateResultRow[];
 };
 
+export type SalesResultsData = {
+  period: ShareResultsPeriod;
+  generatedAt: string;
+  /** Self-reported private enquiries, credited to the original recorder. Pending is current workload. */
+  private: {
+    enquiries: number;
+    viewings: number;
+    closedWon: number;
+    pendingFollowUps: number;
+  };
+  /** System-verified share attribution only; never includes manually recorded private enquiries. */
+  verifiedShare: {
+    enquiries: number;
+    viewings: number;
+    closedWon: number;
+  };
+};
+
 export function isShareResultsPeriod(value: unknown): value is ShareResultsPeriod {
   return typeof value === "string" && (SHARE_RESULTS_PERIODS as readonly string[]).includes(value);
 }

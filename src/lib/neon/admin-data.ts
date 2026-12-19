@@ -1,5 +1,9 @@
 import { assertWorkspaceCurrent, dispatchWorkspaceRequest } from "../admin/workspace-request";
-import { SHARE_RESULTS_PERIODS, type ShareResultsPeriod } from "../admin/share-results";
+import {
+  SHARE_RESULTS_PERIODS,
+  type SalesResultsData,
+  type ShareResultsPeriod,
+} from "../admin/share-results";
 import {
   parseAdminPageInput,
   type AdminPageInput,
@@ -29,8 +33,10 @@ import {
   adminLeadActivitySchema,
   adminLeadViewingSchema,
   privateEnquirySchema,
+  privateListingSearchSchema,
   type PrivateEnquiryInput,
   type PrivateEnquiryResult,
+  type PrivateListingOption,
   adminLeadUpdateSchema,
   adminMediaAssetUpdateSchema,
   adminPropertySchema,
@@ -684,6 +690,27 @@ const fetchShareResultsServer = createServerFn({ method: "GET" })
 export async function fetchShareResults(options: { data: { period: ShareResultsPeriod } }) {
   return callStaffServerFn(async () =>
     fetchShareResultsServer(await withStaffAuthHeaders(options)),
+  );
+}
+
+const fetchMySalesResultsServer = createServerFn({ method: "GET" })
+  .inputValidator((data: { period: string }) =>
+    z
+      .object({ period: z.enum(SHARE_RESULTS_PERIODS) })
+      .strict()
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.getMySalesResults(data.period, staff);
+  });
+
+export async function fetchMySalesResults(options: {
+  data: { period: ShareResultsPeriod };
+}): Promise<SalesResultsData> {
+  return callStaffServerFn(async () =>
+    fetchMySalesResultsServer(await withStaffAuthHeaders(options)),
   );
 }
 
@@ -1420,9 +1447,16 @@ const createAdminLeadActivityServer = createServerFn({ method: "POST" })
     return adminData.createAdminLeadActivity(data, staff);
   });
 
-export async function createAdminLeadActivity(options: { data: AdminLeadActivityInput }) {
-  return callStaffServerFn(async () =>
-    createAdminLeadActivityServer(await withStaffAuthHeaders(options)),
+export async function createAdminLeadActivity(
+  options: { data: AdminLeadActivityInput },
+  isCurrent?: () => boolean,
+) {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => createAdminLeadActivityServer(prepared),
+      isCurrent,
+    ),
   );
 }
 
@@ -1447,6 +1481,27 @@ export async function recordPrivateEnquiry(
   );
 }
 
+const searchPrivateListingOptionsServer = createServerFn({ method: "GET" })
+  .inputValidator((data: { query: string }) => privateListingSearchSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager", "agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.searchPrivateEnquiryListings(data, staff);
+  });
+
+export async function searchPrivateListingOptions(
+  options: { data: { query: string } },
+  isCurrent?: () => boolean,
+): Promise<PrivateListingOption[]> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => searchPrivateListingOptionsServer(prepared),
+      isCurrent,
+    ),
+  );
+}
+
 const recordAdminLeadViewingServer = createServerFn({ method: "POST" })
   .inputValidator((data: { lead_id: string }) => adminLeadViewingSchema.parse(data))
   .handler(async ({ data }) => {
@@ -1455,11 +1510,18 @@ const recordAdminLeadViewingServer = createServerFn({ method: "POST" })
     return adminData.recordAdminLeadViewing(data, staff);
   });
 
-export async function recordAdminLeadViewing(options: {
-  data: { lead_id: string };
-}): Promise<AdminLeadViewingResult> {
-  return callStaffServerFn(async () =>
-    recordAdminLeadViewingServer(await withStaffAuthHeaders(options)),
+export async function recordAdminLeadViewing(
+  options: {
+    data: { lead_id: string };
+  },
+  isCurrent?: () => boolean,
+): Promise<AdminLeadViewingResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => recordAdminLeadViewingServer(prepared),
+      isCurrent,
+    ),
   );
 }
 

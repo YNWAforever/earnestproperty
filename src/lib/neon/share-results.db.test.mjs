@@ -386,6 +386,176 @@ test("manual outcomes stay separate from verified and direct counts and drill do
   });
 });
 
+test("Sales personal results separate self-reported credit, current follow-up work and verified shares", async () => {
+  await withDb(async () => {
+    const salesA = await addStaff({ nameZh: "合成甲" });
+    const salesB = await addStaff({ nameZh: "合成乙" });
+    const managerId = await addStaff({ nameZh: "合成經理" });
+    const actorA = actorFor(salesA, ["agent"]);
+    const actorB = actorFor(salesB, ["agent"]);
+    const manager = actorFor(managerId, ["manager"]);
+    for (const forbidden of [manager, actorFor(managerId, ["viewer"])])
+      await assert.rejects(
+        () => adminData.getMySalesResults("all", forbidden),
+        (error) => error instanceof Response && error.status === 403,
+      );
+    await assert.rejects(
+      () => adminData.getMySalesResults("year", actorA),
+      (error) => error instanceof Response && error.status === 400,
+    );
+
+    const p1 = await adminData.recordPrivateEnquiry(privateInput({ phone: "61110001" }), actorA);
+    await addViewing(p1.leadId, salesA);
+    const p2 = await adminData.recordPrivateEnquiry(privateInput({ phone: "61110002" }), actorA);
+    await addViewing(p2.leadId, salesA);
+    await run("UPDATE crm_leads SET stage = 'closed_won', closed_won_at = now() WHERE id = $1", [
+      p2.leadId,
+    ]);
+    const p3 = await adminData.recordPrivateEnquiry(privateInput({ phone: "61110003" }), actorA);
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [salesB, p3.leadId]);
+    const p4 = await adminData.recordPrivateEnquiry(privateInput({ phone: "61110004" }), actorB);
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [salesA, p4.leadId]);
+
+    const verified = await addLead({ shareAgentId: salesA });
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [salesB, verified]);
+    await addViewing(verified, salesB);
+    const organic = await addLead();
+    await run("UPDATE crm_leads SET assigned_agent_id = $1 WHERE id = $2", [salesA, organic]);
+
+    assert.deepEqual(
+      (({ period, private: privateResults, verifiedShare }) => ({
+        period,
+        private: privateResults,
+        verifiedShare,
+      }))(await adminData.getMySalesResults("all", actorA)),
+      {
+        period: "all",
+        private: { enquiries: 3, viewings: 2, closedWon: 1, pendingFollowUps: 2 },
+        verifiedShare: { enquiries: 1, viewings: 1, closedWon: 0 },
+      },
+    );
+    assert.deepEqual(
+      (({ period, private: privateResults, verifiedShare }) => ({
+        period,
+        private: privateResults,
+        verifiedShare,
+      }))(await adminData.getMySalesResults("all", actorB)),
+      {
+        period: "all",
+        private: { enquiries: 1, viewings: 0, closedWon: 0, pendingFollowUps: 1 },
+        verifiedShare: { enquiries: 0, viewings: 0, closedWon: 0 },
+      },
+    );
+
+    await setLeadTimes(p1.leadId, { createdAtSql: `${WEEK_START} - interval '1 second'` });
+    const weekly = await adminData.getMySalesResults("week", actorA);
+    assert.deepEqual(weekly.private, {
+      enquiries: 2,
+      viewings: 2,
+      closedWon: 1,
+      pendingFollowUps: 2,
+    });
+
+    await adminData.markAdminLeadQuality(
+      { id: p4.leadId, quality: "test", expected_version: await leadVersion(p4.leadId) },
+      manager,
+    );
+    const afterQuality = await adminData.getMySalesResults("all", actorA);
+    assert.deepEqual(afterQuality.private, {
+      enquiries: 3,
+      viewings: 2,
+      closedWon: 1,
+      pendingFollowUps: 1,
+    });
+    assert.deepEqual((await adminData.getMySalesResults("all", actorB)).private, {
+      enquiries: 0,
+      viewings: 0,
+      closedWon: 0,
+      pendingFollowUps: 1,
+    });
+  });
+});
+
+test("private listing search returns active canonical rent and sale choices by estate title or public number", async () => {
+  await withDb(async () => {
+    const agentId = await addStaff();
+    const agent = actorFor(agentId, ["agent"]);
+    const manager = actorFor(await addStaff(), ["manager"]);
+    const estate = await one(
+      `INSERT INTO estates (slug, name_zh, name_en, district_slug)
+       VALUES ('synthetic-bay', '合成深灣花園', 'Synthetic Bay', 'sham-tseng') RETURNING id`,
+    );
+    const otherEstate = await one(
+      `INSERT INTO estates (slug, name_zh, district_slug)
+       VALUES ('synthetic-ting-kau', '合成汀九村', 'ting-kau') RETURNING id`,
+    );
+    const properties = [
+      ["EP123-SALE", "合成深灣花園 高層", "sale", "active", "EP123", estate.id],
+      ["EP123-RENT", "合成深灣花園 高層", "rent", "active", "EP123", estate.id],
+      ["EP555-SALE", "合成汀九村屋", "sale", "active", "EP555", otherEstate.id],
+      ["EP999-DRAFT", "合成深灣花園 草稿", "sale", "draft", "EP999", estate.id],
+      ["EP998-OFFLINE", "合成汀九村屋 舊盤", "sale", "offline", "EP998", otherEstate.id],
+    ];
+    for (const [listingNo, title, deal, status, publicNo, estateId] of properties) {
+      const row = await one(
+        `INSERT INTO properties (listing_no, title_zh, deal_type, district_slug, status, estate_id)
+         VALUES ($1, $2, $3, 'test', $4, $5) RETURNING id`,
+        [listingNo, title, deal, status, estateId],
+      );
+      await run(
+        "INSERT INTO property_public_members (property_id, public_listing_no) VALUES ($1, $2)",
+        [row.id, publicNo],
+      );
+    }
+    assert.equal(typeof adminData.searchPrivateEnquiryListings, "function");
+    for (const query of ["", "   ", "x".repeat(81), "a\tb"]) {
+      await assert.rejects(
+        () => adminData.searchPrivateEnquiryListings({ query }, agent),
+        (error) => error instanceof Response && error.status === 400,
+      );
+    }
+    await assert.rejects(
+      () =>
+        adminData.searchPrivateEnquiryListings({ query: "深灣" }, actorFor(agentId, ["viewer"])),
+      (error) => error instanceof Response && error.status === 403,
+    );
+    const sorted = (rows) =>
+      [...rows].sort((left, right) =>
+        `${left.publicListingNo}-${left.dealType}`.localeCompare(
+          `${right.publicListingNo}-${right.dealType}`,
+        ),
+      );
+    assert.deepEqual(
+      sorted(await adminData.searchPrivateEnquiryListings({ query: "深灣" }, agent)),
+      [
+        {
+          publicListingNo: "EP123",
+          title: "合成深灣花園 高層",
+          estateName: "合成深灣花園",
+          dealType: "rent",
+        },
+        {
+          publicListingNo: "EP123",
+          title: "合成深灣花園 高層",
+          estateName: "合成深灣花園",
+          dealType: "sale",
+        },
+      ],
+    );
+    assert.deepEqual(
+      sorted(await adminData.searchPrivateEnquiryListings({ query: "  ep123  " }, manager)),
+      sorted(await adminData.searchPrivateEnquiryListings({ query: "深灣" }, agent)),
+    );
+    assert.deepEqual(
+      (await adminData.searchPrivateEnquiryListings({ query: "汀九" }, agent)).map((row) => [
+        row.publicListingNo,
+        row.dealType,
+      ]),
+      [["EP555", "sale"]],
+    );
+  });
+});
+
 test("closed_won_at is set, preserved, cleared, and reset by lead edits", async () => {
   await withDb(async () => {
     const adminId = await addStaff({ nameZh: "合成管理員" });
