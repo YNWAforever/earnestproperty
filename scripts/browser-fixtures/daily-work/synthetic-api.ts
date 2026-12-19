@@ -3,6 +3,7 @@ export * from "../no-link/synthetic-api";
 import { fetchAdminLead as baseLead } from "../no-link/synthetic-api";
 import { fetchAdminPage as basePage } from "../no-link/synthetic-api";
 import { fetchAdminAttentionCounts as baseAttention } from "../no-link/synthetic-api";
+import { fetchAdminDailyTasks as baseDailyTasks } from "../no-link/synthetic-api";
 import { syntheticIdentityReviewsOpen } from "./identity-review-api";
 import { ServerFnResponseError } from "@/lib/neon/server-fn-response";
 // FX-19d-1 H-08: the real page's payload must pass the server function's own schema.
@@ -12,6 +13,7 @@ import {
   privateEnquirySchema,
   privateHandoffRequestSchema,
   privateCorrectionRequestSchema,
+  privateDirectCorrectionSchema,
   privateRequestDecisionSchema,
   privateVoidSchema,
   type PrivateEnquiryInput,
@@ -80,6 +82,7 @@ export async function fetchAdminOverview() {
     openConversations: scopedCount(),
     contacts: scopedCount(),
     activeCampaigns: null,
+    pendingPrivateRequests: state.empty ? 0 : ["admin", "manager"].includes(state.role) ? 1 : null,
     scope: ["admin", "manager"].includes(state.role) ? "all" : "own",
     checkedAt: now,
   };
@@ -298,6 +301,18 @@ export async function voidPrivateEnquiryRecord({
   return { ok: true, requestId: String(data.requestId), status: "approved" };
 }
 
+export async function correctPrivateEnquiryRecord({
+  data,
+}: {
+  data: Record<string, unknown>;
+}): Promise<PrivateMutationResult> {
+  privateDirectCorrectionSchema.parse(data);
+  call("private-manage-correct", data);
+  if (state.denied || !["admin", "manager"].includes(state.role))
+    throw new Response("Owned forbidden", { status: 403 });
+  return { ok: true, requestId: String(data.requestId), status: "approved" };
+}
+
 export async function recordAdminLeadViewing({ data }: { data: { lead_id: string } }) {
   adminLeadViewingSchema.parse(data);
   call("lead-viewing", data);
@@ -355,6 +370,24 @@ export async function fetchAdminAttentionCounts() {
     identityReviewsOpen: ["admin", "manager"].includes(state.role)
       ? syntheticIdentityReviewsOpen()
       : 0,
+  };
+}
+
+export async function fetchAdminDailyTasks() {
+  const result = await baseDailyTasks();
+  if (!["admin", "manager"].includes(state.role) || state.denied) return result;
+  const requestTask = {
+    kind: "private_request" as const,
+    id: "50000000-0000-4000-8000-000000000001",
+    title: "合成逾期客戶",
+    waitingSince: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    bucket: "recent" as const,
+    detail: "接手 · 合成同事乙",
+  };
+  return {
+    ...result,
+    priority: [requestTask, ...result.priority],
+    backlogTotal: result.backlogTotal,
   };
 }
 

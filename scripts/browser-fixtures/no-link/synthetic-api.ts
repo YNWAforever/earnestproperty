@@ -755,7 +755,11 @@ export const fetchMySalesResults = async ({
 });
 export const fetchMyPrivateFollowUps = async () => [];
 export const fetchMyPrivateEnquiryRequests = async () => [];
-export const fetchPrivateEnquiryReview = async () => ({ requests: [], records: [] });
+export const fetchPrivateEnquiryReview = async (_options?: { data?: { q?: string } }) => ({
+  requests: [],
+  records: [],
+  revisions: [],
+});
 export const bulkUpdateAdminLeads = () => noMutation("bulkLeads");
 export const updateAdminLead = () => noMutation("updateLead");
 export const markAdminLeadQuality = () => noMutation("markLeadQuality");
@@ -771,6 +775,7 @@ export async function fetchAdminOverview() {
     openConversations: 2,
     contacts: 3,
     activeCampaigns: null,
+    pendingPrivateRequests: actor === "manager" ? 0 : null,
     scope: actor === "manager" ? "all" : "own",
     checkedAt: now,
   };

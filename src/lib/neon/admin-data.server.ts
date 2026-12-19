@@ -1064,17 +1064,23 @@ async function assertAudienceFilterChoices(filters: AudienceFilters) {
 export async function getAdminOverview(actor: StaffAccess) {
   if (!actor) throw new Response("Forbidden", { status: 403 });
   const { readAdminPage } = await import("./admin-pagination.server");
-  const [inventory, leads, contacts, conversations, campaigns] = await Promise.all([
+  const isManager = actor.roles.some((role) => role === "admin" || role === "manager");
+  const [inventory, leads, contacts, conversations, managerCounts] = await Promise.all([
     getPublicInventoryCounts(),
     readAdminPage({ resource: "leads", stage: "open", limit: 1 }, actor),
     readAdminPage({ resource: "contacts", limit: 1 }, actor),
     readAdminPage({ resource: "conversations", status: "open", limit: 1 }, actor),
-    actor.roles.some((role) => role === "admin" || role === "manager")
+    isManager
       ? queryRows(
-          "SELECT count(*)::int AS total FROM whatsapp_campaigns WHERE status IN ('draft', 'review', 'queued', 'sending')",
+          `SELECT
+             (SELECT count(*)::int FROM whatsapp_campaigns
+               WHERE status IN ('draft', 'review', 'queued', 'sending')) AS active_campaigns,
+             (SELECT count(*)::int FROM crm_private_enquiry_requests
+               WHERE status = 'pending') AS pending_private_requests`,
         )
       : Promise.resolve(null),
   ]);
+  const counts = managerCounts?.[0] ?? {};
   return {
     publicProperties: inventory.publicProperties,
     publicOffers: inventory.publicOffers,
@@ -1082,7 +1088,8 @@ export async function getAdminOverview(actor: StaffAccess) {
     openLeads: leads.total,
     contacts: contacts.total,
     openConversations: conversations.total,
-    activeCampaigns: campaigns ? Number(campaigns[0]?.total ?? 0) : null,
+    activeCampaigns: isManager ? Number(counts.active_campaigns ?? 0) : null,
+    pendingPrivateRequests: isManager ? Number(counts.pending_private_requests ?? 0) : null,
     scope: agentScope(actor) ? ("own" as const) : ("all" as const),
     checkedAt: new Date().toISOString(),
   };
@@ -1211,6 +1218,7 @@ export async function getAdminAttentionCounts(actor: StaffAccess) {
 export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDailyTasks> {
   if (!actor) throw new Response("Forbidden", { status: 403 });
   const scope = agentScope(actor);
+  const isManager = actor.roles.some((role) => role === "admin" || role === "manager");
   const conversationRows = await queryRows(
     `SELECT w.id,
          COALESCE(NULLIF(c.name,''), NULLIF(c.phone,''), 'WhatsApp 客戶') AS title,
@@ -1294,6 +1302,20 @@ export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDaily
        LIMIT 100`,
     [actor.staffId],
   );
+  const privateRequestRows = isManager
+    ? await queryRows(
+        `SELECT r.id::text, r.kind, r.created_at,
+                COALESCE(NULLIF(trim(c.name), ''), NULLIF(trim(c.phone), ''), '私人查詢') AS title,
+                COALESCE(${staffResultNameSql("requester", "Sales")}, requester.email, 'Sales') AS requester_name
+           FROM crm_private_enquiry_requests r
+           JOIN crm_leads l ON l.id = r.lead_id
+           LEFT JOIN crm_contacts c ON c.id = l.contact_id
+           LEFT JOIN staff_users requester ON requester.id = r.requester_id
+          WHERE r.status = 'pending'
+          ORDER BY r.created_at ASC, r.id ASC
+          LIMIT 100`,
+      )
+    : [];
   const now = new Date();
   const tasks: AdminTodayTask[] = [];
   for (const row of conversationRows) {
@@ -1349,6 +1371,18 @@ export async function getAdminDailyTasks(actor: StaffAccess): Promise<AdminDaily
       waitingSince,
       bucket: waitingBucket(waitingSince, now),
       detail: listing ? `樓盤 ${listing} · 待確認接手` : "已指派，待確認接手",
+    });
+  }
+  for (const row of privateRequestRows) {
+    const waitingSince = dateOrNull(row.created_at) ?? "";
+    const requestKind = stringOrNull(row.kind) === "handoff" ? "接手" : "更正";
+    tasks.push({
+      kind: "private_request",
+      id: String(row.id),
+      title: stringOrNull(row.title)?.trim() || "私人查詢",
+      waitingSince,
+      bucket: waitingBucket(waitingSince, now),
+      detail: `${requestKind} · ${stringOrNull(row.requester_name) || "Sales"}`,
     });
   }
   const priority = tasks.filter((task) => task.bucket !== "backlog").sort(compareDailyTasks);
