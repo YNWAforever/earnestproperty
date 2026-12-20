@@ -105,17 +105,22 @@ function ShareResults({ identity }: { identity: string }) {
         </nav>
       }
       actions={
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-11 lg:h-9"
-          disabled={loading}
-          onClick={() => void refresh()}
-        >
-          <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-          重新整理
-        </Button>
+        <>
+          <Button asChild variant="outline" size="sm" className="h-11 lg:h-9">
+            <Link to="/admin/share-adoption">{ADMIN_TERMS.shareAdoption}</Link>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-11 lg:h-9"
+            disabled={loading}
+            onClick={() => void refresh()}
+          >
+            <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
+            重新整理
+          </Button>
+        </>
       }
     >
       <CustomerWorkflowNav current="share-results" showCommandCenter />

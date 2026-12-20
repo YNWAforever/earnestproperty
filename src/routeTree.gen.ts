@@ -42,6 +42,7 @@ import { Route as AdminMyResultsRouteImport } from './routes/admin.my-results'
 import { Route as AdminOperationsRouteImport } from './routes/admin.operations'
 import { Route as AdminPropertySyncRouteImport } from './routes/admin.property-sync'
 import { Route as AdminSegmentsRouteImport } from './routes/admin.segments'
+import { Route as AdminShareAdoptionRouteImport } from './routes/admin.share-adoption'
 import { Route as AdminShareListingsRouteImport } from './routes/admin.share-listings'
 import { Route as AdminTeamRouteImport } from './routes/admin.team'
 import { Route as AdminTransactionsRouteImport } from './routes/admin.transactions'
@@ -263,6 +264,11 @@ const AdminPropertySyncRoute = AdminPropertySyncRouteImport.update({
 const AdminSegmentsRoute = AdminSegmentsRouteImport.update({
   id: '/segments',
   path: '/segments',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminShareAdoptionRoute = AdminShareAdoptionRouteImport.update({
+  id: '/share-adoption',
+  path: '/share-adoption',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminShareListingsRoute = AdminShareListingsRouteImport.update({
@@ -599,6 +605,7 @@ export interface FileRoutesByFullPath {
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
+  '/admin/share-adoption': typeof AdminShareAdoptionRoute
   '/admin/share-listings': typeof AdminShareListingsRoute
   '/admin/team': typeof AdminTeamRoute
   '/admin/transactions': typeof AdminTransactionsRoute
@@ -689,6 +696,7 @@ export interface FileRoutesByTo {
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
+  '/admin/share-adoption': typeof AdminShareAdoptionRoute
   '/admin/share-listings': typeof AdminShareListingsRoute
   '/admin/team': typeof AdminTeamRoute
   '/admin/transactions': typeof AdminTransactionsRoute
@@ -782,6 +790,7 @@ export interface FileRoutesById {
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
+  '/admin/share-adoption': typeof AdminShareAdoptionRoute
   '/admin/share-listings': typeof AdminShareListingsRoute
   '/admin/team': typeof AdminTeamRoute
   '/admin/transactions': typeof AdminTransactionsRoute
@@ -876,6 +885,7 @@ export interface FileRouteTypes {
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
+    | '/admin/share-adoption'
     | '/admin/share-listings'
     | '/admin/team'
     | '/admin/transactions'
@@ -966,6 +976,7 @@ export interface FileRouteTypes {
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
+    | '/admin/share-adoption'
     | '/admin/share-listings'
     | '/admin/team'
     | '/admin/transactions'
@@ -1058,6 +1069,7 @@ export interface FileRouteTypes {
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
+    | '/admin/share-adoption'
     | '/admin/share-listings'
     | '/admin/team'
     | '/admin/transactions'
@@ -1405,6 +1417,13 @@ declare module '@tanstack/react-router' {
       path: '/segments'
       fullPath: '/admin/segments'
       preLoaderRoute: typeof AdminSegmentsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/share-adoption': {
+      id: '/admin/share-adoption'
+      path: '/share-adoption'
+      fullPath: '/admin/share-adoption'
+      preLoaderRoute: typeof AdminShareAdoptionRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/share-listings': {
@@ -1822,6 +1841,7 @@ interface AdminRouteChildren {
   AdminOperationsRoute: typeof AdminOperationsRoute
   AdminPropertySyncRoute: typeof AdminPropertySyncRoute
   AdminSegmentsRoute: typeof AdminSegmentsRoute
+  AdminShareAdoptionRoute: typeof AdminShareAdoptionRoute
   AdminShareListingsRoute: typeof AdminShareListingsRoute
   AdminTeamRoute: typeof AdminTeamRoute
   AdminTransactionsRoute: typeof AdminTransactionsRoute
@@ -1854,6 +1874,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminOperationsRoute: AdminOperationsRoute,
   AdminPropertySyncRoute: AdminPropertySyncRoute,
   AdminSegmentsRoute: AdminSegmentsRoute,
+  AdminShareAdoptionRoute: AdminShareAdoptionRoute,
   AdminShareListingsRoute: AdminShareListingsRoute,
   AdminTeamRoute: AdminTeamRoute,
   AdminTransactionsRoute: AdminTransactionsRoute,

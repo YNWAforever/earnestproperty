@@ -202,6 +202,11 @@ function AdminHome() {
               </Link>
             </Button>
           ) : null}
+          {canSeeTeam ? (
+            <Button asChild size="sm" variant="outline" className="h-11 lg:h-9">
+              <Link to="/admin/share-adoption">{ADMIN_TERMS.shareAdoption}</Link>
+            </Button>
+          ) : null}
           {roles.includes("agent") ? (
             <Button asChild size="sm" variant="outline" className="h-11 lg:h-9">
               <Link to="/admin/share-listings">分享樓盤</Link>

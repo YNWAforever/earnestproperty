@@ -25,6 +25,7 @@ export const ADMIN_TERMS = {
   websiteChat: "問樓助手",
   inbox: "WhatsApp 收件匣",
   shareResults: "分享成效",
+  shareAdoption: "主管採用板",
   myResults: "我的成效",
   shareEnquiries: "分享查詢",
   privateEnquiries: "私人查詢",

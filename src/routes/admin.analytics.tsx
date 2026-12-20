@@ -34,6 +34,7 @@ import { defaultAnalyticsDateRange, parseAnalyticsDateRange } from "@/lib/analyt
 import type { OperationalAnalyticsReport } from "@/lib/analytics/reporting";
 import { fetchShareAnalytics } from "@/lib/analytics/share-events-client";
 import type { ShareAnalyticsReport } from "@/lib/analytics/share-events";
+import { ADMIN_TERMS } from "@/lib/admin/glossary";
 function parsePerformanceSearch(search: Record<string, unknown>) {
   return parsePerformanceSearchInput(search, defaultAnalyticsDateRange());
 }
@@ -456,14 +457,19 @@ function AdminAnalyticsWorkspace() {
               </p>
             </section>
             <section aria-labelledby="analytics-sharing-title" className="space-y-3 border-t pt-6">
-              <div>
-                <h2 id="analytics-sharing-title" className="text-lg font-semibold">
-                  分享成效
-                </h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {report.range.start} 至 {report.range.end}
-                  。顯示各代理分享動作及由分享連結標記嘅查詢。
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 id="analytics-sharing-title" className="text-lg font-semibold">
+                    分享成效
+                  </h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {report.range.start} 至 {report.range.end}
+                    。顯示各代理分享動作及由分享連結標記嘅查詢。
+                  </p>
+                </div>
+                <Button asChild variant="outline" size="sm" className="h-11 lg:h-9">
+                  <Link to="/admin/share-adoption">{ADMIN_TERMS.shareAdoption}</Link>
+                </Button>
               </div>
               {shareError ? <AdminError message={shareError} /> : null}
               {shareLoading ? <Skeleton className="h-48 w-full" /> : null}

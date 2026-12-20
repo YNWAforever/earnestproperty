@@ -17,6 +17,7 @@ type ScopeFixture = {
     hold: string[];
     reads: string[];
     pendingReads: { name: string; release: () => void }[];
+    lastShareAdoptionRange?: { start: string; end: string };
   };
 };
 const changeScope = (page: Page, role: string, binding = "staff-a") =>
@@ -1623,6 +1624,129 @@ test("share results agent direct access cannot load the board", async ({ page })
   ).not.toContain("share-results");
 });
 
+test("supervisor adoption board separates metrics and filters Sales as coaching prompts", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/share-adoption", role: "manager", width: 390 });
+  await expect(page.getByRole("heading", { name: "主管採用板", exact: true })).toBeVisible();
+  const board = page.locator("[data-share-adoption]");
+  await expect(board).toContainText("唔係個人排名");
+  await expect(board).toContainText("已開通公開頁 2 · 未設定 1");
+  await expect(board).toContainText("有同事代分享 1 位");
+  await expect(board).toContainText("80%");
+  await expect(board).toContainText("4 / 5 宗");
+  const table = page.getByRole("table");
+  const rowHeaders = table.locator("tbody th");
+  await expect(rowHeaders).toHaveCount(3);
+  await expect(rowHeaders.nth(0)).toContainText("合成同事甲");
+  await expect(rowHeaders.nth(0)).toContainText("已開通");
+  await expect(rowHeaders.nth(1)).toContainText("合成同事乙");
+  await expect(rowHeaders.nth(1)).toContainText("未設定公開頁");
+  await expect(rowHeaders.nth(1)).toContainText("新加入");
+  await expect(rowHeaders.nth(2)).toContainText("合成同事丙");
+  await expect(rowHeaders.nth(0).getByRole("link", { name: "合成同事甲" })).toHaveAttribute(
+    "href",
+    "/admin/agents/20000000-0000-4000-8000-000000000001",
+  );
+  const rowA = table.locator("tbody tr").filter({ hasText: "合成同事甲" });
+  const cells = await rowA
+    .locator("td")
+    .evaluateAll((items) =>
+      items.map((item) => (item.textContent ?? "").replace(/\s+/g, " ").trim()),
+    );
+  expect(cells.slice(0, 9)).toEqual(["4", "1", "7", "2", "1", "3", "1", "0", "3"]);
+  expect(cells[9]).toContain("100%");
+  expect(cells[9]).toContain("3 / 3");
+  expect(cells[10]).toBe("0");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  );
+
+  const filters = page.getByRole("group", { name: "跟進篩選", exact: true });
+  await expect(filters.getByRole("button", { name: "全部", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await filters.getByRole("button", { name: "未設定公開頁", exact: true }).click();
+  await expect(rowHeaders).toHaveCount(1);
+  await expect(rowHeaders.first()).toContainText("合成同事乙");
+  await filters.getByRole("button", { name: "私人查詢未排下一步", exact: true }).click();
+  await expect(rowHeaders).toHaveCount(1);
+  await expect(rowHeaders.first()).toContainText("合成同事丙");
+  await filters.getByRole("button", { name: "逾期私人跟進", exact: true }).click();
+  await expect(rowHeaders).toHaveCount(1);
+  await expect(rowHeaders.first()).toContainText("合成同事丙");
+  await filters.getByRole("button", { name: "期內未見系統紀錄", exact: true }).click();
+  await expect(rowHeaders).toHaveCount(1);
+  await expect(rowHeaders.first()).toContainText("合成同事乙");
+  await filters.getByRole("button", { name: "全部", exact: true }).click();
+  const search = page.getByLabel("搜尋 Sales", { exact: true });
+  await search.fill("冇呢位同事");
+  await expect(table).toContainText("冇符合篩選嘅 Sales。");
+  await search.fill("synthetic-gamma");
+  await expect(rowHeaders).toHaveCount(1);
+  await expect(rowHeaders.first()).toContainText("合成同事丙");
+  await search.fill("");
+  await expect(rowHeaders).toHaveCount(3);
+});
+
+test("adoption board updates its date range and clears stale rows after a failed refresh", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/share-adoption", role: "manager" });
+  await page.getByLabel("開始日期", { exact: true }).fill("2026-10-01");
+  await page.getByLabel("結束日期", { exact: true }).fill("2026-10-15");
+  await page.getByRole("button", { name: "更新日期", exact: true }).click();
+  await expect(page).toHaveURL(/start=2026-10-01/);
+  await expect(page).toHaveURL(/end=2026-10-15/);
+  await expect(page.locator("[data-share-adoption]")).toContainText("2026-10-01 至 2026-10-15");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as ScopeFixture).adminLayoutReads.lastShareAdoptionRange,
+      ),
+    )
+    .toEqual({ start: "2026-10-01", end: "2026-10-15" });
+
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "error:share-adoption";
+  });
+  await page.getByRole("button", { name: "重新整理", exact: true }).click();
+  await expect(page.locator("[data-admin-body]")).toContainText(/失敗|未能/);
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as ScopeFixture).adminLayoutReads.mode = "normal";
+  });
+  await page.getByRole("button", { name: "重新整理", exact: true }).click();
+  await expect(page.getByRole("table")).toBeVisible();
+});
+
+test("adoption board agent direct access cannot load", async ({ page }) => {
+  await fixture.open(page, {
+    path: "/admin/share-adoption",
+    role: "agent",
+    state: "hold:share-adoption",
+  });
+  await expect(page.locator("[data-admin-body]")).toContainText("目前沒有此頁的存取權限");
+  expect(
+    await page.evaluate(() => (window as unknown as ScopeFixture).adminLayoutReads.reads),
+  ).not.toContain("share-adoption");
+});
+
+test("manager entry points link to the adoption board while agents do not see it", async ({
+  page,
+}) => {
+  for (const path of ["/admin", "/admin/analytics", "/admin/leads/share-results"]) {
+    await fixture.open(page, { path, role: "manager" });
+    await expect(page.getByRole("link", { name: "主管採用板", exact: true })).toHaveAttribute(
+      "href",
+      "/admin/share-adoption",
+    );
+  }
+  await fixture.open(page, { path: "/admin", role: "agent" });
+  await expect(page.getByRole("link", { name: "主管採用板", exact: true })).toHaveCount(0);
+});
+
 test("mobile navigation has a 44px touch target", async ({ page }) => {
   await fixture.open(page, { width: 390 });
   const trigger = page.getByRole("button", { name: "開啟後台選單" });
@@ -1664,6 +1788,7 @@ for (const [path, label] of [
   ["/admin/transactions", "成交列表"],
   ["/admin/estates", "屋苑清單"],
   ["/admin/blasts", "推廣活動清單"],
+  ["/admin/share-adoption", "主管採用板 Sales 列表"],
 ])
   test(`named table scroll region reaches the last column ${path}`, async ({ page }) => {
     await fixture.open(page, { path, width: 390 });
@@ -1730,6 +1855,7 @@ for (const path of [
   "/admin/leads",
   "/admin/leads/command-center",
   "/admin/leads/share-results",
+  "/admin/share-adoption",
   "/admin/whatsapp",
   "/admin/listings",
   "/admin/transactions",
@@ -1907,7 +2033,8 @@ const reviewedPaths = routeCases.filter(
   ({ route }) =>
     /^\/admin\/(agents|estates|transactions|cms|segments)(\/|$)/.test(route) ||
     route.endsWith("command-center") ||
-    route.endsWith("share-results"),
+    route.endsWith("share-results") ||
+    route.endsWith("share-adoption"),
 );
 for (const item of reviewedPaths)
   test(`SEC review viewer downgrade unmounts the private workspace ${item.path}`, async ({
@@ -1958,6 +2085,7 @@ for (const path of ["/admin/agents/new", "/admin/agents/20000000-0000-4000-8000-
 for (const [path, readName, privateText] of [
   ["/admin/leads/command-center", "command-center", "合成跟進客戶"],
   ["/admin/leads/share-results", "share-results", "合成同事甲"],
+  ["/admin/share-adoption", "share-adoption", "合成同事甲"],
   ["/admin/cms", "page", "合成屋苑"],
   ["/admin/agents", "agent-profiles", "合成代理甲"],
   ["/admin/estates", "page", "合成屋苑"],

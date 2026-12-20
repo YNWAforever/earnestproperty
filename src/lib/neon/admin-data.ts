@@ -4,6 +4,8 @@ import {
   type SalesResultsData,
   type ShareResultsPeriod,
 } from "../admin/share-results";
+import { parseAnalyticsDateRange, type AnalyticsDateRange } from "../analytics/reporting";
+import type { ShareAdoptionBoardData } from "../analytics/share-adoption";
 import {
   parseAdminPageInput,
   type AdminPageInput,
@@ -707,6 +709,22 @@ const fetchShareResultsServer = createServerFn({ method: "GET" })
 export async function fetchShareResults(options: { data: { period: ShareResultsPeriod } }) {
   return callStaffServerFn(async () =>
     fetchShareResultsServer(await withStaffAuthHeaders(options)),
+  );
+}
+
+const fetchShareAdoptionBoardServer = createServerFn({ method: "GET" })
+  .inputValidator((data: unknown) => parseAnalyticsDateRange(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager"]);
+    const server = await import("../analytics/share-adoption.server");
+    return server.getShareAdoptionBoard(data, staff);
+  });
+
+export async function fetchShareAdoptionBoard(
+  range: AnalyticsDateRange,
+): Promise<ShareAdoptionBoardData> {
+  return callStaffServerFn(async () =>
+    fetchShareAdoptionBoardServer(await withStaffAuthHeaders({ data: range })),
   );
 }
 
