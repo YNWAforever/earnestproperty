@@ -6,12 +6,13 @@ import ts from "typescript";
 // Exercise the actual loader and head without a database or browser. The
 // search results and published estate list are the only external inputs.
 const source = readFileSync(new URL("./listings.tsx", import.meta.url), "utf8");
-const loaderStart = source.indexOf("  loader: async ({ deps }) => {");
+const loaderSignature = "  loader: async ({ deps, context }) => {";
+const loaderStart = source.indexOf(loaderSignature);
 const headStart = source.indexOf("  head: ({ loaderData }) => {");
 const headEnd = source.indexOf("  pendingComponent:", headStart);
 assert.ok(loaderStart >= 0 && headStart > loaderStart && headEnd > headStart);
 const loaderBody = source
-  .slice(loaderStart + "  loader: async ({ deps }) => {".length, headStart)
+  .slice(loaderStart + loaderSignature.length, headStart)
   .replace(/\n  },\s*$/, "");
 const headBody = source
   .slice(headStart + "  head: ({ loaderData }) => {".length, headEnd)
@@ -32,7 +33,7 @@ function routeFunctions(results, recorded) {
     const sanitizeListingText = (text) => text;
     const resolveWhatsappLinks = async () => ({ actions: [] });
     const resolveWebsiteActions = () => ({ actions: [] });
-    exports.loader = async function({ deps }) { ${loaderBody} };
+    exports.loader = async function({ deps, context = {} }) { ${loaderBody} };
     exports.head = function({ loaderData }) { ${headBody} };
   `;
   const js = ts.transpileModule(snippet, {
