@@ -141,7 +141,7 @@ function chip(label, x, y) {
   };
 }
 
-function qrCard(shareUrl, x, y) {
+function qrCard(shareUrl, x, y, caption = "掃描即睇樓盤", subcaption = "直接 WhatsApp 查詢") {
   const qr = buildQrPath(shareUrl);
   const qrSize = 190;
   const scale = qrSize / qr.gridSize;
@@ -150,8 +150,8 @@ function qrCard(shareUrl, x, y) {
     `<g transform="translate(${x + 28} ${y + 24}) scale(${scale.toFixed(6)})" shape-rendering="crispEdges">`,
     `<path d="${qr.path}" fill="${BRAND_DEEP}"/>`,
     "</g>",
-    `<text x="${x + 123}" y="${y + 252}" text-anchor="middle" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="${BRAND_DEEP}">掃描即睇樓盤</text>`,
-    `<text x="${x + 123}" y="${y + 284}" text-anchor="middle" font-family="${FONT_STACK}" font-size="16" fill="${MUTED}">直接 WhatsApp 查詢</text>`,
+    `<text x="${x + 123}" y="${y + 252}" text-anchor="middle" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="${BRAND_DEEP}">${escapeXml(caption)}</text>`,
+    `<text x="${x + 123}" y="${y + 284}" text-anchor="middle" font-family="${FONT_STACK}" font-size="16" fill="${MUTED}">${escapeXml(subcaption)}</text>`,
   ].join("");
 }
 
@@ -262,6 +262,90 @@ export function buildSharePosterSvg(input) {
       : "",
     `<text x="204" y="1168" font-family="${FONT_STACK}" font-size="19" fill="${MUTED}">樓盤資料由${escapeXml(companyName)}提供</text>`,
     qrCard(shareUrl, 770, 972),
+    `<text x="64" y="1316" font-family="${FONT_STACK}" font-size="17" fill="${MUTED}">${escapeXml(companyName)} · 牌照 C-${escapeXml(companyLicence.replace(/^C-/i, ""))}</text>`,
+    "</svg>",
+  ]
+    .filter(Boolean)
+    .join("");
+}
+
+/**
+ * Self-contained personal Sales website poster. The QR points at the public
+ * agent hub, which sets the 30-day referral cookie and keeps this Sales on
+ * every company listing the visitor browses next.
+ */
+export function buildAgentHubPosterSvg(input) {
+  const shareUrl = trimmedString(input?.shareUrl);
+  if (!shareUrl) throw new Error("buildAgentHubPosterSvg requires a share URL.");
+  const agentName = trimmedString(input?.agentName) || "晉誠地產代理";
+  const agentBranch = trimmedString(input?.agentBranch);
+  const agentLicence = trimmedString(input?.agentLicence);
+  const agentPhone = trimmedString(input?.agentPhone);
+  const agentWhatsapp = trimmedString(input?.agentWhatsapp);
+  const agentContact = agentWhatsapp || agentPhone;
+  const contactLabel = agentContact
+    ? agentWhatsapp
+      ? `WhatsApp ${agentWhatsapp}`
+      : `電話 ${agentPhone}`
+    : "歡迎直接查詢";
+  const agentMeta = [agentBranch, agentLicence ? `牌照 ${agentLicence}` : null]
+    .filter(Boolean)
+    .join(" · ");
+  const avatarImage = dataImage(input?.agentAvatarDataUrl);
+  const companyName = trimmedString(input?.companyName) || "晉誠地產";
+  const companyLicence = trimmedString(input?.companyLicence) || "C-018613";
+  const nameLines = wrapSharePosterText(agentName, { maxUnits: 16, maxLines: 1 });
+  const nameText = nameLines[0] || agentName;
+  const initial = Array.from(agentName)[0] || "經";
+  const features = [
+    { title: "全公司樓盤", detail: "出售・出租一目了然" },
+    { title: "最新及筍盤", detail: "精選推介定時更新" },
+    { title: "專人跟進", detail: "由代理直接聯絡" },
+  ];
+  const avatar = avatarImage
+    ? `<image href="${escapeXml(avatarImage)}" x="436" y="196" width="208" height="208" preserveAspectRatio="xMidYMid slice" clip-path="url(#hub-avatar-clip)"/>`
+    : [
+        `<circle cx="540" cy="300" r="104" fill="${BRAND_TINT}"/>`,
+        `<text x="540" y="330" text-anchor="middle" font-family="${FONT_STACK}" font-size="92" font-weight="800" fill="${BRAND_GREEN}">${escapeXml(initial)}</text>`,
+      ].join("");
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${SHARE_POSTER_WIDTH}" height="${SHARE_POSTER_HEIGHT}" viewBox="0 0 ${SHARE_POSTER_WIDTH} ${SHARE_POSTER_HEIGHT}" role="img" aria-label="${escapeXml(`${agentName} 個人樓盤網站海報`)}">`,
+    "<defs>",
+    `<clipPath id="hub-avatar-clip"><circle cx="540" cy="300" r="104"/></clipPath>`,
+    `<linearGradient id="hub-hero-gradient" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${BRAND_GREEN}"/><stop offset="1" stop-color="${BRAND_DEEP}"/></linearGradient>`,
+    "</defs>",
+    `<rect width="${SHARE_POSTER_WIDTH}" height="${SHARE_POSTER_HEIGHT}" fill="${SURFACE}"/>`,
+    `<rect width="${SHARE_POSTER_WIDTH}" height="116" fill="${BRAND_DEEP}"/>`,
+    `<text x="64" y="58" font-family="${FONT_STACK}" font-size="34" font-weight="800" fill="#FFFFFF">${escapeXml(companyName)}</text>`,
+    `<text x="64" y="88" font-family="${FONT_STACK}" font-size="17" letter-spacing="1.5" fill="#BFE3CF">EARNEST PROPERTY · 深井・汀九・青山公路</text>`,
+    `<text x="1016" y="58" text-anchor="end" font-family="${FONT_STACK}" font-size="20" font-weight="600" fill="#FFFFFF">持牌地產代理</text>`,
+    `<text x="1016" y="86" text-anchor="end" font-family="${FONT_STACK}" font-size="17" fill="#BFE3CF">C-${escapeXml(companyLicence.replace(/^C-/i, ""))}</text>`,
+    `<rect x="64" y="150" width="952" height="454" rx="32" fill="url(#hub-hero-gradient)"/>`,
+    `<rect x="830" y="178" width="154" height="48" rx="24" fill="#FFFFFF" fill-opacity="0.16"/>`,
+    `<text x="907" y="210" text-anchor="middle" font-family="${FONT_STACK}" font-size="20" font-weight="700" fill="#FFFFFF">個人樓盤網站</text>`,
+    avatar,
+    `<text x="540" y="462" text-anchor="middle" font-family="${FONT_STACK}" font-size="64" font-weight="800" fill="#FFFFFF">${escapeXml(nameText)}</text>`,
+    agentMeta
+      ? `<text x="540" y="506" text-anchor="middle" font-family="${FONT_STACK}" font-size="25" fill="#DDF2E5">${escapeXml(wrapSharePosterText(agentMeta, { maxUnits: 34, maxLines: 1 })[0] || agentMeta)}</text>`
+      : "",
+    `<text x="540" y="558" text-anchor="middle" font-family="${FONT_STACK}" font-size="24" fill="#FFFFFF">為你推薦全公司最新樓盤、筍盤及租盤</text>`,
+    ...features.map((feature, index) => {
+      const x = 64 + index * 328;
+      return [
+        `<rect x="${x}" y="648" width="296" height="154" rx="24" fill="#FFFFFF" stroke="${BORDER}" stroke-width="2"/>`,
+        `<rect x="${x + 24}" y="674" width="38" height="38" rx="19" fill="${BRAND_TINT}"/>`,
+        `<text x="${x + 43}" y="701" text-anchor="middle" font-family="${FONT_STACK}" font-size="21" font-weight="800" fill="${BRAND_GREEN}">${index + 1}</text>`,
+        `<text x="${x + 24}" y="748" font-family="${FONT_STACK}" font-size="29" font-weight="800" fill="${BRAND_DEEP}">${escapeXml(feature.title)}</text>`,
+        `<text x="${x + 24}" y="782" font-family="${FONT_STACK}" font-size="19" fill="${MUTED}">${escapeXml(feature.detail)}</text>`,
+      ].join("");
+    }),
+    `<text x="64" y="918" font-family="${FONT_STACK}" font-size="40" font-weight="800" fill="${BRAND_DEEP}">想搵樓？直接搵我。</text>`,
+    `<text x="64" y="976" font-family="${FONT_STACK}" font-size="27" font-weight="700" fill="${BRAND_GREEN}">${escapeXml(wrapSharePosterText(contactLabel, { maxUnits: 30, maxLines: 1 })[0] || contactLabel)}</text>`,
+    `<text x="64" y="1034" font-family="${FONT_STACK}" font-size="24" fill="${MUTED}">撳連結或掃描 QR Code</text>`,
+    `<text x="64" y="1076" font-family="${FONT_STACK}" font-size="24" fill="${MUTED}">瀏覽全公司樓盤，全程由我為你推薦</text>`,
+    qrCard(shareUrl, 770, 850, "掃描開啟個人網站", "由代理全程跟進"),
+    `<text x="64" y="1244" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="${BRAND_DEEP}">${escapeXml(companyName)} · ${escapeXml(nameText)}</text>`,
     `<text x="64" y="1316" font-family="${FONT_STACK}" font-size="17" fill="${MUTED}">${escapeXml(companyName)} · 牌照 C-${escapeXml(companyLicence.replace(/^C-/i, ""))}</text>`,
     "</svg>",
   ]

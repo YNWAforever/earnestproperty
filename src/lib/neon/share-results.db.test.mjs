@@ -18,6 +18,8 @@ const BASE = [
   "20261218130000_crm_lead_closed_won_at.sql",
   "20261219090000_crm_private_enquiries.sql",
   "20261219100000_crm_private_enquiry_workflows.sql",
+  "20261216120000_share_events.sql",
+  "20261220120000_share_referral_events.sql",
 ].map(sql);
 const SHIM = `
 ALTER TABLE properties ADD COLUMN IF NOT EXISTS source_authority text;
@@ -473,6 +475,59 @@ test("Sales personal results separate self-reported credit, current follow-up wo
       viewings: 0,
       closedWon: 0,
       pendingFollowUps: 1,
+    });
+  });
+});
+
+test("Sales personal website metrics separate share actions, opens and contact clicks by period and owner", async () => {
+  await withDb(async () => {
+    const salesA = await addStaff({ nameZh: "網站甲" });
+    const salesB = await addStaff({ nameZh: "網站乙" });
+    const actorA = actorFor(salesA, ["agent"]);
+    const actorB = actorFor(salesB, ["agent"]);
+    await run(
+      `INSERT INTO share_events(actor_staff_id, agent_staff_id, entity_type, channel, listing_no, item_count, occurred_at)
+       VALUES ($1,$1,'listing','copy','A1',1,now()),
+              ($1,$1,'agent_hub','whatsapp',NULL,0,now()),
+              ($1,$1,'agent_hub','copy',NULL,0,${WEEK_START} - interval '1 second'),
+              ($1,$1,'agent_hub','copy',NULL,0,${MONTH_START} - interval '1 second'),
+              ($2,$2,'agent_hub','copy',NULL,0,now())`,
+      [salesA, salesB],
+    );
+    await run(
+      `INSERT INTO share_referral_events(agent_staff_id, event_type, entity_type, listing_no, occurred_at)
+       VALUES ($1,'link_open','agent_hub',NULL,now()),
+              ($1,'link_open','listing','A1',now()),
+              ($1,'whatsapp_click','agent_hub',NULL,now()),
+              ($1,'phone_click','listing','A1',now()),
+              ($1,'link_open','agent_hub',NULL,${WEEK_START} - interval '1 second'),
+              ($1,'link_open','agent_hub',NULL,${MONTH_START} - interval '1 second'),
+              ($2,'link_open','agent_hub',NULL,now())`,
+      [salesA, salesB],
+    );
+    assert.deepEqual((await adminData.getMySalesResults("week", actorA)).website, {
+      shareActions: 2,
+      linkOpens: 2,
+      whatsappClicks: 1,
+      phoneClicks: 1,
+    });
+    assert.deepEqual((await adminData.getMySalesResults("month", actorA)).website, {
+      shareActions: 3,
+      linkOpens: 3,
+      whatsappClicks: 1,
+      phoneClicks: 1,
+    });
+    assert.deepEqual((await adminData.getMySalesResults("all", actorA)).website, {
+      shareActions: 4,
+      linkOpens: 4,
+      whatsappClicks: 1,
+      phoneClicks: 1,
+    });
+    assert.deepEqual((await adminData.getMySalesResults("all", actorB)).website, {
+      shareActions: 1,
+      linkOpens: 1,
+      whatsappClicks: 0,
+      phoneClicks: 0,
     });
   });
 });

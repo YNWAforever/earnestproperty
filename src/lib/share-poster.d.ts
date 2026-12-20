@@ -43,3 +43,15 @@ export function buildShareQrSvg(
   },
 ): string;
 export function buildSharePosterSvg(input: SharePosterInput): string;
+export type AgentHubPosterInput = {
+  shareUrl: string;
+  agentName?: string | null;
+  agentBranch?: string | null;
+  agentLicence?: string | null;
+  agentPhone?: string | null;
+  agentWhatsapp?: string | null;
+  agentAvatarDataUrl?: string | null;
+  companyName?: string | null;
+  companyLicence?: string | null;
+};
+export function buildAgentHubPosterSvg(input: AgentHubPosterInput): string;

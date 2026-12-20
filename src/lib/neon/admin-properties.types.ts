@@ -67,6 +67,9 @@ export const propertyGroupFiltersSchema = z
     deal: z.enum(["all", "sale", "rent"]).optional(),
     estateId: z.string().uuid().optional(),
     agentId: z.string().uuid().optional(),
+    /** Company-wide share inventory filters. Accepted by management reads but applied there too. */
+    assigned: z.enum(["all", "own"]).optional(),
+    hasVideo: z.boolean().optional(),
     sort: z
       .enum(["updated", "propertyNo", "estate", "area", "salePrice", "rentPrice"])
       .default("updated"),

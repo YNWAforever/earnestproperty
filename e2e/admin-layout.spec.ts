@@ -515,8 +515,10 @@ for (const width of [320, 1440]) {
           ),
         );
     const privateHeading = "私人查詢（Sales 手動記錄）";
+    const websiteHeading = "我的個人網站";
     const verifiedHeading = "系統驗證分享";
     await expect(page.getByRole("heading", { name: privateHeading, exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: websiteHeading, exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: verifiedHeading, exact: true })).toBeVisible();
     expect(await metrics(privateHeading)).toEqual({
       私人查詢: "2",
@@ -529,6 +531,17 @@ for (const width of [320, 1440]) {
       已約睇樓: "1",
       已成交: "0",
     });
+    expect(await metrics(websiteHeading)).toEqual({
+      分享動作: "4",
+      連結開啟: "7",
+      "WhatsApp 點擊": "2",
+      電話點擊: "1",
+    });
+    await expect(
+      page
+        .getByRole("region", { name: websiteHeading, exact: true })
+        .getByRole("link", { name: "分享樓盤", exact: true }),
+    ).toHaveAttribute("href", "/admin/share-listings");
     await expect(page.getByRole("table")).toHaveCount(0);
     await expect(page.getByText(/合成同事甲|合成同事乙/)).toHaveCount(0);
     const periods = page.getByRole("group", { name: "成效期間", exact: true });
@@ -548,6 +561,12 @@ for (const width of [320, 1440]) {
       分享查詢: "6",
       已約睇樓: "4",
       已成交: "2",
+    });
+    expect(await metrics(websiteHeading)).toEqual({
+      分享動作: "31",
+      連結開啟: "52",
+      "WhatsApp 點擊": "14",
+      電話點擊: "5",
     });
     await page.reload();
     await expect(periods.getByRole("button", { name: "累計", exact: true })).toHaveAttribute(
@@ -1353,6 +1372,17 @@ for (const width of [390, 1440]) {
       "href",
       /text=.*agents%2Falice/,
     );
+    await website.getByRole("button", { name: "海報 / QR", exact: true }).click();
+    const posterDialog = page.locator("[data-website-poster-dialog]");
+    await expect(posterDialog).toBeVisible();
+    await expect(posterDialog.locator("[data-website-poster-image]")).toHaveAttribute(
+      "width",
+      "1080",
+    );
+    await expect(posterDialog.getByRole("button", { name: "下載海報 PNG" })).toBeVisible();
+    await expect(posterDialog.getByRole("button", { name: "下載 QR Code" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(posterDialog).toHaveCount(0);
     await expect(page.locator("[data-share-inventory-row]")).toHaveCount(30);
     const first = page.locator("[data-share-inventory-row]").first();
     await expect(first.locator("[data-agent-share-link]")).toHaveAttribute(
@@ -1364,6 +1394,15 @@ for (const width of [390, 1440]) {
       /agent=alice&via=whatsapp/,
     );
     await expect(first.getByText("由 Alice 為你推薦", { exact: false })).toHaveCount(0);
+    await page.getByLabel("負責範圍", { exact: true }).selectOption("own");
+    await expect(page.locator("[data-share-inventory-row]")).toHaveCount(5);
+    await page.getByLabel("影片篩選", { exact: true }).selectOption("video");
+    await expect(page.locator("[data-share-inventory-row]")).toHaveCount(0);
+    await expect(page.getByText("沒有吻合的公開樓盤，請調整搜尋。", { exact: true })).toBeVisible();
+    await page.getByLabel("分享樓盤排序", { exact: true }).selectOption("salePriceAsc");
+    await page.getByRole("button", { name: "重設篩選", exact: true }).click();
+    await expect(page.getByLabel("分享樓盤排序", { exact: true })).toHaveValue("updated");
+    await expect(page.locator("[data-share-inventory-row]")).toHaveCount(30);
     await page.getByRole("checkbox", { name: "選擇分享 A000001", exact: true }).check();
     await expect(page.locator("[data-admin-shortlist]")).toContainText("已選嘅 1 個公開樓盤");
     await page.getByRole("button", { name: "分享已選清單（1）", exact: true }).click();

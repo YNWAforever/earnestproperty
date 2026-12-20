@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronDown, RefreshCw } from "lucide-react";
 
@@ -48,9 +48,11 @@ function ResultGrid({
   headingId,
   heading,
   items,
+  action,
 }: {
   headingId: string;
   heading: string;
+  action?: ReactNode;
   items: {
     label: string;
     value: number;
@@ -65,9 +67,12 @@ function ResultGrid({
         : "grid-cols-2";
   return (
     <section aria-labelledby={headingId} className="space-y-3">
-      <h2 id={headingId} className="text-base font-semibold">
-        {heading}
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id={headingId} className="text-base font-semibold">
+          {heading}
+        </h2>
+        {action}
+      </div>
       <dl className={`grid gap-3 ${columns}`}>
         {items.map((item) => (
           <div key={item.label} className="rounded-lg border bg-card p-3 sm:p-4">
@@ -240,6 +245,21 @@ function MyResults({ identity }: { identity: string }) {
             <MyPrivateFollowUps isCurrent={isWorkspaceCurrent} onChanged={() => void refresh()} />
           ) : null}
           <MyPrivateRequests isCurrent={isWorkspaceCurrent} />
+          <ResultGrid
+            headingId="my-website-results-heading"
+            heading="我的個人網站"
+            action={
+              <Button asChild variant="outline" size="sm" className="h-11 lg:h-9">
+                <Link to="/admin/share-listings">分享樓盤</Link>
+              </Button>
+            }
+            items={[
+              { label: "分享動作", value: data.website.shareActions },
+              { label: "連結開啟", value: data.website.linkOpens },
+              { label: "WhatsApp 點擊", value: data.website.whatsappClicks },
+              { label: "電話點擊", value: data.website.phoneClicks },
+            ]}
+          />
           <ResultGrid
             headingId="my-verified-results-heading"
             heading="系統驗證分享"

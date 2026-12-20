@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildQrPath,
+  buildAgentHubPosterSvg,
   buildSharePosterSvg,
   buildShareQrSvg,
   SHARE_POSTER_HEIGHT,
@@ -70,4 +71,38 @@ test("poster escapes user-controlled text and refuses external image URLs", () =
   assert.match(svg, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(svg, /evil\.example/);
   assert.match(svg, /data:image\/png;base64,iVBORw0KGgo=/);
+});
+
+test("personal website poster includes the Sales identity and hub QR", () => {
+  const svg = buildAgentHubPosterSvg({
+    shareUrl: "https://www.earnestproperty.com/agents/dickson-wong",
+    agentName: "王德誠",
+    agentBranch: "海韻分行",
+    agentLicence: "S-071612",
+    agentWhatsapp: "91234567",
+    agentAvatarDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+  });
+  assert.match(svg, new RegExp(`width="${SHARE_POSTER_WIDTH}" height="${SHARE_POSTER_HEIGHT}"`));
+  assert.match(svg, /王德誠/);
+  assert.match(svg, /海韻分行/);
+  assert.match(svg, /WhatsApp 91234567/);
+  assert.match(svg, /全公司樓盤/);
+  assert.match(svg, /為你推薦全公司最新樓盤、筍盤及租盤/);
+  assert.match(svg, /掃描開啟個人網站/);
+  assert.match(svg, /data:image\/png;base64,iVBORw0KGgo=/);
+  assert.match(svg, /<path d="M/);
+  assert.throws(() => buildAgentHubPosterSvg({ shareUrl: "" }));
+});
+
+test("personal website poster escapes agent-controlled text and rejects external avatars", () => {
+  const svg = buildAgentHubPosterSvg({
+    shareUrl: "https://example.com/agents/test",
+    agentName: '<script>alert("x")</script>',
+    agentBranch: "A&B",
+    agentAvatarDataUrl: "https://evil.example/tracker.jpg",
+  });
+  assert.doesNotMatch(svg, /<script>/);
+  assert.match(svg, /&lt;script&gt;/);
+  assert.match(svg, /A&amp;B/);
+  assert.doesNotMatch(svg, /evil\.example/);
 });

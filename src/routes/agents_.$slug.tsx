@@ -17,7 +17,7 @@ import type { NeonBranchRecord, NeonPublicAgentProfile } from "@/lib/neon/public
 import { agentBranchName, agentContactNote, resolveAgentContact } from "@/lib/agent-directory";
 import { toTelHref, toWhatsAppHref } from "@/lib/contact-links";
 import { buildAgentHubShareMessage, buildAgentHubUrl } from "@/lib/property-share.js";
-import { fetchListingsForAgent, type ListingRow } from "@/lib/queries";
+import { fetchListingsForAgent, searchListings, type ListingRow } from "@/lib/queries";
 import { agentPersonSchema, jsonLdScript } from "@/lib/schema";
 import { buildContext, track, useTrackPageView } from "@/lib/analytics/events";
 
@@ -25,14 +25,23 @@ export const Route = createFileRoute("/agents_/$slug")({
   loader: async ({ params }) => {
     const profile = await fetchNeonPublicAgentProfileBySlug({ data: { slug: params.slug } });
     if (!profile) throw notFound();
-    const [listings, branches] = await Promise.all([
+    const [listings, branches, companyListings] = await Promise.all([
       fetchListingsForAgent(profile.id, 24).catch(() => []),
       // Non-essential: a Neon blip here shouldn't 404/error the whole
       // profile -- it degrades to the free-text `branch` fallback, exactly
       // like today, rather than failing the page.
       fetchNeonBranches().catch(() => [] as NeonBranchRecord[]),
+      searchListings({ deal: "all", sort: "newest", page: 1, pageSize: 3 }).catch(() => ({
+        rows: [] as ListingRow[],
+        total: 0,
+      })),
     ]);
-    return { profile: profile as NeonPublicAgentProfile, listings, branches };
+    return {
+      profile: profile as NeonPublicAgentProfile,
+      listings,
+      companyListings,
+      branches,
+    };
   },
   head: ({ loaderData }) => {
     const profile = loaderData?.profile;
@@ -80,7 +89,7 @@ export const Route = createFileRoute("/agents_/$slug")({
 });
 
 function AgentProfilePage() {
-  const { profile, listings, branches } = Route.useLoaderData();
+  const { profile, listings, companyListings, branches } = Route.useLoaderData();
   const name = profile.name_zh || profile.name_en || "晉誠地產代理";
   // See agents.tsx: defaulting to the first configured branch printed 麗都分行 on
   // agents based elsewhere. A missing branch renders nothing rather than a wrong one.
@@ -262,6 +271,56 @@ function AgentProfilePage() {
             </div>
           </section>
         ) : null}
+
+        <section
+          data-personal-company-listings
+          aria-labelledby="personal-company-listings-heading"
+          className="border-t py-8"
+        >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="text-sm font-semibold text-primary">全公司最新樓盤</p>
+              <h2 id="personal-company-listings-heading" className="mt-1 text-2xl font-semibold">
+                {name} 為你推薦的最新放盤
+              </h2>
+              <p className="mt-2 text-sm text-muted-foreground">
+                全公司出售及出租放盤，全程由 {name} 為你推薦。
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild variant="outline" size="sm">
+                <Link to="/listings" search={{ deal: "all", page: 1 }}>
+                  最新放盤
+                </Link>
+              </Button>
+              <Button asChild variant="outline" size="sm">
+                <Link to="/" hash="homepage-promo-listings">
+                  筍盤推介
+                </Link>
+              </Button>
+              <Button asChild variant="outline" size="sm">
+                <Link to="/listings" search={{ deal: "rent", page: 1 }}>
+                  全部租盤
+                </Link>
+              </Button>
+            </div>
+          </div>
+          {companyListings.rows.length > 0 ? (
+            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {companyListings.rows.map((listing) => (
+                <AgentListingCard
+                  key={listing.id}
+                  listing={listing}
+                  agentSlug={profile.public_slug}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="mt-4 text-sm text-muted-foreground">
+              暫時未能載入最新樓盤，可按上方「最新放盤」瀏覽全公司樓盤。
+            </p>
+          )}
+        </section>
 
         <section className="py-8">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-5">

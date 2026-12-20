@@ -82,6 +82,12 @@ function buildPropertyGroupsQuery(
     conditions.push(`p.deal_type::text=${param(filters.deal)}`);
   if (filters.estateId) conditions.push(`p.estate_id=${param(filters.estateId)}::uuid`);
   if (filters.agentId) conditions.push(`p.agent_id=${param(filters.agentId)}::uuid`);
+  if (shareInventory && filters.assigned === "own") {
+    conditions.push("p.agent_id=$1::uuid");
+  }
+  if (shareInventory && filters.hasVideo === true) {
+    conditions.push("p.video_url ~ '[^[:space:]]'");
+  }
   if (filters.q?.trim()) {
     const q = param(`%${filters.q.trim().replace(/[\\%_]/g, "\\$&")}%`);
     conditions.push(

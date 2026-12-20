@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, ExternalLink, MessageCircle, Share2 } from "lucide-react";
+import { Check, Copy, ExternalLink, MessageCircle, QrCode, Share2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { AgentWebsitePosterDialog } from "./AgentWebsitePosterDialog";
 import { SITE_URL } from "@/content/seo";
 import { resolveShareAgent } from "@/lib/admin/agent-share-profile";
 import { writeToClipboard } from "@/lib/clipboard";
@@ -32,6 +33,7 @@ export function AgentWebsiteShareButton({
 }) {
   const { effectiveAgent } = resolveShareAgent(context, null);
   const [copied, setCopied] = useState(false);
+  const [posterOpen, setPosterOpen] = useState(false);
   const [nativeAvailable, setNativeAvailable] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -61,7 +63,7 @@ export function AgentWebsiteShareButton({
       : "";
   const whatsappHref = url ? `https://wa.me/?text=${encodeURIComponent(message)}` : null;
 
-  function record(channel: "copy" | "whatsapp" | "native") {
+  function record(channel: "copy" | "whatsapp" | "native" | "poster" | "print" | "qr") {
     if (!effectiveAgent) return;
     void import("@/lib/analytics/share-events-client")
       .then(({ recordShareEvent }) =>
@@ -143,6 +145,18 @@ export function AgentWebsiteShareButton({
               )}
               {copied ? "已複製" : "複製個人網站連結"}
             </Button>
+            {url ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-agent-website-poster
+                onClick={() => setPosterOpen(true)}
+              >
+                <QrCode className="size-4" aria-hidden="true" />
+                海報 / QR
+              </Button>
+            ) : null}
             {nativeAvailable ? (
               <Button type="button" variant="outline" size="sm" onClick={() => void nativeShare()}>
                 <Share2 className="size-4" aria-hidden="true" />
@@ -169,6 +183,21 @@ export function AgentWebsiteShareButton({
           ) : null}
         </>
       )}
+      {url && effectiveAgent ? (
+        <AgentWebsitePosterDialog
+          open={posterOpen}
+          onOpenChange={setPosterOpen}
+          shareUrl={url}
+          agentName={name}
+          agentSlug={slug}
+          agentBranch={effectiveAgent.branch}
+          agentLicence={effectiveAgent.licence_no}
+          agentPhone={effectiveAgent.phone}
+          agentWhatsapp={effectiveAgent.whatsapp}
+          agentAvatarUrl={effectiveAgent.avatar_url}
+          onAction={record}
+        />
+      ) : null}
     </section>
   );
 }
