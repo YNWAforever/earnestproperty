@@ -35,7 +35,7 @@ test("share inventory forces live public groups for Sales without widening edit 
     { status: "offline", publication: "all", deal: "all" },
     actor,
   );
-  assert.match(inventory.statement, /WHERE true, versions AS/);
+  assert.match(inventory.statement, /WHERE true\s*\)/);
   assert.match(inventory.statement, /p\.status::text=\$2/);
   assert.match(inventory.statement, /NOT p\.unlinked/);
   assert.equal(inventory.params[0], actor.staffId);

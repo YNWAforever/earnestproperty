@@ -484,7 +484,12 @@ test("ListingCard and ListingCardRow omit freshness stamps and raw update copy",
 test("both card layouts get a share button reusing lib/share.ts's shareUrl (the exact mechanism property.$listingNo.tsx already used)", () => {
   assert.match(source, /from "@\/lib\/share"/);
   assert.match(source, /function handleCardShare\(/);
-  assert.match(source, /void shareUrl\(title, `\${SITE_URL}\/property\/\${listingNo}`\);/);
+  assert.match(
+    source,
+    /function handleCardShare\(title: string, listingNo: string, agentSlug\?: string \| null\)/,
+  );
+  assert.match(source, /buildPropertyShareUrl\(\{ siteUrl: SITE_URL, listingNo, agentSlug \}\)/);
+  assert.match(source, /void shareUrl\(title, url\);/);
 
   const cardBody = source.slice(
     source.indexOf("function ListingCard("),
@@ -500,17 +505,15 @@ test("both card layouts get a share button reusing lib/share.ts's shareUrl (the 
   ]) {
     assert.match(
       body,
-      /onClick={\(\) => handleCardShare\(safeTitle, publicPropertyNo\(p\)\)}/,
-      `expected ${name} to wire a share button to handleCardShare`,
+      /normalizeAgentShareParam\(referralAgent\?\.public_slug \?\? referralAgent\?\.id\)/,
     );
+    assert.match(body, /handleCardShare\(\s*safeTitle,\s*publicPropertyNo\(p\),/);
     // The share <button> must be a SIBLING of <Link>, not nested inside it
     // -- a <button> inside an <a> is invalid HTML and would leave a screen
     // reader unable to tell which element a click activates. Proven here by
     // checking the button's onClick appears AFTER the matching </Link>.
     const linkCloseIndex = body.indexOf("</Link>");
-    const buttonIndex = body.indexOf(
-      "onClick={() => handleCardShare(safeTitle, publicPropertyNo(p))}",
-    );
+    const buttonIndex = body.indexOf("handleCardShare(");
     assert.ok(linkCloseIndex !== -1, `expected ${name} to render a <Link>`);
     assert.ok(
       buttonIndex > linkCloseIndex,
