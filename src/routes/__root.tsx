@@ -36,6 +36,7 @@ import { isNotFound, notFoundHead } from "@/lib/not-found-head";
 import { jsonLdScript, organizationSchema } from "@/lib/schema";
 import { resolvePublicReferralProfile } from "@/lib/public-referral";
 import type { NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
+import { PublicReferralContext } from "@/hooks/use-public-referral";
 
 function NotFoundComponent() {
   return (
@@ -170,7 +171,7 @@ function RootComponent() {
     !location.pathname.startsWith("/property/");
 
   const content = (
-    <>
+    <PublicReferralContext.Provider value={referralAgent}>
       {/* Whenever a mobile bottom bar is in the DOM (the generic sticky bar, or the
           property page's own), the page reserves exactly its height below lg and the
           launcher docks into its right slot (mobile-action-bar.ts). Without that, the
@@ -202,7 +203,7 @@ function RootComponent() {
       {!isAnalyticsPrivatePath(location.pathname) ? (
         <Toaster position="top-center" richColors />
       ) : null}
-    </>
+    </PublicReferralContext.Provider>
   );
   return isAnalyticsPrivatePath(location.pathname) ? (
     <Suspense fallback={<main aria-busy="true">載入中…</main>}>
