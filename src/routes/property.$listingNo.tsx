@@ -356,6 +356,7 @@ function PropertyPage() {
   };
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
+  const referralPreview = Route.useRouteContext().referralPreview;
   const selectedDeal = search.deal ?? baseProperty.deal_type;
   const offerings = activePropertyOfferings(baseProperty);
   const selectedOffering = selectPropertyOffering(baseProperty, selectedDeal);
@@ -1059,9 +1060,7 @@ function PropertyPage() {
                     key={property.id}
                     propertyId={property.id}
                     listingNo={publicListingNo}
-                    sharedAgentId={
-                      Route.useRouteContext().referralPreview ? undefined : sharedAgent?.id
-                    }
+                    sharedAgentId={referralPreview ? undefined : sharedAgent?.id}
                     shareChannel={search.via}
                     sharedAgentName={sharedAgentName}
                     agents={sharedAgent ? [] : correspondentAgents}
