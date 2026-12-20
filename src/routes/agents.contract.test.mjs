@@ -508,7 +508,8 @@ test("personal hub adds company latest listings plus promo and rent entry points
   assert.match(detail, /id="personal-company-listings-heading"/);
   assert.match(detail, /\{name\} 為你推薦的最新放盤/);
   assert.match(detail, /hash="homepage-promo-listings"/);
-  assert.match(detail, /search=\{\{ deal: "rent", page: 1 \}\}/);
+  assert.match(detail, /search=\{\{ deal: "rent", page: 1, \.\.\.previewSearch \}\}/);
+  assert.match(detail, /previewSearch/);
   assert.match(detail, /companyListings\.rows\.map\(\(listing\)/);
 });
 

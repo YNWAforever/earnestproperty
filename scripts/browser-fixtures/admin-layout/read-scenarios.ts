@@ -83,17 +83,35 @@ const personal = {
   week: {
     private: { enquiries: 2, viewings: 1, closedWon: 0, pendingFollowUps: 3 },
     verified: { enquiries: 3, viewings: 1, closedWon: 0 },
-    website: { shareActions: 4, linkOpens: 7, whatsappClicks: 2, phoneClicks: 1 },
+    website: {
+      shareActions: 4,
+      linkOpens: 7,
+      whatsappClicks: 2,
+      phoneClicks: 1,
+      referralAvailable: true,
+    },
   },
   month: {
     private: { enquiries: 5, viewings: 3, closedWon: 1, pendingFollowUps: 3 },
     verified: { enquiries: 4, viewings: 2, closedWon: 1 },
-    website: { shareActions: 12, linkOpens: 21, whatsappClicks: 6, phoneClicks: 2 },
+    website: {
+      shareActions: 12,
+      linkOpens: 21,
+      whatsappClicks: 6,
+      phoneClicks: 2,
+      referralAvailable: true,
+    },
   },
   all: {
     private: { enquiries: 9, viewings: 6, closedWon: 3, pendingFollowUps: 3 },
     verified: { enquiries: 6, viewings: 4, closedWon: 2 },
-    website: { shareActions: 31, linkOpens: 52, whatsappClicks: 14, phoneClicks: 5 },
+    website: {
+      shareActions: 31,
+      linkOpens: 52,
+      whatsappClicks: 14,
+      phoneClicks: 5,
+      referralAvailable: true,
+    },
   },
 } as const;
 export const fetchMySalesResults = read(
@@ -109,7 +127,13 @@ export const fetchMySalesResults = read(
     ...value,
     private: { enquiries: 0, viewings: 0, closedWon: 0, pendingFollowUps: 0 },
     verifiedShare: { enquiries: 0, viewings: 0, closedWon: 0 },
-    website: { shareActions: 0, linkOpens: 0, whatsappClicks: 0, phoneClicks: 0 },
+    website: {
+      shareActions: 0,
+      linkOpens: 0,
+      whatsappClicks: 0,
+      phoneClicks: 0,
+      referralAvailable: true,
+    },
   }),
 );
 

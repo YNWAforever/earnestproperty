@@ -5,6 +5,7 @@ import {
   PUBLIC_REFERRAL_COOKIE,
   PUBLIC_REFERRAL_MAX_AGE_SECONDS,
   normalizePublicReferralKey,
+  normalizePublicReferralPreview,
   publicReferralCookieOptions,
   publicReferralTarget,
   readPublicReferralCookie,
@@ -96,7 +97,12 @@ test("unknown links do not replace or erase an existing Sales, and an expired co
     cookieHeader: "",
     lookup,
   });
-  assert.deepEqual(noCookie, { profile: null, persistKey: null, openedViaRequested: false });
+  assert.deepEqual(noCookie, {
+    profile: null,
+    persistKey: null,
+    openedViaRequested: false,
+    preview: false,
+  });
   const expired = await resolvePublicReferralIdentity({
     requested: null,
     cookieHeader: "",
@@ -120,4 +126,29 @@ test("link opens are classified without storing visitor data", () => {
       listingNo: null,
     });
   }
+});
+
+test("staff preview is only the exact preview flag and does not persist identity", async () => {
+  assert.equal(normalizePublicReferralPreview("1"), true);
+  assert.equal(normalizePublicReferralPreview("true"), false);
+  assert.equal(normalizePublicReferralPreview(1), true);
+  assert.equal(normalizePublicReferralPreview('"1"'), true);
+  const preview = await resolvePublicReferralIdentity({
+    requested: "andy",
+    preview: "1",
+    cookieHeader: "ep_ref=kenneth",
+    lookup,
+  });
+  assert.equal(preview.profile, AGENT_A);
+  assert.equal(preview.persistKey, null);
+  assert.equal(preview.openedViaRequested, false);
+  assert.equal(preview.preview, true);
+  const ignored = await resolvePublicReferralIdentity({
+    requested: "andy",
+    preview: "yes",
+    cookieHeader: "",
+    lookup,
+  });
+  assert.equal(ignored.preview, false);
+  assert.equal(ignored.persistKey, "andy");
 });

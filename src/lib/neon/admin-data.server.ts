@@ -5975,23 +5975,44 @@ export async function getMySalesResults(
   );
   const row = rows[0] ?? {};
   const eventPeriod = sharePeriodConditionSql(period, "e.occurred_at");
-  const [website] = await queryRows<{
-    share_actions: number;
-    link_opens: number;
-    whatsapp_clicks: number;
-    phone_clicks: number;
-  }>(
-    `SELECT
-       (SELECT count(*)::int FROM share_events e
-         WHERE e.agent_staff_id=$1::uuid AND ${eventPeriod}) AS share_actions,
-       (SELECT count(*)::int FROM share_referral_events e
-         WHERE e.agent_staff_id=$1::uuid AND e.event_type='link_open' AND ${eventPeriod}) AS link_opens,
-       (SELECT count(*)::int FROM share_referral_events e
-         WHERE e.agent_staff_id=$1::uuid AND e.event_type='whatsapp_click' AND ${eventPeriod}) AS whatsapp_clicks,
-       (SELECT count(*)::int FROM share_referral_events e
-         WHERE e.agent_staff_id=$1::uuid AND e.event_type='phone_click' AND ${eventPeriod}) AS phone_clicks`,
+  const [shareActions] = await queryRows<{ share_actions: number }>(
+    `SELECT count(*)::int AS share_actions FROM share_events e
+      WHERE e.agent_staff_id=$1::uuid AND ${eventPeriod}`,
     [actor.staffId],
   );
+  let referralAvailable = false;
+  let referral = { link_opens: 0, whatsapp_clicks: 0, phone_clicks: 0 };
+  try {
+    const [availability] = await queryRows<{ available: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+         WHERE table_name = 'share_referral_events' AND column_name = 'tracking_version'
+       ) AS available`,
+    );
+    if (availability?.available === true) {
+      const [counts] = await queryRows<{
+        link_opens: number;
+        whatsapp_clicks: number;
+        phone_clicks: number;
+      }>(
+        `SELECT
+           count(*) FILTER (WHERE e.event_type='link_open')::int AS link_opens,
+           count(*) FILTER (WHERE e.event_type='whatsapp_click')::int AS whatsapp_clicks,
+           count(*) FILTER (WHERE e.event_type='phone_click')::int AS phone_clicks
+         FROM share_referral_events e
+         WHERE e.agent_staff_id=$1::uuid AND e.tracking_version=2 AND ${eventPeriod}`,
+        [actor.staffId],
+      );
+      referral = {
+        link_opens: numberOrNull(counts?.link_opens) ?? 0,
+        whatsapp_clicks: numberOrNull(counts?.whatsapp_clicks) ?? 0,
+        phone_clicks: numberOrNull(counts?.phone_clicks) ?? 0,
+      };
+      referralAvailable = true;
+    }
+  } catch {
+    referralAvailable = false;
+  }
   return {
     period,
     generatedAt: new Date().toISOString(),
@@ -6007,10 +6028,11 @@ export async function getMySalesResults(
       closedWon: numberOrNull(row.share_closed_won) ?? 0,
     },
     website: {
-      shareActions: numberOrNull(website?.share_actions) ?? 0,
-      linkOpens: numberOrNull(website?.link_opens) ?? 0,
-      whatsappClicks: numberOrNull(website?.whatsapp_clicks) ?? 0,
-      phoneClicks: numberOrNull(website?.phone_clicks) ?? 0,
+      shareActions: numberOrNull(shareActions?.share_actions) ?? 0,
+      linkOpens: referralAvailable ? referral.link_opens : null,
+      whatsappClicks: referralAvailable ? referral.whatsapp_clicks : null,
+      phoneClicks: referralAvailable ? referral.phone_clicks : null,
+      referralAvailable,
     },
   };
 }

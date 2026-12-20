@@ -533,7 +533,7 @@ for (const width of [320, 1440]) {
     });
     expect(await metrics(websiteHeading)).toEqual({
       分享動作: "4",
-      連結開啟: "7",
+      工作階段開啟: "7",
       "WhatsApp 點擊": "2",
       電話點擊: "1",
     });
@@ -564,7 +564,7 @@ for (const width of [320, 1440]) {
     });
     expect(await metrics(websiteHeading)).toEqual({
       分享動作: "31",
-      連結開啟: "52",
+      工作階段開啟: "52",
       "WhatsApp 點擊": "14",
       電話點擊: "5",
     });

@@ -69,9 +69,10 @@ export type SalesResultsData = {
   /** Aggregate actions on this Sales's personal website; separate from attributed leads. */
   website: {
     shareActions: number;
-    linkOpens: number;
-    whatsappClicks: number;
-    phoneClicks: number;
+    linkOpens: number | null;
+    whatsappClicks: number | null;
+    phoneClicks: number | null;
+    referralAvailable: boolean;
   };
 };
 

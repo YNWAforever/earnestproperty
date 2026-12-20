@@ -26,6 +26,7 @@ import {
   buildPropertyShareUrl,
   normalizeAgentShareParam,
 } from "@/lib/property-share.js";
+import { withStaffPreviewUrl } from "@/lib/public-referral-cookie.js";
 import { cn } from "@/lib/utils";
 
 export type AgentShareLinkButtonProps = {
@@ -234,6 +235,8 @@ export function AgentShareLinkButton({
   const nativeUrl = urlForChannel("native");
   const posterUrl = urlForChannel("poster");
   const agentHubUrl = agentSlug ? buildAgentHubUrl({ siteUrl: SITE_URL, agentSlug }) : null;
+  const previewShareUrl = shareUrl ? withStaffPreviewUrl(shareUrl) : null;
+  const previewHubUrl = agentHubUrl ? withStaffPreviewUrl(agentHubUrl) : null;
   const agentName = effectiveAgent ? agentDisplayName(effectiveAgent) : "晉誠地產代理";
   const isSelfShare = managerMode
     ? Boolean(context?.me && effectiveAgent?.id === context.me.id)
@@ -515,7 +518,7 @@ export function AgentShareLinkButton({
                   : "個人 WhatsApp 未設定或未能使用，公開頁會改用公司聯絡方法。"}
               </p>
               <a
-                href={shareUrl}
+                href={previewShareUrl ?? shareUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary underline underline-offset-2"
@@ -545,7 +548,11 @@ export function AgentShareLinkButton({
                     複製主頁連結
                   </Button>
                   <Button asChild size="sm" variant="ghost">
-                    <a href={agentHubUrl} target="_blank" rel="noopener noreferrer">
+                    <a
+                      href={previewHubUrl ?? agentHubUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
                       開啟主頁
                       <ExternalLink className="ml-1 h-3.5 w-3.5" />
                     </a>

@@ -68,6 +68,7 @@ export type PropertyShareSearch = {
   agent?: string;
   deal?: ShareDealType;
   via?: ShareChannel;
+  preview?: "1";
 };
 
 export type PublicListingIdentity = {

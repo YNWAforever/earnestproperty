@@ -55,7 +55,7 @@ function ResultGrid({
   action?: ReactNode;
   items: {
     label: string;
-    value: number;
+    value: number | string;
     action?: { expanded: boolean; controls: string; label: string; onClick: () => void };
   }[];
 }) {
@@ -255,11 +255,23 @@ function MyResults({ identity }: { identity: string }) {
             }
             items={[
               { label: "分享動作", value: data.website.shareActions },
-              { label: "連結開啟", value: data.website.linkOpens },
-              { label: "WhatsApp 點擊", value: data.website.whatsappClicks },
-              { label: "電話點擊", value: data.website.phoneClicks },
+              {
+                label: "工作階段開啟",
+                value: data.website.referralAvailable ? (data.website.linkOpens ?? 0) : "—",
+              },
+              {
+                label: "WhatsApp 點擊",
+                value: data.website.referralAvailable ? (data.website.whatsappClicks ?? 0) : "—",
+              },
+              {
+                label: "電話點擊",
+                value: data.website.referralAvailable ? (data.website.phoneClicks ?? 0) : "—",
+              },
             ]}
           />
+          <p className="text-sm text-muted-foreground">
+            分享動作係你嘅操作。工作階段開啟係瀏覽器工作階段估算。聯絡點擊係點擊次數。下面查詢、睇樓同成交先係系統驗證結果。
+          </p>
           <ResultGrid
             headingId="my-verified-results-heading"
             heading="系統驗證分享"

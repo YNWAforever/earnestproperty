@@ -117,6 +117,7 @@ FROM share_referral_events e
 LEFT JOIN staff_users s ON s.id = e.agent_staff_id
 WHERE e.occurred_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Hong_Kong')
   AND e.occurred_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Hong_Kong')
+  AND e.tracking_version = 2
 GROUP BY e.agent_staff_id, s.name_zh, s.name_en, s.public_slug
 ORDER BY link_opens DESC, agent_name ASC
 LIMIT ${MAX_REPORT_ROWS}`;
@@ -190,7 +191,10 @@ export async function fetchShareAnalyticsReport(
   let referralRows: Array<Record<string, unknown>> = [];
   try {
     const [availability] = await query(
-      `SELECT to_regclass('share_referral_events') IS NOT NULL AS available`,
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+         WHERE table_name = 'share_referral_events' AND column_name = 'tracking_version'
+       ) AS available`,
       [],
     );
     referralEventsAvailable = availability?.available === true;

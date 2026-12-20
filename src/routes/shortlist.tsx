@@ -31,10 +31,12 @@ import {
 } from "@/lib/property-shortlist.js";
 import { fetchPropertyByListingNo } from "@/lib/queries";
 import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
+import { normalizePublicReferralPreview } from "@/lib/public-referral-cookie.js";
 
 const shortlistSearchSchema = z.object({
   listings: fallback(z.string().optional(), undefined),
   agent: fallback(z.string().optional(), undefined),
+  preview: fallback(z.union([z.string(), z.number()]).optional(), undefined),
 });
 
 export const Route = createFileRoute("/shortlist")({
@@ -102,6 +104,7 @@ function ShortlistPage() {
   const agent = sharedAgent as NeonPublicAgentProfile | null;
   const agentName = agent?.name_zh || agent?.name_en || "晉誠地產";
   const agentSlug = agent?.public_slug || agent?.id || null;
+  const preview = normalizePublicReferralPreview(Route.useSearch().preview);
   const branch = agent ? agentBranchName(agent, branches) : null;
   const phoneHref = toTelHref(agent?.phone);
   const whatsappHref = toWhatsAppHref(agent?.whatsapp || SITE_CONTACT.whatsappPhone);
@@ -264,6 +267,7 @@ function ShortlistPage() {
                       search={{
                         via: "shortlist",
                         ...(agentSlug ? { agent: agentSlug } : {}),
+                        ...(preview ? { preview: "1" as const } : {}),
                         deal,
                       }}
                       className="block"
@@ -293,6 +297,7 @@ function ShortlistPage() {
                           search={{
                             via: "shortlist",
                             ...(agentSlug ? { agent: agentSlug } : {}),
+                            ...(preview ? { preview: "1" as const } : {}),
                             deal,
                           }}
                           className="hover:underline"

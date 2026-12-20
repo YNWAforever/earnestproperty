@@ -79,7 +79,7 @@ import { toHomeVideos, type HomeVideo } from "@/lib/home-videos.js";
 import { castlePeakRoadHomeFaqs } from "@/content/home-faq";
 import { jsonLdScript } from "@/lib/schema";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
-import { usePublicReferralAgent } from "@/hooks/use-public-referral";
+import { usePreviewPropertySearch, usePublicReferralAgent } from "@/hooks/use-public-referral";
 import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
 
 // Vite resolves the import to a hashed, site-root-relative path. Facebook and X
@@ -1013,6 +1013,7 @@ function PropertyCard({
   enquiryAction?: PublicWaAction;
 }) {
   const referralAgent = usePublicReferralAgent();
+  const previewSearch = usePreviewPropertySearch();
   const isRent = property.deal_type === "rent";
   const waOffer = {
     propertyId: property.id,
@@ -1052,7 +1053,7 @@ function PropertyCard({
       <Link
         to="/property/$listingNo"
         params={{ listingNo: publicPropertyNo(property) }}
-        search={{ deal: property.deal_type === "rent" ? "rent" : "sale" }}
+        search={{ deal: property.deal_type === "rent" ? "rent" : "sale", ...previewSearch }}
         tabIndex={-1}
         aria-hidden="true"
         className="relative block h-48 overflow-hidden bg-gradient-to-br from-primary/40 to-primary"
@@ -1129,7 +1130,7 @@ function PropertyCard({
           <Link
             to="/property/$listingNo"
             params={{ listingNo: publicPropertyNo(property) }}
-            search={{ deal: property.deal_type === "rent" ? "rent" : "sale" }}
+            search={{ deal: property.deal_type === "rent" ? "rent" : "sale", ...previewSearch }}
             className="rounded-sm underline decoration-primary/40 underline-offset-4 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {publicPropertyTitle(property)}

@@ -752,7 +752,13 @@ export const fetchMySalesResults = async ({
   generatedAt: "2026-10-03T00:00:00.000Z",
   private: { enquiries: 0, viewings: 0, closedWon: 0, pendingFollowUps: 0 },
   verifiedShare: { enquiries: 0, viewings: 0, closedWon: 0 },
-  website: { shareActions: 0, linkOpens: 0, whatsappClicks: 0, phoneClicks: 0 },
+  website: {
+    shareActions: 0,
+    linkOpens: 0,
+    whatsappClicks: 0,
+    phoneClicks: 0,
+    referralAvailable: true,
+  },
 });
 export const fetchMyPrivateFollowUps = async () => [];
 export const fetchMyPrivateEnquiryRequests = async () => [];

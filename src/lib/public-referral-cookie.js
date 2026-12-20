@@ -15,6 +15,12 @@ export function normalizePublicReferralKey(value) {
   return KEY_PATTERN.test(key) ? key : null;
 }
 
+/** Staff preview is only the exact `preview=1` flag. */
+export function normalizePublicReferralPreview(value) {
+  if (value === 1 || value === "1") return true;
+  return typeof value === "string" && value.replaceAll('"', "") === "1";
+}
+
 export function readPublicReferralCookie(cookieHeader) {
   if (typeof cookieHeader !== "string") return null;
   for (const part of cookieHeader.split(";")) {
@@ -54,23 +60,43 @@ export function publicReferralCookieOptions(requestUrl) {
 export async function resolvePublicReferralIdentity(input) {
   const requestedKey = normalizePublicReferralKey(input?.requested);
   const cookieKey = readPublicReferralCookie(input?.cookieHeader);
+  const preview = normalizePublicReferralPreview(input?.preview);
   let requestedMissing = false;
   if (requestedKey) {
     const profile = await input.lookup(requestedKey);
     if (profile) {
+      if (preview) {
+        return {
+          profile,
+          persistKey: null,
+          openedViaRequested: false,
+          preview: true,
+        };
+      }
       return {
         profile,
         persistKey: normalizePublicReferralKey(profile.public_slug ?? profile.id),
         openedViaRequested: true,
+        preview: false,
       };
     }
     requestedMissing = true;
   }
   if (cookieKey && !(requestedMissing && cookieKey === requestedKey)) {
     const profile = await input.lookup(cookieKey);
-    if (profile) return { profile, persistKey: null, openedViaRequested: false };
+    if (profile) return { profile, persistKey: null, openedViaRequested: false, preview: false };
   }
-  return { profile: null, persistKey: null, openedViaRequested: false };
+  return { profile: null, persistKey: null, openedViaRequested: false, preview: false };
+}
+
+/** Add the staff-only preview flag without changing the customer URL otherwise. */
+export function withStaffPreviewUrl(url) {
+  const raw = text(url);
+  if (!raw) return raw;
+  const absolute = /^https?:\/\//i.test(raw);
+  const parsed = new URL(raw, "https://www.earnestproperty.com");
+  parsed.searchParams.set("preview", "1");
+  return absolute ? parsed.toString() : `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
 /** Classify the first page opened from a personal link for aggregate telemetry. */

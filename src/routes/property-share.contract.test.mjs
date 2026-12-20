@@ -56,6 +56,8 @@ for (const [query, expected] of [
   ["via=copy&via=poster", {}],
   ["agent=andy&deal=rent&via=bad&extra=1", { agent: "andy", deal: "rent" }],
   ["agent=andy", { agent: "andy" }],
+  ["agent=andy&preview=1", { agent: "andy", preview: "1" }],
+  ["agent=andy&preview=yes", { agent: "andy" }],
   ...["copy", "whatsapp", "native", "poster", "shortlist", "hub"].map((via) => [
     `agent=andy&deal=sale&via=${via}`,
     { agent: "andy", deal: "sale", via },
@@ -67,8 +69,13 @@ for (const [query, expected] of [
     for (const deal of ["sale", "rent"]) {
       const options = switchOffering({ deal_type: deal }, buildPropertyShareSearch);
       const target = router.buildLocation({ ...options, _includeValidateSearch: true });
-      assert.deepEqual(target.search, { ...expected, deal });
-      assert.deepEqual(Object.fromEntries(new URLSearchParams(target.searchStr)), {
+      const normalized = (search) => {
+        const next = { ...search };
+        if (typeof next.preview === "string") next.preview = next.preview.replaceAll('"', "");
+        return next;
+      };
+      assert.deepEqual(normalized(target.search), { ...expected, deal });
+      assert.deepEqual(normalized(Object.fromEntries(new URLSearchParams(target.searchStr))), {
         ...expected,
         deal,
       });
@@ -82,11 +89,17 @@ for (const [query, expected] of [
     }
     assert.equal(loaded._serverResult.type, "render");
     assert.equal(loaded.history.location.pathname, path);
+    const normalized = (search) => {
+      const next = { ...search };
+      if (typeof next.preview === "string") next.preview = next.preview.replaceAll('"', "");
+      if (next.preview === 1) next.preview = "1";
+      return next;
+    };
     assert.deepEqual(
-      Object.fromEntries(new URLSearchParams(loaded.history.location.search)),
+      normalized(Object.fromEntries(new URLSearchParams(loaded.history.location.search))),
       expected,
     );
-    assert.deepEqual(loaded.state.matches.at(-1).search, expected);
+    assert.deepEqual(normalized(loaded.state.matches.at(-1).search), expected);
   });
 }
 
@@ -103,10 +116,16 @@ test("the root personal-referral resolver feeds the property page and unavailabl
   assert.match(route, /sharedAgent \?\? correspondentAgents\[0\] \?\? property\.profiles/);
   const root = read("src/routes/__root.tsx");
   assert.match(root, /resolvePublicReferralProfile/);
-  assert.match(root, /new URLSearchParams\(location\.searchStr\)\.get\("agent"\)/);
+  assert.match(root, /search\.get\("agent"\)/);
   const resolver = read("src/lib/public-referral.server.ts");
   assert.match(resolver, /PUBLIC_REFERRAL_COOKIE/);
   assert.match(resolver, /identity\.openedViaRequested/);
+  const getResolver = resolver.slice(
+    resolver.indexOf("export async function resolvePublicReferralProfileServer"),
+    resolver.indexOf("const REFERRAL_EVENT_INSERT"),
+  );
+  assert.doesNotMatch(getResolver, /INSERT INTO share_referral_events/);
+  assert.match(root, /preview/);
   assert.match(route, /sharedAgent \?\? correspondentAgents\[0\] \?\? property.profiles/);
   const query = read("src/lib/neon/public-data.server.ts")
     .split("function fetchPublicAgentProfileForShare")[1]
@@ -123,7 +142,7 @@ test("SEO identifies the property and branded HTML bypasses the CDN cache", () =
 });
 test("the selected agent reaches desktop, mobile, enquiry and analytics", () => {
   assert.equal(route.split("sharedAgent={sharedAgent}").length - 1, 2);
-  assert.match(route, /sharedAgentId=\{sharedAgent\?\.id\}/);
+  assert.match(route, /referralPreview \? undefined : sharedAgent\?\.id/);
   assert.match(actions, /agentSlug: sharedAgent\?\.public_slug/);
   assert.match(route, /agentSlug: sharedAgent\?\.public_slug/);
   assert.match(

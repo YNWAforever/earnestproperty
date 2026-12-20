@@ -351,4 +351,15 @@ test("share search keeps only recognized attribution parameters", async () => {
     agent: "andy-hah",
     deal: "sale",
   });
+  assert.deepEqual(buildPropertyShareSearch({ ...input, preview: "1" }), {
+    agent: "andy-hah",
+    deal: "sale",
+    via: "shortlist",
+    preview: "1",
+  });
+  assert.deepEqual(buildPropertyShareSearch({ ...input, preview: "yes" }), {
+    agent: "andy-hah",
+    deal: "sale",
+    via: "shortlist",
+  });
 });

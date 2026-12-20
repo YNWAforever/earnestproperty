@@ -156,6 +156,7 @@ export const MIGRATION_VERSIONS = Object.freeze([
   "20261219090000_crm_private_enquiries.sql",
   "20261219100000_crm_private_enquiry_workflows.sql",
   "20261220120000_share_referral_events.sql",
+  "20261221120000_share_referral_tracking_version.sql",
 ]);
 
 /**
