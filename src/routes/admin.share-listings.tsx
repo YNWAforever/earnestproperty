@@ -12,11 +12,13 @@ import { useStaffSession } from "@/components/admin/staff-session";
 import { useAgentShareContext } from "@/components/admin/use-agent-share-context";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { nativeFieldClassName } from "@/components/ui/native-field";
 import { useNeonAuth } from "@/hooks/use-neon-auth";
 import { offeringPrice, neutralPropertyTitle } from "@/lib/admin/property-management-ui";
 import { fetchAdminShareInventory } from "@/lib/neon/admin-properties";
 import type { PropertyGroupPage } from "@/lib/neon/admin-properties.types";
 import { MAX_SHORTLIST_LISTINGS } from "@/lib/property-shortlist.js";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/admin/share-listings")({
   head: () => ({
@@ -125,7 +127,7 @@ function AdminShareListingsWorkspace() {
         />
         <select
           aria-label="可分享放盤類型"
-          className="h-11 rounded-md border bg-background px-3 text-sm"
+          className={cn(nativeFieldClassName, "w-full sm:w-52")}
           value={deal}
           onChange={(event) => {
             setDeal(event.target.value as "all" | "sale" | "rent");
