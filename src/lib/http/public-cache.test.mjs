@@ -10,7 +10,11 @@ import {
 } from "@tanstack/react-router";
 import { _getRenderedMatches } from "@tanstack/router-core";
 
-import { PUBLIC_CDN_CACHE, publicPageCacheHeaders } from "./public-cache.js";
+import {
+  PERSONALIZED_PAGE_HEADERS,
+  PUBLIC_CDN_CACHE,
+  publicPageCacheHeaders,
+} from "./public-cache.js";
 
 const ok = (pathname, loaderData = { rows: [] }) => ({
   match: { status: "success", pathname },
@@ -83,6 +87,28 @@ test("require() can veto caching", () => {
       "Vercel-CDN-Cache-Control": PUBLIC_CDN_CACHE,
     },
   );
+});
+
+test("referral-aware pages never enter the shared CDN, even for anonymous requests", () => {
+  for (const loaderData of [
+    { rows: [], referralAgent: null },
+    { rows: [], referralAgent: { id: "agent-a" } },
+    { sharedAgent: null },
+    { sharedAgent: { id: "agent-a" } },
+  ]) {
+    assert.deepEqual(
+      publicPageCacheHeaders(ok("/", loaderData)),
+      PERSONALIZED_PAGE_HEADERS,
+      JSON.stringify(loaderData),
+    );
+  }
+  assert.deepEqual(
+    publicPageCacheHeaders(ok("/listings", { rows: [] }), { personalized: true }),
+    PERSONALIZED_PAGE_HEADERS,
+  );
+  assert.equal(PERSONALIZED_PAGE_HEADERS["Cache-Control"], "private, no-store, max-age=0");
+  assert.equal(PERSONALIZED_PAGE_HEADERS["CDN-Cache-Control"], "no-store");
+  assert.equal(PERSONALIZED_PAGE_HEADERS["Vercel-CDN-Cache-Control"], "no-store");
 });
 
 // Runs TanStack Router's real server load path (the one createStartHandler

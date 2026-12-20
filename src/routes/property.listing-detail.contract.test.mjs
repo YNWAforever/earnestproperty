@@ -879,7 +879,8 @@ test("tracking resolver failure retains public listing and uses company contact 
 });
 
 test("property headers are set only when loaderData.property exists", async () => {
-  const { publicPageCacheHeaders, PUBLIC_CDN_CACHE } = await import("../lib/http/public-cache.js");
+  const { publicPageCacheHeaders, PERSONALIZED_PAGE_HEADERS } =
+    await import("../lib/http/public-cache.js");
   const normalized = routeSource.replace(/\r\n/g, "\n");
   assert.match(
     normalized,
@@ -896,13 +897,12 @@ test("property headers are set only when loaderData.property exists", async () =
     match: { status, pathname: "/property/T027001" },
     loaderData,
   });
-  assert.deepEqual(headers(ctx("success", { property: { id: "p1" } })), {
-    "Vercel-CDN-Cache-Control": PUBLIC_CDN_CACHE,
+  assert.deepEqual(headers(ctx("success", { property: { id: "p1" }, sharedAgent: null })), {
+    ...PERSONALIZED_PAGE_HEADERS,
   });
-  assert.equal(
-    headers(ctx("success", { property: { id: "p1" }, sharedAgent: { id: "a1" } })),
-    undefined,
-  );
+  assert.deepEqual(headers(ctx("success", { property: { id: "p1" }, sharedAgent: { id: "a1" } })), {
+    ...PERSONALIZED_PAGE_HEADERS,
+  });
   assert.equal(headers(ctx("success", { property: null })), undefined);
   assert.equal(headers(ctx("success", undefined)), undefined);
   assert.equal(headers(ctx("notFound", undefined)), undefined);

@@ -133,7 +133,9 @@ test("the selected agent reaches desktop, mobile, enquiry and analytics", () => 
 });
 test("cookie-branded public pages opt out of the shared CDN cache", () => {
   const cache = read("src/lib/http/public-cache.js");
-  assert.match(cache, /ctx\.loaderData\.referralAgent/);
+  assert.match(cache, /"referralAgent" in ctx\.loaderData/);
+  assert.match(cache, /"sharedAgent" in ctx\.loaderData/);
+  assert.match(cache, /private, no-store, max-age=0/);
   for (const path of [
     "src/routes/index.tsx",
     "src/routes/listings.tsx",
