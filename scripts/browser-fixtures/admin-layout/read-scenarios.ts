@@ -8,6 +8,11 @@ import type {
   ShareResultsPeriod,
   ShareResultOutcome,
 } from "../../../src/lib/admin/share-results";
+import {
+  summarizeShareAdoptionRows,
+  type ShareAdoptionBoardData,
+  type ShareAdoptionRow,
+} from "../../../src/lib/analytics/share-adoption";
 import type { PrivateListingOption } from "../../../src/lib/neon/admin-write-schemas";
 import type {
   ManagedPrivateEnquiryRow,
@@ -76,6 +81,92 @@ export const fetchShareResults = read(
     rows: [directRow],
     privateRows: [],
     usage: { activeRecorders: 0, recordedEnquiries: 0, withNextStep: 0, overdueFollowUps: 0 },
+  }),
+);
+
+const shareAdoptionRows: ShareAdoptionRow[] = [
+  {
+    staffId: base.ids.staff,
+    name: "合成同事甲",
+    publicSlug: "synthetic-alpha",
+    publicPageReady: true,
+    newJoiner: false,
+    selfShareActions: 4,
+    assistedShareActions: 1,
+    sessionOpens: 7,
+    whatsappClicks: 2,
+    phoneClicks: 1,
+    verifiedShareEnquiries: 3,
+    verifiedViewings: 1,
+    verifiedClosedWon: 0,
+    privateEnquiries: 3,
+    privateWithNextStep: 3,
+    overduePrivateFollowUps: 0,
+  },
+  {
+    staffId: base.ids.staffB,
+    name: "合成同事乙",
+    publicSlug: null,
+    publicPageReady: false,
+    newJoiner: true,
+    selfShareActions: 0,
+    assistedShareActions: 0,
+    sessionOpens: 0,
+    whatsappClicks: 0,
+    phoneClicks: 0,
+    verifiedShareEnquiries: 0,
+    verifiedViewings: 0,
+    verifiedClosedWon: 0,
+    privateEnquiries: 0,
+    privateWithNextStep: 0,
+    overduePrivateFollowUps: 0,
+  },
+  {
+    staffId: "20000000-0000-4000-8000-000000000003",
+    name: "合成同事丙",
+    publicSlug: "synthetic-gamma",
+    publicPageReady: true,
+    newJoiner: false,
+    selfShareActions: 0,
+    assistedShareActions: 0,
+    sessionOpens: 0,
+    whatsappClicks: 0,
+    phoneClicks: 0,
+    verifiedShareEnquiries: 0,
+    verifiedViewings: 0,
+    verifiedClosedWon: 0,
+    privateEnquiries: 2,
+    privateWithNextStep: 1,
+    overduePrivateFollowUps: 2,
+  },
+];
+
+export const fetchShareAdoptionBoard = read(
+  "share-adoption",
+  async (range: { start: string; end: string }): Promise<ShareAdoptionBoardData> => {
+    (
+      scenario as typeof scenario & { lastShareAdoptionRange?: { start: string; end: string } }
+    ).lastShareAdoptionRange = range;
+    const rows = shareAdoptionRows.map((row) => ({ ...row }));
+    return {
+      range,
+      generatedAt: new Date().toISOString(),
+      shareEventsAvailable: true,
+      referralEventsAvailable: true,
+      rows,
+      summary: summarizeShareAdoptionRows(rows, {
+        shareEventsAvailable: true,
+        referralEventsAvailable: true,
+      }),
+    };
+  },
+  (value) => ({
+    ...value,
+    rows: [],
+    summary: summarizeShareAdoptionRows([], {
+      shareEventsAvailable: value.shareEventsAvailable,
+      referralEventsAvailable: value.referralEventsAvailable,
+    }),
   }),
 );
 

@@ -249,6 +249,7 @@ test("rendered aggregate view shows real zero counts and unavailable GA4 without
     "@/lib/analytics/sales-performance.mjs": { parsePerformanceFilters: (v) => v },
     "@/lib/analytics/performance-route-search.mjs": { parsePerformanceSearch: (v) => v },
     "@/lib/analytics/reporting": reporting,
+    "@/lib/admin/glossary": { ADMIN_TERMS: { shareAdoption: "主管採用板" } },
   };
   new Function("exports", "require", code)({}, (name) => dependencies[name]);
   const html = renderToStaticMarkup(React.createElement(definition.component));

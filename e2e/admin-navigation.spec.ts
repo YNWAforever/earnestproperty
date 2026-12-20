@@ -309,6 +309,7 @@ for (const width of [390, 1440]) {
     "/admin/leads",
     "/admin/leads/command-center",
     "/admin/leads/share-results",
+    "/admin/share-adoption",
     "/admin/whatsapp",
     "/admin/listings",
     "/admin/share-listings",

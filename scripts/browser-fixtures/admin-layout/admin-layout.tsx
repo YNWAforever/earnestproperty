@@ -3,6 +3,7 @@ import { Route as MyResultsPage } from "../../../src/routes/admin.my-results";
 import { Route as Page1 } from "../../../src/routes/admin.leads";
 import { Route as Page2 } from "../../../src/routes/admin.leads_.command-center";
 import { Route as ShareResultsPage } from "../../../src/routes/admin.leads_.share-results";
+import { Route as ShareAdoptionPage } from "../../../src/routes/admin.share-adoption";
 import { Route as Page3 } from "../../../src/routes/admin.whatsapp";
 import { Route as Page4 } from "../../../src/routes/admin.listings";
 import { Route as ShareListingsPage } from "../../../src/routes/admin.share-listings";
@@ -77,6 +78,11 @@ const router = createRouter({
     ShareResultsPage.update({
       id: "/admin/leads/share-results",
       path: "/admin/leads/share-results",
+      getParentRoute: () => root,
+    } as never),
+    ShareAdoptionPage.update({
+      id: "/admin/share-adoption",
+      path: "/admin/share-adoption",
       getParentRoute: () => root,
     } as never),
     Page3.update({

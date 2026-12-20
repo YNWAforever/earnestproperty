@@ -200,6 +200,7 @@ export function createAdminLayoutFixture(suite: string) {
           "/admin/leads": "每日工作合成查詢0",
           "/admin/leads/command-center": "合成跟進客戶",
           "/admin/leads/share-results": "合成同事甲",
+          "/admin/share-adoption": "合成同事甲",
           "/admin/whatsapp": "合成客戶甲",
           "/admin/listings": "合成碧堤半島",
           "/admin/transactions": "合成屋苑",

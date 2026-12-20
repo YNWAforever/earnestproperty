@@ -242,4 +242,13 @@ export const routeCases = [
     states: ["normal", "empty", "error"],
     title: "分享成效",
   },
+  {
+    id: "ROUTE-28",
+    path: "/admin/share-adoption",
+    route: "/admin/share-adoption",
+    variant: "standard",
+    roles: ["admin", "manager"],
+    states: ["normal", "empty", "error"],
+    title: "主管採用板",
+  },
 ] as const;
