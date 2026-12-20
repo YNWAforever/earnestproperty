@@ -74,6 +74,9 @@ import {
 } from "@/lib/whatsapp-enquiries/public-context";
 import { itemListSchema, jsonLdScript } from "@/lib/schema";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
+import { usePublicReferralAgent } from "@/hooks/use-public-referral";
+import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
+import { buildPropertyShareUrl, normalizeAgentShareParam } from "@/lib/property-share.js";
 
 const PAGE_SIZE = 12;
 
@@ -108,7 +111,7 @@ export const Route = createFileRoute("/listings")({
   validateSearch: zodValidator(searchSchema),
   search: { middlewares: [stripSearchParams(LISTINGS_SEARCH_DEFAULTS)] },
   loaderDeps: ({ search }) => search,
-  loader: async ({ deps }) => {
+  loader: async ({ deps, context }) => {
     const [result, estates] = await Promise.all([
       searchListings({
         deal: deps.deal,
@@ -159,6 +162,7 @@ export const Route = createFileRoute("/listings")({
       deps.sort !== "newest";
     return {
       ...result,
+      referralAgent: context.referralAgent ?? null,
       estates,
       listingEnquiryActions,
       page: deps.page,
@@ -1266,8 +1270,11 @@ function deriveListingCardData(p: ListingRow) {
 // the exact navigator.share-with-clipboard-fallback mechanism
 // property.$listingNo.tsx's own share button already uses, rather than a
 // second, drifting implementation.
-function handleCardShare(title: string, listingNo: string) {
-  void shareUrl(title, `${SITE_URL}/property/${listingNo}`);
+function handleCardShare(title: string, listingNo: string, agentSlug?: string | null) {
+  const url = agentSlug
+    ? buildPropertyShareUrl({ siteUrl: SITE_URL, listingNo, agentSlug })
+    : `${SITE_URL}/property/${listingNo}`;
+  void shareUrl(title, url);
 }
 
 function ListingCard({
@@ -1279,20 +1286,18 @@ function ListingCard({
   enquiryAction?: PublicWaAction;
   priority?: boolean;
 }) {
+  const referralAgent = usePublicReferralAgent();
   const { cover, safeTitle, price } = deriveListingCardData(p);
   const { favourited, toggle } = useFavourite(publicPropertyNo(p), p.listing_aliases);
-  const action =
-    enquiryAction ??
-    resolvePublicWaAction(
-      {
-        propertyId: p.id,
-        publicListingNo: publicPropertyNo(p),
-        dealType: p.deal_type,
-        title: safeTitle,
-      },
-      null,
-      SITE_CONTACT.whatsappPhone,
-    );
+  const waOffer = {
+    propertyId: p.id,
+    publicListingNo: publicPropertyNo(p),
+    dealType: p.deal_type,
+    title: safeTitle,
+  };
+  const action = referralAgent
+    ? resolvePublicWaAction(waOffer, null, referralAgent.whatsapp || SITE_CONTACT.whatsappPhone)
+    : (enquiryAction ?? resolvePublicWaAction(waOffer, null, SITE_CONTACT.whatsappPhone));
 
   return (
     <li className="group relative overflow-hidden rounded-lg border bg-card transition hover:shadow-md">
@@ -1348,10 +1353,29 @@ function ListingCard({
           </div>
         </div>
       </Link>
+      {referralAgent ? (
+        <p data-referral-listing-label className="px-4 pb-2 text-xs text-muted-foreground">
+          由{" "}
+          <span className="font-medium text-foreground">
+            {referralAgent.name_zh || referralAgent.name_en || "晉誠地產"}
+          </span>{" "}
+          為你推薦
+        </p>
+      ) : null}
       <a
         href={action.href}
         target={action.mode === "contact" ? undefined : "_blank"}
         rel="noopener noreferrer"
+        onClick={() => {
+          if (referralAgent) {
+            void recordReferralContactClick({
+              agentStaffId: referralAgent.id,
+              eventType: "whatsapp_click",
+              entityType: "listing",
+              listingNo: publicPropertyNo(p),
+            });
+          }
+        }}
         className="mx-4 mb-4 flex min-h-10 items-center justify-center gap-2 rounded-md border text-sm font-medium text-primary hover:bg-accent"
       >
         <MessageCircle className="h-4 w-4" aria-hidden="true" />
@@ -1372,7 +1396,13 @@ function ListingCard({
       </button>
       <button
         type="button"
-        onClick={() => handleCardShare(safeTitle, publicPropertyNo(p))}
+        onClick={() =>
+          handleCardShare(
+            safeTitle,
+            publicPropertyNo(p),
+            normalizeAgentShareParam(referralAgent?.public_slug ?? referralAgent?.id),
+          )
+        }
         aria-label={`分享：${safeTitle}`}
         className="absolute right-2 top-2 z-10 rounded-full bg-background/90 p-1.5 text-foreground shadow-sm transition hover:bg-background"
       >
@@ -1394,20 +1424,18 @@ function ListingCardRow({
   enquiryAction?: PublicWaAction;
   priority?: boolean;
 }) {
+  const referralAgent = usePublicReferralAgent();
   const { cover, safeTitle, price } = deriveListingCardData(p);
   const { favourited, toggle } = useFavourite(publicPropertyNo(p), p.listing_aliases);
-  const action =
-    enquiryAction ??
-    resolvePublicWaAction(
-      {
-        propertyId: p.id,
-        publicListingNo: publicPropertyNo(p),
-        dealType: p.deal_type,
-        title: safeTitle,
-      },
-      null,
-      SITE_CONTACT.whatsappPhone,
-    );
+  const waOffer = {
+    propertyId: p.id,
+    publicListingNo: publicPropertyNo(p),
+    dealType: p.deal_type,
+    title: safeTitle,
+  };
+  const action = referralAgent
+    ? resolvePublicWaAction(waOffer, null, referralAgent.whatsapp || SITE_CONTACT.whatsappPhone)
+    : (enquiryAction ?? resolvePublicWaAction(waOffer, null, SITE_CONTACT.whatsappPhone));
 
   return (
     <li className="group overflow-hidden rounded-lg border bg-card transition hover:shadow-md">
@@ -1443,6 +1471,15 @@ function ListingCardRow({
                 {p.estates.name_zh}
               </p>
             )}
+            {referralAgent ? (
+              <p data-referral-listing-label className="mt-2 text-xs text-muted-foreground">
+                由{" "}
+                <span className="font-medium text-foreground">
+                  {referralAgent.name_zh || referralAgent.name_en || "晉誠地產"}
+                </span>{" "}
+                為你推薦
+              </p>
+            ) : null}
             <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
               {p.saleable_area && (
                 <span className="inline-flex items-center gap-1">
@@ -1469,6 +1506,16 @@ function ListingCardRow({
           href={action.href}
           target={action.mode === "contact" ? undefined : "_blank"}
           rel="noopener noreferrer"
+          onClick={() => {
+            if (referralAgent) {
+              void recordReferralContactClick({
+                agentStaffId: referralAgent.id,
+                eventType: "whatsapp_click",
+                entityType: "listing",
+                listingNo: publicPropertyNo(p),
+              });
+            }
+          }}
           aria-label={`WhatsApp 查詢：${safeTitle}`}
           className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-md border text-primary hover:bg-accent"
         >
@@ -1488,7 +1535,13 @@ function ListingCardRow({
           </button>
           <button
             type="button"
-            onClick={() => handleCardShare(safeTitle, publicPropertyNo(p))}
+            onClick={() =>
+              handleCardShare(
+                safeTitle,
+                publicPropertyNo(p),
+                normalizeAgentShareParam(referralAgent?.public_slug ?? referralAgent?.id),
+              )
+            }
             aria-label={`分享：${safeTitle}`}
             className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition hover:bg-accent hover:text-foreground"
           >

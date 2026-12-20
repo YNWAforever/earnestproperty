@@ -14,7 +14,7 @@ import { SITE_URL, canonicalLink } from "@/content/seo";
 import { agentBranchName } from "@/lib/agent-directory";
 import { toTelHref, toWhatsAppHref } from "@/lib/contact-links";
 import { formatArea } from "@/lib/format";
-import { fetchNeonBranches, fetchNeonPublicAgentProfileForShare } from "@/lib/neon/public-data";
+import { fetchNeonBranches } from "@/lib/neon/public-data";
 import type { NeonBranchRecord, NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
 import {
   activePropertyOfferings,
@@ -30,6 +30,7 @@ import {
   parseShortlistListingNos,
 } from "@/lib/property-shortlist.js";
 import { fetchPropertyByListingNo } from "@/lib/queries";
+import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
 
 const shortlistSearchSchema = z.object({
   listings: fallback(z.string().optional(), undefined),
@@ -42,17 +43,15 @@ export const Route = createFileRoute("/shortlist")({
     listingNos: parseShortlistListingNos(search.listings).join(","),
     agent: normalizeAgentShareParam(search.agent) ?? "",
   }),
-  loader: async ({ deps }) => {
+  loader: async ({ deps, context }) => {
     const listingNos = parseShortlistListingNos(deps.listingNos);
-    const [properties, sharedAgent, branches] = await Promise.all([
+    const [properties, branches] = await Promise.all([
       Promise.all(
         listingNos.map((listingNo) => fetchPropertyByListingNo(listingNo).catch(() => null)),
       ),
-      deps.agent
-        ? fetchNeonPublicAgentProfileForShare({ data: { key: deps.agent } }).catch(() => null)
-        : Promise.resolve(null),
       fetchNeonBranches().catch(() => [] as NeonBranchRecord[]),
     ]);
+    const sharedAgent = context.referralAgent ?? null;
     const live = properties.filter((property): property is NonNullable<typeof property> =>
       Boolean(property && property.status === "active" && publicPropertyNo(property)),
     );
@@ -123,6 +122,14 @@ function ShortlistPage() {
     url: shareUrl,
   });
   const droppedCount = Math.max(0, requestedCount - properties.length);
+  const trackContactClick = (eventType: "whatsapp_click" | "phone_click") => {
+    if (!agent) return;
+    void recordReferralContactClick({
+      agentStaffId: agent.id,
+      eventType,
+      entityType: "shortlist",
+    });
+  };
 
   return (
     <div className="bg-background" data-property-shortlist>
@@ -155,7 +162,12 @@ function ShortlistPage() {
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   {enquiryHref ? (
                     <Button asChild variant="brand" size="sm">
-                      <a href={enquiryHref} target="_blank" rel="noopener noreferrer">
+                      <a
+                        href={enquiryHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => trackContactClick("whatsapp_click")}
+                      >
                         <MessageCircle className="mr-2 h-4 w-4" />問 {agentName} 關於呢批樓盤
                       </a>
                     </Button>
@@ -196,7 +208,12 @@ function ShortlistPage() {
                 <div className="mt-3 grid gap-2">
                   {whatsappHref ? (
                     <Button asChild variant="brand" size="sm">
-                      <a href={whatsappHref} target="_blank" rel="noopener noreferrer">
+                      <a
+                        href={whatsappHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => trackContactClick("whatsapp_click")}
+                      >
                         <MessageCircle className="mr-2 h-4 w-4" />
                         WhatsApp 查詢
                       </a>
@@ -204,7 +221,7 @@ function ShortlistPage() {
                   ) : null}
                   {phoneHref ? (
                     <Button asChild variant="outline" size="sm">
-                      <a href={phoneHref}>
+                      <a href={phoneHref} onClick={() => trackContactClick("phone_click")}>
                         <Phone className="mr-2 h-4 w-4" />
                         致電查詢
                       </a>

@@ -64,8 +64,8 @@ import {
   type EstateTransaction,
 } from "@/lib/queries";
 import { buildPropertyShareUrl, buildPropertyShareSearch } from "@/lib/property-share.js";
-import { fetchNeonPublicAgentProfileForShare, fetchNeonBranches } from "@/lib/neon/public-data";
-import type { NeonBranchRecord } from "@/lib/neon/public-data.types";
+import { fetchNeonBranches } from "@/lib/neon/public-data";
+import type { NeonBranchRecord, NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
 import {
   formatArea,
   formatHkd,
@@ -98,6 +98,7 @@ import { jsonLdScript } from "@/lib/schema";
 import { shareUrl } from "@/lib/share";
 import { useFavourite } from "@/lib/saved-listings";
 import { buildContext, track, useTrackPageView } from "@/lib/analytics/events";
+import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
 
 type PropertyDetail = NonNullable<Awaited<ReturnType<typeof fetchPropertyByListingNo>>>;
@@ -158,7 +159,7 @@ export const Route = createFileRoute("/property/$listingNo")({
     }
   },
   loaderDeps: ({ search }) => ({ agent: search.agent }),
-  loader: async ({ params, deps }) => {
+  loader: async ({ params, context }) => {
     const property = await fetchPropertyByListingNo(params.listingNo);
     // Old-site search URLs (/property/b<estate>$) are tried only after the real
     // lookup misses, so a real listing number is never mistaken for one.
@@ -194,7 +195,7 @@ export const Route = createFileRoute("/property/$listingNo")({
         dealType: offer.deal_type,
         title: sanitizeListingText(publicPropertyTitle(property)) ?? property.title_zh,
       }));
-    const [similar, txns, branches, enquiryLinks, sharedAgent] = await Promise.all([
+    const [similar, txns, branches, enquiryLinks] = await Promise.all([
       property.estate_id
         ? fetchSimilarListings(property.estate_id, property.deal_type, property.id, 4).catch(
             () => [] as SimilarListing[],
@@ -217,10 +218,8 @@ export const Route = createFileRoute("/property/$listingNo")({
           actions: resolveWebsiteActions(offers, [], SITE_CONTACT.whatsappPhone).actions,
         };
       }),
-      deps.agent
-        ? fetchNeonPublicAgentProfileForShare({ data: { key: deps.agent } }).catch(() => null)
-        : null,
     ]);
+    const sharedAgent = context.referralAgent ?? null;
     // 市場註冊成交 summary for the listing's estate. Static, database-free
     // snapshot read through a server function ({ data } is the page's slug, so
     // the 5.7 MB source file never reaches the client bundle), and deliberately
@@ -346,7 +345,7 @@ function PropertyPage() {
     enquiryLinks,
     estateMarket,
   } = Route.useLoaderData() as {
-    sharedAgent: Awaited<ReturnType<typeof fetchNeonPublicAgentProfileForShare>>;
+    sharedAgent: NeonPublicAgentProfile | null;
     property: PropertyDetail;
     similar: SimilarListing[];
     txns: EstateTransaction[];
@@ -619,6 +618,14 @@ function PropertyPage() {
                 price: dealPrice,
               }),
             )}
+            onWhatsAppClick={() => {
+              void recordReferralContactClick({
+                agentStaffId: sharedAgent.id,
+                eventType: "whatsapp_click",
+                entityType: "listing",
+                listingNo: publicListingNo,
+              });
+            }}
             onInquiry={focusInquiry}
           />
         ) : null}

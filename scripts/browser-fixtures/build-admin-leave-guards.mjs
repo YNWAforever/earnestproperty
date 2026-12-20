@@ -46,6 +46,10 @@ await build({
         find: /^@\/lib\/youtube-sync\/youtube-status$/,
         replacement: resolve(workspace, "scripts/browser-fixtures/youtube-sync-status.ts"),
       },
+      {
+        find: /^@\/lib\/public-referral$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
+      },
       { find: "@", replacement: resolve(workspace, "src") },
     ],
   },

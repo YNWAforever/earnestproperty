@@ -10,7 +10,10 @@ import { Bath, Bed, Maximize2, MessageCircle } from "lucide-react";
 
 import { AppImage } from "@/components/media/AppImage";
 import { Button } from "@/components/ui/button";
-import { whatsappUrl } from "@/config/site";
+import { SITE_CONTACT, whatsappUrl } from "@/config/site";
+import { usePublicReferralAgent } from "@/hooks/use-public-referral";
+import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
+import { toWhatsAppHref } from "@/lib/contact-links";
 import { sanitizeListingText } from "@/lib/format";
 import type { CorridorInventory as CorridorInventoryData, ListingRow } from "@/lib/queries";
 
@@ -21,6 +24,7 @@ function formatPrice(row: ListingRow) {
 }
 
 function ListingMiniCard({ listing }: { listing: ListingRow }) {
+  const referralAgent = usePublicReferralAgent();
   const cover = listing.images?.[0];
   const safeTitle = sanitizeListingText(publicPropertyTitle(listing)) ?? listing.title_zh;
 
@@ -46,6 +50,15 @@ function ListingMiniCard({ listing }: { listing: ListingRow }) {
         {listing.estates?.name_zh && (
           <p className="mt-1 text-xs text-muted-foreground">{listing.estates.name_zh}</p>
         )}
+        {referralAgent ? (
+          <p data-referral-listing-label className="mt-1 text-xs text-muted-foreground">
+            由{" "}
+            <span className="font-medium text-foreground">
+              {referralAgent.name_zh || referralAgent.name_en || "晉誠地產"}
+            </span>{" "}
+            為你推薦
+          </p>
+        ) : null}
         <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           {listing.saleable_area && (
             <span className="inline-flex items-center gap-1">
@@ -158,6 +171,14 @@ export function CorridorInventory({
   heading?: string;
   description?: string;
 }) {
+  const referralAgent = usePublicReferralAgent();
+  const referralMessage = referralAgent
+    ? `${inquiryText}，想搵 ${referralAgent.name_zh || referralAgent.name_en || "晉誠地產"} 幫手。`
+    : inquiryText;
+  const whatsappHref = referralAgent
+    ? (toWhatsAppHref(referralAgent.whatsapp || SITE_CONTACT.whatsappPhone, referralMessage) ??
+      whatsappUrl(inquiryText))
+    : whatsappUrl(inquiryText);
   return (
     <section className="rounded-lg border bg-card p-5 shadow-card sm:p-6">
       <div className="flex flex-col gap-4 border-b pb-5 sm:flex-row sm:items-end sm:justify-between">
@@ -173,7 +194,20 @@ export function CorridorInventory({
             </Link>
           </Button>
           <Button asChild className="bg-coral text-coral-foreground hover:bg-primary-hover">
-            <a href={whatsappUrl(inquiryText)} target="_blank" rel="noopener noreferrer">
+            <a
+              href={whatsappHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                if (referralAgent) {
+                  void recordReferralContactClick({
+                    agentStaffId: referralAgent.id,
+                    eventType: "whatsapp_click",
+                    entityType: "agent_hub",
+                  });
+                }
+              }}
+            >
               <MessageCircle className="h-4 w-4" />
               WhatsApp 查詢
             </a>

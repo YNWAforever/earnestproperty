@@ -40,6 +40,10 @@ await build({
         find: /^@\/(auth|hooks\/use-neon-auth|lib\/admin\/media-upload|lib\/neon\/(admin-data|admin-properties|admin-property-bulk|whatsapp-link-selection))$/,
         replacement: api,
       },
+      {
+        find: /^@\/lib\/public-referral$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
+      },
       { find: "@", replacement: resolve(workspace, "src") },
     ],
   },

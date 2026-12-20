@@ -144,7 +144,10 @@ export function AdminShortlistShareButton({ rows }: { rows: ManagedPropertySumma
           itemCount: activeRows.length,
         }),
       )
-      .catch(() => undefined);
+      .then((result) => {
+        if (!result.recorded) toast.warning("分享已成功，但分享統計暫時未能記錄。");
+      })
+      .catch(() => toast.warning("分享已成功，但分享統計暫時未能記錄。"));
   }
 
   async function handleCopy() {

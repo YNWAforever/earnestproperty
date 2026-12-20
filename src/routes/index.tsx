@@ -79,6 +79,8 @@ import { toHomeVideos, type HomeVideo } from "@/lib/home-videos.js";
 import { castlePeakRoadHomeFaqs } from "@/content/home-faq";
 import { jsonLdScript } from "@/lib/schema";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
+import { usePublicReferralAgent } from "@/hooks/use-public-referral";
+import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
 
 // Vite resolves the import to a hashed, site-root-relative path. Facebook and X
 // reject a relative og:image outright, so it is absolutised here rather than in
@@ -90,7 +92,7 @@ const HERO_OG_IMAGE = new URL(heroImage, SITE_URL).href;
 const HOME_VIDEO_COUNT = 3;
 
 export const Route = createFileRoute("/")({
-  loader: async () => {
+  loader: async ({ context }) => {
     // `fetchCmsVideos` reads the small curated cms_videos table. Deliberately NOT
     // `fetchVideosPageData()` (what /videos uses) -- that also runs a 36-row
     // searchListings pass to find listing videos, and the homepage can derive
@@ -164,6 +166,7 @@ export const Route = createFileRoute("/")({
         return resolveWebsiteActions(offers, [], SITE_CONTACT.whatsappPhone).actions;
       });
     return {
+      referralAgent: context.referralAgent ?? null,
       estates,
       castlePeakRoadDbEstates,
       goldSticky,
@@ -1009,19 +1012,17 @@ function PropertyCard({
   property: PropertyItem;
   enquiryAction?: PublicWaAction;
 }) {
+  const referralAgent = usePublicReferralAgent();
   const isRent = property.deal_type === "rent";
-  const whatsappAction =
-    enquiryAction ??
-    resolvePublicWaAction(
-      {
-        propertyId: property.id,
-        publicListingNo: publicPropertyNo(property),
-        dealType: property.deal_type === "rent" ? "rent" : "sale",
-        title: publicPropertyTitle(property),
-      },
-      null,
-      SITE_CONTACT.whatsappPhone,
-    );
+  const waOffer = {
+    propertyId: property.id,
+    publicListingNo: publicPropertyNo(property),
+    dealType: property.deal_type === "rent" ? ("rent" as const) : ("sale" as const),
+    title: publicPropertyTitle(property),
+  };
+  const whatsappAction = referralAgent
+    ? resolvePublicWaAction(waOffer, null, referralAgent.whatsapp || SITE_CONTACT.whatsappPhone)
+    : (enquiryAction ?? resolvePublicWaAction(waOffer, null, SITE_CONTACT.whatsappPhone));
   const priceDisplay = propertyPriceSummary(property);
   const psf =
     !isRent && property.price && property.saleable_area
@@ -1154,10 +1155,29 @@ function PropertyCard({
             <Maximize className="h-4 w-4" /> {property.saleable_area ?? "-"} 呎
           </span>
         </div>
+        {referralAgent ? (
+          <p data-referral-listing-label className="mt-3 text-xs text-muted-foreground">
+            由{" "}
+            <span className="font-medium text-foreground">
+              {referralAgent.name_zh || referralAgent.name_en || "晉誠地產"}
+            </span>{" "}
+            為你推薦
+          </p>
+        ) : null}
         <a
           href={whatsappAction.href}
           target={whatsappAction.mode === "contact" ? undefined : "_blank"}
           rel="noopener noreferrer"
+          onClick={() => {
+            if (referralAgent) {
+              void recordReferralContactClick({
+                agentStaffId: referralAgent.id,
+                eventType: "whatsapp_click",
+                entityType: "listing",
+                listingNo: publicPropertyNo(property),
+              });
+            }
+          }}
           className="mt-4"
         >
           <Button variant="outline" className="w-full">

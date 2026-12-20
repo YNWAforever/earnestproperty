@@ -21,7 +21,7 @@ function ShareMetric({
 }
 
 export function SharePerformancePanel({ report }: { report: ShareAnalyticsReport }) {
-  const { summary, agents, shareEventsAvailable } = report;
+  const { summary, agents, shareEventsAvailable, referralEventsAvailable } = report;
   return (
     <div data-share-analytics className="space-y-4">
       {!shareEventsAvailable ? (
@@ -31,6 +31,14 @@ export function SharePerformancePanel({ report }: { report: ShareAnalyticsReport
         >
           分享動作統計尚未套用資料庫遷移，以下只顯示已標記嘅分享歸因查詢及客戶查詢，並不代表分享次數為
           0。
+        </p>
+      ) : null}
+      {!referralEventsAvailable ? (
+        <p
+          role="status"
+          className="rounded border border-warning-accent/30 bg-warning/10 p-3 text-sm text-warning-foreground"
+        >
+          個人推薦連結嘅開啟及聯絡點擊統計尚未套用資料庫遷移，以下以「—」顯示，並不代表次數為零。
         </p>
       ) : null}
 
@@ -57,10 +65,25 @@ export function SharePerformancePanel({ report }: { report: ShareAnalyticsReport
         />
         <ShareMetric label="分享歸因查詢紀錄" value={summary.inquiries} />
         <ShareMetric label="分享歸因客戶查詢" value={summary.leads} />
+        <ShareMetric
+          label="推薦連結開啟"
+          value={summary.linkOpens}
+          unavailable={!referralEventsAvailable}
+        />
+        <ShareMetric
+          label="推薦 WhatsApp 點擊"
+          value={summary.whatsappClicks}
+          unavailable={!referralEventsAvailable}
+        />
+        <ShareMetric
+          label="推薦電話點擊"
+          value={summary.phoneClicks}
+          unavailable={!referralEventsAvailable}
+        />
       </div>
 
       <p className="text-sm text-muted-foreground">
-        分享動作只記錄代理、渠道及數量；查詢數字只包括由分享連結標記嘅查詢紀錄及客戶查詢，不能證明所有查詢都由分享帶來。
+        分享動作只記錄代理、渠道及數量；連結開啟及聯絡點擊為匿名匯總次數。查詢數字只包括由分享連結標記嘅查詢紀錄及客戶查詢，不能證明所有查詢都由分享帶來。
       </p>
 
       <table className="w-full text-sm">
@@ -126,6 +149,15 @@ export function SharePerformancePanel({ report }: { report: ShareAnalyticsReport
                   主頁
                 </th>
                 <th scope="col" className="p-3 text-right">
+                  開啟連結
+                </th>
+                <th scope="col" className="p-3 text-right">
+                  WhatsApp 點擊
+                </th>
+                <th scope="col" className="p-3 text-right">
+                  電話點擊
+                </th>
+                <th scope="col" className="p-3 text-right">
                   海報／列印
                 </th>
                 <th scope="col" className="p-3 text-right">
@@ -156,6 +188,15 @@ export function SharePerformancePanel({ report }: { report: ShareAnalyticsReport
                   </td>
                   <td className="p-3 text-right tabular-nums">
                     {shareEventsAvailable ? agent.hubShares.toLocaleString("zh-HK") : "—"}
+                  </td>
+                  <td className="p-3 text-right tabular-nums">
+                    {referralEventsAvailable ? agent.linkOpens.toLocaleString("zh-HK") : "—"}
+                  </td>
+                  <td className="p-3 text-right tabular-nums">
+                    {referralEventsAvailable ? agent.whatsappClicks.toLocaleString("zh-HK") : "—"}
+                  </td>
+                  <td className="p-3 text-right tabular-nums">
+                    {referralEventsAvailable ? agent.phoneClicks.toLocaleString("zh-HK") : "—"}
                   </td>
                   <td className="p-3 text-right tabular-nums">
                     {shareEventsAvailable

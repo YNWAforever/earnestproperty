@@ -65,6 +65,9 @@ export type ShareEventInput = z.infer<typeof shareEventInputSchema>;
 export type ShareAnalyticsAgent = {
   agentId: string | null;
   agentName: string;
+  linkOpens: number;
+  whatsappClicks: number;
+  phoneClicks: number;
   totalShares: number;
   listingShares: number;
   shortlistShares: number;
@@ -80,6 +83,9 @@ export type ShareAnalyticsAgent = {
 };
 
 export type ShareAnalyticsSummary = {
+  linkOpens: number;
+  whatsappClicks: number;
+  phoneClicks: number;
   totalShares: number;
   listingShares: number;
   shortlistShares: number;
@@ -103,6 +109,7 @@ type ChannelOutcome = {
 export type ShareAnalyticsReport = {
   range: { start: string; end: string };
   shareEventsAvailable: boolean;
+  referralEventsAvailable: boolean;
   channels: ChannelOutcome[];
   agents: ShareAnalyticsAgent[];
   summary: ShareAnalyticsSummary;
@@ -125,6 +132,9 @@ function baseAgent(input: { agentId: string | null; agentName: string }): ShareA
   return {
     agentId: input.agentId,
     agentName: input.agentName,
+    linkOpens: 0,
+    whatsappClicks: 0,
+    phoneClicks: 0,
     totalShares: 0,
     listingShares: 0,
     shortlistShares: 0,
@@ -143,8 +153,13 @@ function baseAgent(input: { agentId: string | null; agentName: string }): ShareA
 export function mergeShareAnalyticsRows(
   shareRows: readonly Record<string, unknown>[],
   outcomeRows: readonly Record<string, unknown>[],
+  referralRows: readonly Record<string, unknown>[] = [],
 ): ShareAnalyticsAgent[] {
-  if (shareRows.length > MAX_REPORT_ROWS || outcomeRows.length > MAX_REPORT_ROWS) {
+  if (
+    shareRows.length > MAX_REPORT_ROWS ||
+    outcomeRows.length > MAX_REPORT_ROWS ||
+    referralRows.length > MAX_REPORT_ROWS
+  ) {
     throw new Error("INVALID_SHARE_AGGREGATE");
   }
   const byAgent = new Map<string, ShareAnalyticsAgent>();
@@ -174,10 +189,21 @@ export function mergeShareAnalyticsRows(
     existing.leads = integer(row.leads);
     byAgent.set(key, existing);
   }
+  for (const row of referralRows) {
+    const agentId = text(row.agent_id, "") || null;
+    const key = agentId ?? "__unknown__";
+    const existing =
+      byAgent.get(key) ?? baseAgent({ agentId, agentName: text(row.agent_name, "未命名代理") });
+    existing.linkOpens = integer(row.link_opens);
+    existing.whatsappClicks = integer(row.whatsapp_clicks);
+    existing.phoneClicks = integer(row.phone_clicks);
+    byAgent.set(key, existing);
+  }
   return [...byAgent.values()].sort(
     (left, right) =>
       right.inquiries - left.inquiries ||
       right.leads - left.leads ||
+      right.linkOpens - left.linkOpens ||
       right.totalShares - left.totalShares ||
       left.agentName.localeCompare(right.agentName, "zh-HK"),
   );
@@ -200,6 +226,9 @@ export function summarizeShareAnalytics(
 ): ShareAnalyticsSummary {
   return agents.reduce(
     (total, agent) => ({
+      linkOpens: total.linkOpens + agent.linkOpens,
+      whatsappClicks: total.whatsappClicks + agent.whatsappClicks,
+      phoneClicks: total.phoneClicks + agent.phoneClicks,
       totalShares: total.totalShares + agent.totalShares,
       listingShares: total.listingShares + agent.listingShares,
       shortlistShares: total.shortlistShares + agent.shortlistShares,
@@ -214,6 +243,9 @@ export function summarizeShareAnalytics(
       leads: total.leads + agent.leads,
     }),
     {
+      linkOpens: 0,
+      whatsappClicks: 0,
+      phoneClicks: 0,
       totalShares: 0,
       listingShares: 0,
       shortlistShares: 0,

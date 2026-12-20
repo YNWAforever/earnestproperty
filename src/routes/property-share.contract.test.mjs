@@ -98,8 +98,15 @@ test("search and re-sharing preserve attribution", () => {
     /buildPropertyShareUrl\(\{[\s\S]*?agentSlug: sharedAgent\?\.public_slug[\s\S]*?deal: search.deal/,
   );
 });
-test("unavailable share profiles fall back to the listing contacts", () => {
-  assert.match(route, /fetchNeonPublicAgentProfileForShare\(.*?\.catch\(\(\) => null\)/s);
+test("the root personal-referral resolver feeds the property page and unavailable profiles fall back to listing contacts", () => {
+  assert.match(route, /const sharedAgent = context\.referralAgent \?\? null/);
+  assert.match(route, /sharedAgent \?\? correspondentAgents\[0\] \?\? property\.profiles/);
+  const root = read("src/routes/__root.tsx");
+  assert.match(root, /resolvePublicReferralProfile/);
+  assert.match(root, /new URLSearchParams\(location\.searchStr\)\.get\("agent"\)/);
+  const resolver = read("src/lib/public-referral.server.ts");
+  assert.match(resolver, /PUBLIC_REFERRAL_COOKIE/);
+  assert.match(resolver, /identity\.openedViaRequested/);
   assert.match(route, /sharedAgent \?\? correspondentAgents\[0\] \?\? property.profiles/);
   const query = read("src/lib/neon/public-data.server.ts")
     .split("function fetchPublicAgentProfileForShare")[1]
@@ -123,4 +130,18 @@ test("the selected agent reaches desktop, mobile, enquiry and analytics", () => 
     read("src/components/property/PropertyInquiryForm.tsx"),
     /buildPropertyInquiryPayload\(\{[\s\S]*?sharedAgentId,/,
   );
+});
+test("cookie-branded public pages opt out of the shared CDN cache", () => {
+  const cache = read("src/lib/http/public-cache.js");
+  assert.match(cache, /ctx\.loaderData\.referralAgent/);
+  for (const path of [
+    "src/routes/index.tsx",
+    "src/routes/listings.tsx",
+    "src/routes/property.$listingNo.tsx",
+    "src/routes/castle-peak-road.index.tsx",
+    "src/routes/castle-peak-road.$segment.tsx",
+  ]) {
+    const source = read(path);
+    assert.match(source, /context\.referralAgent \?\? null/, path);
+  }
 });

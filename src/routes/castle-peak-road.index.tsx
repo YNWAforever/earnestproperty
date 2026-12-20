@@ -36,6 +36,7 @@ import {
 import { renderableFaqs } from "@/lib/faq";
 import { jsonLdScript } from "@/lib/schema";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
+import type { NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
 
 type HubLoaderData = {
   inventories: Record<string, CorridorInventory>;
@@ -46,10 +47,11 @@ type HubLoaderData = {
    * unpublished estate is omitted rather than linked to a page that 404s.
    */
   publishedEstateSlugs: string[];
+  referralAgent: NeonPublicAgentProfile | null;
 };
 
 export const Route = createFileRoute("/castle-peak-road/")({
-  loader: async (): Promise<HubLoaderData> => {
+  loader: async ({ context }): Promise<HubLoaderData> => {
     // One bounded, batched query per approved group (fetchEstatesForAreaGroup
     // asks for that group's canonical slugs in a single round trip) rather
     // than a per-estate request loop.
@@ -112,6 +114,7 @@ export const Route = createFileRoute("/castle-peak-road/")({
     );
 
     return {
+      referralAgent: context.referralAgent ?? null,
       inventories: Object.fromEntries(rows.map((row) => [row.slug, row.inventory])),
       priceSnapshots: Object.fromEntries(rows.map((row) => [row.slug, row.priceSnapshot])),
       publishedEstateSlugs: publishedByGroup.flat().map((estate) => estate.slug),

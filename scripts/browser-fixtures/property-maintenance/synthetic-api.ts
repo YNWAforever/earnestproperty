@@ -230,6 +230,25 @@ export async function fetchAdminPropertyGroups({ data }: { data: PropertyGroupFi
   return snapshot;
 }
 
+export async function fetchAdminShareInventory({ data }: { data: PropertyGroupFilters }) {
+  call("share-inventory", data);
+  const rows = structuredClone(readStore()).filter(
+    (row) =>
+      !data.q ||
+      [row.propertyNo, row.estateName, `EXTERNAL-${Number(row.propertyNo.slice(1))}`].some(
+        (value) => value?.includes(data.q!),
+      ),
+  );
+  const page = data.page ?? 1,
+    pageSize = data.pageSize ?? 30;
+  return {
+    rows: rows.slice((page - 1) * pageSize, page * pageSize),
+    total: rows.length,
+    page,
+    pageSize,
+  };
+}
+
 export async function saveAdminPropertyManagement({ data }: { data: PropertyManagementInput }) {
   call("save", data);
   const captured = context();

@@ -26,6 +26,10 @@ await build({
         find: /^@\/(auth|hooks\/use-neon-auth|lib\/neon\/(admin-data|admin-property-sync))$/,
         replacement: resolve(root, "synthetic-api.ts"),
       },
+      {
+        find: /^@\/lib\/public-referral$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
+      },
       { find: "@", replacement: resolve(workspace, "src") },
     ],
   },

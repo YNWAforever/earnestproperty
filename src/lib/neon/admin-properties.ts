@@ -20,6 +20,13 @@ const groupsServer = createServerFn({ method: "GET" })
     const { listAdminPropertyGroups } = await import("./admin-properties.server");
     return listAdminPropertyGroups(data, actor);
   });
+const shareInventoryServer = createServerFn({ method: "GET" })
+  .inputValidator(propertyGroupFiltersSchema)
+  .handler(async ({ data }) => {
+    const actor = await staff();
+    const { listShareablePropertyGroups } = await import("./admin-properties.server");
+    return listShareablePropertyGroups(data, actor);
+  });
 const detailServer = createServerFn({ method: "GET" })
   .inputValidator(z.object({ id: z.string().min(1).max(100) }).strict())
   .handler(async ({ data }) => {
@@ -36,6 +43,9 @@ const saveServer = createServerFn({ method: "POST" })
   });
 export async function fetchAdminPropertyGroups(input: { data: PropertyGroupFilters }) {
   return unwrapServerFnResponse(groupsServer(await withStaffAuthHeaders(input)));
+}
+export async function fetchAdminShareInventory(input: { data: PropertyGroupFilters }) {
+  return unwrapServerFnResponse(shareInventoryServer(await withStaffAuthHeaders(input)));
 }
 export async function fetchAdminManagedProperty(input: { data: { id: string } }) {
   return unwrapServerFnResponse(detailServer(await withStaffAuthHeaders(input)));

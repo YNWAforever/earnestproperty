@@ -12,7 +12,10 @@ import {
 } from "@/components/ui/sheet";
 import { SiteLink } from "@/components/site/SiteLink";
 import { hrefPathname } from "@/lib/site-links";
-import { whatsappUrl } from "@/config/site";
+import { SITE_CONTACT, whatsappUrl } from "@/config/site";
+import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
+import { toWhatsAppHref } from "@/lib/contact-links";
+import { usePublicReferralAgent } from "@/hooks/use-public-referral";
 import { getClientAreaGroup } from "@/content/client-area-presentation";
 import logoHorizontal from "@/assets/logo-earnest-horizontal.png";
 
@@ -314,10 +317,12 @@ function MegaMenuPanel({
   menu,
   onLinkClick,
   hidden = false,
+  whatsappHref,
 }: {
   menu: MegaMenuGroup;
   onLinkClick: () => void;
   hidden?: boolean;
+  whatsappHref?: string;
 }) {
   return (
     <div
@@ -345,7 +350,15 @@ function MegaMenuPanel({
         </div>
       </div>
       <div className="border-t border-border/70 bg-muted/35 px-5 py-3">
-        <MegaMenuLink item={menu.cta} variant="cta" onClick={onLinkClick} />
+        <MegaMenuLink
+          item={
+            menu.ctaMirrorsGlobalWhatsapp && whatsappHref
+              ? { href: whatsappHref, label: menu.cta.label }
+              : menu.cta
+          }
+          variant="cta"
+          onClick={onLinkClick}
+        />
       </div>
     </div>
   );
@@ -357,7 +370,14 @@ export function SiteHeader() {
   const headerRef = useRef<HTMLElement | null>(null);
   const triggerRefs = useRef<Map<MegaMenuId, HTMLButtonElement>>(new Map());
   const location = useRouterState({ select: (state) => state.location });
-  const WHATSAPP_URL = whatsappUrl("你好，我想查詢深井／青山公路／汀九物業");
+  const referralAgent = usePublicReferralAgent();
+  const whatsappMessage = "你好，我想查詢深井／青山公路／汀九物業";
+  const WHATSAPP_URL = referralAgent
+    ? (toWhatsAppHref(
+        referralAgent.whatsapp || SITE_CONTACT.whatsappPhone,
+        `${whatsappMessage}，想搵 ${referralAgent.name_zh || referralAgent.name_en || "晉誠地產"} 幫手。`,
+      ) ?? whatsappUrl(whatsappMessage))
+    : whatsappUrl(whatsappMessage);
   const activeMenu = megaMenus.find((menu) => menu.id === activeMegaMenu);
 
   // Closing via Escape or an outside click must not strand focus on a
@@ -487,6 +507,7 @@ export function SiteHeader() {
                 menu={menu}
                 onLinkClick={closeMegaMenu}
                 hidden={activeMegaMenu !== menu.id}
+                whatsappHref={referralAgent ? WHATSAPP_URL : undefined}
               />
             ),
           )}
@@ -498,7 +519,16 @@ export function SiteHeader() {
               href={WHATSAPP_URL}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={() => setActiveMegaMenu(null)}
+              onClick={() => {
+                setActiveMegaMenu(null);
+                if (referralAgent) {
+                  void recordReferralContactClick({
+                    agentStaffId: referralAgent.id,
+                    eventType: "whatsapp_click",
+                    entityType: "agent_hub",
+                  });
+                }
+              }}
             >
               <MessageCircle className="h-4 w-4" />
               WhatsApp
@@ -565,7 +595,16 @@ export function SiteHeader() {
                     href={WHATSAPP_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    onClick={() => setOpen(false)}
+                    onClick={() => {
+                      setOpen(false);
+                      if (referralAgent) {
+                        void recordReferralContactClick({
+                          agentStaffId: referralAgent.id,
+                          eventType: "whatsapp_click",
+                          entityType: "agent_hub",
+                        });
+                      }
+                    }}
                   >
                     <MessageCircle className="h-4 w-4" />
                     WhatsApp 查詢

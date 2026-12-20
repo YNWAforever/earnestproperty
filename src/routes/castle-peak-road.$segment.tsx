@@ -25,15 +25,17 @@ import { renderableFaqs } from "@/lib/faq";
 import { sanitizeListingText } from "@/lib/format";
 import { jsonLdScript } from "@/lib/schema";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
+import type { NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
 
 type SegmentLoaderData = {
   segment: CorridorSegment;
   inventory: CorridorInventoryData;
   nearbyInventory: CorridorInventoryData;
+  referralAgent: NeonPublicAgentProfile | null;
 };
 
 export const Route = createFileRoute("/castle-peak-road/$segment")({
-  loader: async ({ params }): Promise<SegmentLoaderData> => {
+  loader: async ({ params, context }): Promise<SegmentLoaderData> => {
     const segment = getCastlePeakRoadSegment(params.segment);
     if (!segment) throw notFound();
 
@@ -57,7 +59,7 @@ export const Route = createFileRoute("/castle-peak-road/$segment")({
       }).catch(() => emptyCorridorInventory()),
     ]);
 
-    return { segment, inventory, nearbyInventory };
+    return { segment, inventory, nearbyInventory, referralAgent: context.referralAgent ?? null };
   },
   head: ({ params, loaderData }) => {
     // Resolved from `params` as well, not just loaderData. head() still runs

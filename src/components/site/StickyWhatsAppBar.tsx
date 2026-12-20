@@ -1,7 +1,10 @@
 import { MessageCircle } from "lucide-react";
 
-import { whatsappUrl } from "@/config/site";
+import { SITE_CONTACT, whatsappUrl } from "@/config/site";
 import { buildContext, track } from "@/lib/analytics/events";
+import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
+import { toWhatsAppHref } from "@/lib/contact-links";
+import { usePublicReferralAgent } from "@/hooks/use-public-referral";
 import { mobileActionBarAttribute } from "./mobile-action-bar";
 
 /**
@@ -15,7 +18,14 @@ import { mobileActionBarAttribute } from "./mobile-action-bar";
  * button and mega-menu CTA, and keeps the floating 問樓助手 pill.
  */
 export function StickyWhatsAppBar() {
-  const href = whatsappUrl("你好，我想查詢深井／青山公路／汀九物業");
+  const referralAgent = usePublicReferralAgent();
+  const message = "你好，我想查詢深井／青山公路／汀九物業";
+  const href = referralAgent
+    ? (toWhatsAppHref(
+        referralAgent.whatsapp || SITE_CONTACT.whatsappPhone,
+        `${message}，想搵 ${referralAgent.name_zh || referralAgent.name_en || "晉誠地產"} 幫手。`,
+      ) ?? whatsappUrl(message))
+    : whatsappUrl(message);
 
   return (
     <aside
@@ -28,9 +38,16 @@ export function StickyWhatsAppBar() {
         href={href}
         target="_blank"
         rel="noopener noreferrer"
-        onClick={() =>
-          track({ name: "whatsapp_cta_click", payload: { source: "sticky-bar" } }, buildContext())
-        }
+        onClick={() => {
+          track({ name: "whatsapp_cta_click", payload: { source: "sticky-bar" } }, buildContext());
+          if (referralAgent) {
+            void recordReferralContactClick({
+              agentStaffId: referralAgent.id,
+              eventType: "whatsapp_click",
+              entityType: "agent_hub",
+            });
+          }
+        }}
         className="mx-auto flex min-h-11 max-w-6xl items-center justify-center gap-2 rounded-md bg-whatsapp px-4 py-2.5 text-sm font-semibold text-white hover:bg-whatsapp-hover"
       >
         <MessageCircle className="h-4 w-4" />

@@ -202,6 +202,11 @@ function AdminHome() {
               </Link>
             </Button>
           ) : null}
+          {roles.includes("agent") ? (
+            <Button asChild size="sm" variant="outline" className="h-11 lg:h-9">
+              <Link to="/admin/share-listings">分享樓盤</Link>
+            </Button>
+          ) : null}
           <Button onClick={refreshAll} size="sm" type="button" variant="outline">
             <RefreshCw aria-hidden="true" />
             重新整理

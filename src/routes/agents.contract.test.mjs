@@ -169,7 +169,7 @@ test("agent detail distinguishes loader failure from not-found and offers contac
   assert.match(detail, /aria-live="polite"/);
   assert.match(detail, /to="\/contact"/);
   assert.doesNotMatch(detail, /error\.message|String\(error\)|message=\{error/);
-  assert.match(detail, /查看代理放盤/);
+  assert.match(detail, /瀏覽全部樓盤/);
   assert.match(detail, /name: "description"/);
 });
 
@@ -494,12 +494,11 @@ test("matchesAgentFilters and groupAgentsByBranch prefer a branch_id match over 
   );
 });
 
-test("agents_.$slug.tsx's 查看代理放盤 button links to /listings scoped to this agent's real id", () => {
+test("agents_.$slug.tsx's 瀏覽全部樓盤 button opens the full public search under the saved Sales identity", () => {
   const detail = readExisting("src/routes/agents_.$slug.tsx");
-  assert.match(
-    detail,
-    /<Link to="\/listings" search={{ deal: "all", page: 1, agent: profile\.id }}>/,
-  );
+  assert.match(detail, /<Link to="\/listings" search={{ deal: "all", page: 1 }}>/);
+  assert.match(detail, /<Building2 className="mr-2 h-4 w-4" \/>\s*瀏覽全部樓盤/);
+  assert.doesNotMatch(detail, /search={{ deal: "all", page: 1, agent: profile\.id }}/);
 });
 
 test("/listings' Zod search schema exposes the agent param the profile CTA now links to", () => {

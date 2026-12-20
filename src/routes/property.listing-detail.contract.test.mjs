@@ -255,7 +255,7 @@ test("public inventory requires latest active offerings while legacy aliases rem
 function buildLoader() {
   const unavailableMatch = routeSource.match(/const UNAVAILABLE_STATUSES = new Set\(\[[^\]]*\]\);/);
   assert.ok(unavailableMatch, "expected UNAVAILABLE_STATUSES definition");
-  const startNeedle = "loader: async ({ params, deps }) => {";
+  const startNeedle = "loader: async ({ params, context }) => {";
   const bodyStart = routeSource.indexOf(startNeedle) + startNeedle.length;
   assert.ok(bodyStart > startNeedle.length - 1, "expected the route loader");
   const loaderSource = routeSource.slice(bodyStart);
@@ -265,7 +265,7 @@ function buildLoader() {
 
   const snippet = `
 ${unavailableMatch[0]}
-async function loader(params, deps) {
+async function loader(params, deps, context = {}) {
   const { buildPropertyShareSearch, fetchNeonPublicAgentProfileForShare, fetchPropertyByListingNo, notFound, redirect, fetchSimilarListings, fetchEstateTransactions, fetchEstateMarketBlock, fetchNeonBranches, resolveWhatsappLinks = async()=>({enabled:false,links:[],fallbackHref:null,actions:[]}), activePropertyOfferings = p=>p.offerings??[p], publicPropertyNo=p=>p.public_listing_no??p.listing_no, publicPropertyTitle=p=>p.title_zh??"", sanitizeListingText=s=>s, resolvePublicWaAction=offer=>({href:"/contact",mode:"contact",publicListingNo:offer.publicListingNo,dealType:offer.dealType}), resolveWebsiteActions=offers=>({actions:offers.map(offer=>({href:"/contact",mode:"contact",publicListingNo:offer.publicListingNo,dealType:offer.dealType}))}), resolveOldSearchCode = () => null } = deps;
   const SITE_CONTACT = { whatsappPhone: "" };
   ${body}
@@ -421,7 +421,7 @@ test("loader: offline/inactive/draft (and a missing listing_no) throw notFound b
 // FX-13 Task 2: old-site search codes (/property/b<estate>$) are tried only
 // after the real lookup misses, so a real number such as B054645 is never caught.
 test("old search code is checked only after the listing lookup misses", () => {
-  const loaderStart = routeSource.indexOf("loader: async ({ params, deps }) => {");
+  const loaderStart = routeSource.indexOf("loader: async ({ params, context }) => {");
   assert.ok(loaderStart !== -1, "expected the route loader");
   const lookupIdx = routeSource.indexOf("fetchPropertyByListingNo(params.listingNo)", loaderStart);
   const resolveIdx = routeSource.indexOf("resolveOldSearchCode(params.listingNo)", loaderStart);
@@ -911,8 +911,10 @@ test("property headers are set only when loaderData.property exists", async () =
 
 test("only an available shared listing renders the referral intro", () => {
   assert.equal([...routeSource.matchAll(/<PropertyShareIntro\b/g)].length, 1);
-  assert.match(
-    routeSource,
-    /\{\s*sharedAgent\s*&&\s*!isUnavailable\s*\?\s*\(\s*<PropertyShareIntro\b[^>]*\bonInquiry=\{focusInquiry\}[^>]*\/>\s*\)\s*:\s*null\s*\}/,
-  );
+  const start = routeSource.indexOf("{sharedAgent && !isUnavailable ? (");
+  const intro = routeSource.slice(start, routeSource.indexOf(") : null}", start));
+  assert.ok(start >= 0, "referral intro is gated by an available shared listing");
+  assert.match(intro, /<PropertyShareIntro\b/);
+  assert.match(intro, /\bonInquiry=\{focusInquiry\}/);
+  assert.match(intro, /\bonWhatsAppClick=\{/);
 });

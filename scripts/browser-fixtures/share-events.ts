@@ -13,9 +13,13 @@ export async function fetchShareAnalytics(
   return {
     range: { start: range.start, end: range.end },
     shareEventsAvailable: true,
+    referralEventsAvailable: true,
     channels: [],
     agents: [],
     summary: {
+      linkOpens: 0,
+      whatsappClicks: 0,
+      phoneClicks: 0,
       totalShares: 0,
       listingShares: 0,
       shortlistShares: 0,

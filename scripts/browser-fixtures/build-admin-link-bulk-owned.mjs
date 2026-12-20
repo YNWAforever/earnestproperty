@@ -47,6 +47,10 @@ await build({
         replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
       },
       { find: /^@\/(auth|hooks\/use-neon-auth)$/, replacement: resolve(root, "auth.ts") },
+      {
+        find: /^@\/lib\/public-referral$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
+      },
       { find: "@", replacement: resolve(workspace, "src") },
     ],
   },

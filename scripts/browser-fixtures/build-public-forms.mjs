@@ -20,6 +20,10 @@ await build({
         find: /^@\/lib\/analytics\/events$/,
         replacement: resolve(root, "synthetic-analytics.ts"),
       },
+      {
+        find: /^@\/lib\/public-referral$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
+      },
       { find: "@", replacement: resolve(workspace, "src") },
     ],
   },
