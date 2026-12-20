@@ -20,6 +20,10 @@ const FIRST_READ = {
     file: "src/lib/neon/admin-data.ts",
     anchor: "const fetchMySalesResultsServer",
   },
+  "/admin/share-listings": {
+    file: "src/lib/neon/admin-properties.ts",
+    anchor: "async function staff()",
+  },
   "/admin/leads": { file: "src/lib/neon/admin-data.ts", anchor: "const fetchAdminLeadsServer" },
   "/admin/whatsapp": {
     file: "src/lib/neon/admin-data.ts",
@@ -97,7 +101,7 @@ test("role guards cover every destination including the customer workflow tabs",
   assert.deepEqual(Object.keys(FIRST_READ).sort(), NAV_ENTRIES.map((e) => e.to).sort());
   const shellTargets = ADMIN_NAV_GROUPS.flatMap((group) => group.items.map((item) => item.to));
   const tabs = ["/admin/leads/command-center", "/admin/leads/share-results"];
-  assert.equal(new Set(shellTargets).size, 17);
+  assert.equal(new Set(shellTargets).size, 18);
   assert.deepEqual(
     [...shellTargets].sort(),
     NAV_ENTRIES.map((entry) => entry.to)
@@ -106,17 +110,18 @@ test("role guards cover every destination including the customer workflow tabs",
   );
   const workflow = read("src/components/admin/CustomerWorkflowNav.tsx");
   for (const tab of tabs) assert.ok(workflow.includes(`to: "${tab}"`));
-  assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "daily")?.items.length, 6);
+  assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "daily")?.items.length, 7);
   assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "management")?.collapsible, true);
   assert.equal(ADMIN_NAV_GROUPS.find((group) => group.id === "settings")?.collapsible, true);
 });
 
-test("an agent sees six daily destinations and no locked entries", () => {
+test("an agent sees seven daily destinations and no locked entries", () => {
   assert.deepEqual(
     visibleNavEntries(["agent"]).map((entry) => entry.to),
     [
       "/admin",
       "/admin/my-results",
+      "/admin/share-listings",
       "/admin/leads",
       "/admin/whatsapp",
       "/admin/listings",

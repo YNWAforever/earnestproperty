@@ -51,7 +51,7 @@ import {
   type ShareResultsData,
   type ShareResultsPeriod,
 } from "../admin/share-results";
-import { shareResultOutcomeSql } from "./share-results-sql";
+import { sharePeriodConditionSql, shareResultOutcomeSql } from "./share-results-sql";
 import {
   actionableAwaitingHumanReplySql,
   actionableHandoffConditionsSql,
@@ -5974,6 +5974,24 @@ export async function getMySalesResults(
     [actor.staffId],
   );
   const row = rows[0] ?? {};
+  const eventPeriod = sharePeriodConditionSql(period, "e.occurred_at");
+  const [website] = await queryRows<{
+    share_actions: number;
+    link_opens: number;
+    whatsapp_clicks: number;
+    phone_clicks: number;
+  }>(
+    `SELECT
+       (SELECT count(*)::int FROM share_events e
+         WHERE e.agent_staff_id=$1::uuid AND ${eventPeriod}) AS share_actions,
+       (SELECT count(*)::int FROM share_referral_events e
+         WHERE e.agent_staff_id=$1::uuid AND e.event_type='link_open' AND ${eventPeriod}) AS link_opens,
+       (SELECT count(*)::int FROM share_referral_events e
+         WHERE e.agent_staff_id=$1::uuid AND e.event_type='whatsapp_click' AND ${eventPeriod}) AS whatsapp_clicks,
+       (SELECT count(*)::int FROM share_referral_events e
+         WHERE e.agent_staff_id=$1::uuid AND e.event_type='phone_click' AND ${eventPeriod}) AS phone_clicks`,
+    [actor.staffId],
+  );
   return {
     period,
     generatedAt: new Date().toISOString(),
@@ -5987,6 +6005,12 @@ export async function getMySalesResults(
       enquiries: numberOrNull(row.share_enquiries) ?? 0,
       viewings: numberOrNull(row.share_viewings) ?? 0,
       closedWon: numberOrNull(row.share_closed_won) ?? 0,
+    },
+    website: {
+      shareActions: numberOrNull(website?.share_actions) ?? 0,
+      linkOpens: numberOrNull(website?.link_opens) ?? 0,
+      whatsappClicks: numberOrNull(website?.whatsapp_clicks) ?? 0,
+      phoneClicks: numberOrNull(website?.phone_clicks) ?? 0,
     },
   };
 }

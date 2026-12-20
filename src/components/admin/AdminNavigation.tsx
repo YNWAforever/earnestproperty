@@ -11,6 +11,7 @@ import {
   Receipt,
   Send,
   ServerCog,
+  Share2,
   UserRoundCog,
   Users,
   UsersRound,
@@ -34,6 +35,7 @@ const icons = {
   agent: UserRoundCog,
   team: Users,
   segments: UsersRound,
+  share: Share2,
 };
 
 const GROUP_PREFS_KEY = "earnest:admin-nav-open-groups";

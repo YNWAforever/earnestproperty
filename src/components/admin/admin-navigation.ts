@@ -21,6 +21,7 @@ export const ADMIN_NAV_GROUPS = [
     items: [
       { to: "/admin", label: "總覽", icon: "overview", activeExact: true },
       { to: "/admin/my-results", label: "我的成效", icon: "overview", activeExact: true },
+      { to: "/admin/share-listings", label: "分享樓盤", icon: "share", activeExact: true },
       {
         to: "/admin/leads",
         label: "客戶查詢",

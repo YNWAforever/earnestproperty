@@ -232,13 +232,36 @@ export async function fetchAdminPropertyGroups({ data }: { data: PropertyGroupFi
 
 export async function fetchAdminShareInventory({ data }: { data: PropertyGroupFilters }) {
   call("share-inventory", data);
-  const rows = structuredClone(readStore()).filter(
-    (row) =>
-      !data.q ||
-      [row.propertyNo, row.estateName, `EXTERNAL-${Number(row.propertyNo.slice(1))}`].some(
-        (value) => value?.includes(data.q!),
-      ),
-  );
+  const rows = structuredClone(readStore())
+    .filter(
+      (row) =>
+        (!data.q ||
+          [row.propertyNo, row.estateName, `EXTERNAL-${Number(row.propertyNo.slice(1))}`].some(
+            (value) => value?.includes(data.q!),
+          )) &&
+        (!data.deal || data.deal === "all" || row.offerings[data.deal]?.status === "active") &&
+        (data.assigned !== "own" ||
+          Object.values(row.offerings).some((offer) => offer?.agentId === state.binding)) &&
+        (data.hasVideo !== true || Boolean(row.shared.video_url?.trim())),
+    )
+    .sort((left, right) => {
+      const direction = data.direction === "asc" ? 1 : -1;
+      const field =
+        data.sort === "salePrice"
+          ? (row: typeof left) => row.offerings.sale?.price ?? null
+          : data.sort === "rentPrice"
+            ? (row: typeof left) => row.offerings.rent?.rent ?? null
+            : (row: typeof left) => row.updatedAt;
+      const a = field(left),
+        b = field(right);
+      if (a === b) return left.propertyNo.localeCompare(right.propertyNo);
+      if (a === null) return 1;
+      if (b === null) return -1;
+      if (typeof a === "string" && typeof b === "string") {
+        return a.localeCompare(b) * direction;
+      }
+      return (Number(a) - Number(b)) * direction;
+    });
   const page = data.page ?? 1,
     pageSize = data.pageSize ?? 30;
   return {

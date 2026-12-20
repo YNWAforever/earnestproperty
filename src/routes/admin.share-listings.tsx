@@ -17,8 +17,17 @@ import { useNeonAuth } from "@/hooks/use-neon-auth";
 import { offeringPrice, neutralPropertyTitle } from "@/lib/admin/property-management-ui";
 import { fetchAdminShareInventory } from "@/lib/neon/admin-properties";
 import type { PropertyGroupPage } from "@/lib/neon/admin-properties.types";
+import { formatHkDateTime } from "@/lib/format";
 import { MAX_SHORTLIST_LISTINGS } from "@/lib/property-shortlist.js";
 import { cn } from "@/lib/utils";
+
+const SHARE_SORT_OPTIONS = {
+  updated: { label: "最新更新", sort: "updated", direction: "desc" },
+  salePriceAsc: { label: "售價由低至高", sort: "salePrice", direction: "asc" },
+  salePriceDesc: { label: "售價由高至低", sort: "salePrice", direction: "desc" },
+  rentPriceAsc: { label: "租金由低至高", sort: "rentPrice", direction: "asc" },
+} as const;
+type ShareSortKey = keyof typeof SHARE_SORT_OPTIONS;
 
 export const Route = createFileRoute("/admin/share-listings")({
   head: () => ({
@@ -52,6 +61,9 @@ function AdminShareListingsWorkspace() {
   const [busy, setBusy] = useState(true);
   const [query, setQuery] = useState("");
   const [deal, setDeal] = useState<"all" | "sale" | "rent">("all");
+  const [assigned, setAssigned] = useState<"all" | "own">("all");
+  const [videoOnly, setVideoOnly] = useState(false);
+  const [sortKey, setSortKey] = useState<ShareSortKey>("updated");
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -61,10 +73,15 @@ function AdminShareListingsWorkspace() {
     const timer = window.setTimeout(() => {
       setBusy(true);
       setError(null);
+      const sort = SHARE_SORT_OPTIONS[sortKey];
       fetchAdminShareInventory({
         data: {
           q: query.trim() || undefined,
           deal,
+          ...(assigned === "own" ? { assigned: "own" as const } : {}),
+          ...(videoOnly ? { hasVideo: true } : {}),
+          sort: sort.sort,
+          direction: sort.direction,
           status: "active",
           publication: "public",
           page,
@@ -89,10 +106,25 @@ function AdminShareListingsWorkspace() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, deal, page, retry]);
+  }, [query, deal, assigned, videoOnly, sortKey, page, retry]);
 
   const selectedRows = data?.rows.filter((row) => selected.has(row.propertyNo)) ?? [];
   const maxSelected = selected.size >= MAX_SHORTLIST_LISTINGS;
+  const filtersActive =
+    Boolean(query.trim()) ||
+    deal !== "all" ||
+    assigned === "own" ||
+    videoOnly ||
+    sortKey !== "updated";
+
+  function resetFilters() {
+    setQuery("");
+    setDeal("all");
+    setAssigned("all");
+    setVideoOnly(false);
+    setSortKey("updated");
+    setPage(1);
+  }
 
   function toggle(propertyNo: string) {
     setSelected((current) => {
@@ -114,7 +146,7 @@ function AdminShareListingsWorkspace() {
         loading={contextLoading}
         error={Boolean(contextError)}
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2" aria-label="可分享樓盤篩選">
         <Input
           aria-label="搜尋可分享樓盤"
           placeholder="搜尋樓盤、屋苑或樓編"
@@ -138,6 +170,50 @@ function AdminShareListingsWorkspace() {
           <option value="sale">出售</option>
           <option value="rent">出租</option>
         </select>
+        <select
+          aria-label="負責範圍"
+          className={cn(nativeFieldClassName, "w-full sm:w-44")}
+          value={assigned}
+          onChange={(event) => {
+            setAssigned(event.target.value as "all" | "own");
+            setPage(1);
+          }}
+        >
+          <option value="all">全公司樓盤</option>
+          <option value="own">只睇我負責</option>
+        </select>
+        <select
+          aria-label="影片篩選"
+          className={cn(nativeFieldClassName, "w-full sm:w-36")}
+          value={videoOnly ? "video" : "all"}
+          onChange={(event) => {
+            setVideoOnly(event.target.value === "video");
+            setPage(1);
+          }}
+        >
+          <option value="all">全部樓盤</option>
+          <option value="video">有影片</option>
+        </select>
+        <select
+          aria-label="分享樓盤排序"
+          className={cn(nativeFieldClassName, "w-full sm:w-48")}
+          value={sortKey}
+          onChange={(event) => {
+            setSortKey(event.target.value as ShareSortKey);
+            setPage(1);
+          }}
+        >
+          {Object.entries(SHARE_SORT_OPTIONS).map(([value, option]) => (
+            <option key={value} value={value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {filtersActive ? (
+          <Button type="button" size="sm" variant="ghost" className="h-11" onClick={resetFilters}>
+            重設篩選
+          </Button>
+        ) : null}
       </div>
       <AgentShareTableNotice
         context={context}
@@ -202,6 +278,9 @@ function AdminShareListingsWorkspace() {
                           ]
                             .filter(Boolean)
                             .join(" · ")}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          更新 {formatHkDateTime(row.updatedAt) ?? "—"}
                         </p>
                       </div>
                     </div>

@@ -501,6 +501,17 @@ test("agents_.$slug.tsx's 瀏覽全部樓盤 button opens the full public search
   assert.doesNotMatch(detail, /search={{ deal: "all", page: 1, agent: profile\.id }}/);
 });
 
+test("personal hub adds company latest listings plus promo and rent entry points without losing the Sales", () => {
+  const detail = readExisting("src/routes/agents_.$slug.tsx");
+  assert.match(detail, /searchListings\(\{ deal: "all", sort: "newest", page: 1, pageSize: 3 \}\)/);
+  assert.match(detail, /data-personal-company-listings/);
+  assert.match(detail, /id="personal-company-listings-heading"/);
+  assert.match(detail, /\{name\} 為你推薦的最新放盤/);
+  assert.match(detail, /hash="homepage-promo-listings"/);
+  assert.match(detail, /search=\{\{ deal: "rent", page: 1 \}\}/);
+  assert.match(detail, /companyListings\.rows\.map\(\(listing\)/);
+});
+
 test("/listings' Zod search schema exposes the agent param the profile CTA now links to", () => {
   const listings = read("src/routes/listings.tsx");
   const schemaBody = listings.slice(

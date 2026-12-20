@@ -20,7 +20,7 @@ test("NAV-01 desktop collapse persists only the preference and keeps named links
     "false",
   );
   const nav = sidebarNav(page);
-  await expect(nav.getByRole("link")).toHaveCount(16);
+  await expect(nav.getByRole("link")).toHaveCount(17);
   const analytics = nav.getByRole("link", { name: "營運與轉換", exact: true });
   await expect(analytics).toBeVisible();
   await analytics.focus();
@@ -41,12 +41,12 @@ test("NAV-01 desktop collapse persists only the preference and keeps named links
   expect((await sidebar.boundingBox())!.width).toBe(256);
 });
 
-test("NAV-02/03 role-filtered groups retain five daily, six agent and one viewer visible destinations", async ({
+test("NAV-02/03 role-filtered groups retain six daily, seven agent and one viewer visible destinations", async ({
   page,
 }) => {
   await fixture.open(page);
   const nav = sidebarNav(page);
-  await expect(nav.getByRole("link")).toHaveCount(5);
+  await expect(nav.getByRole("link")).toHaveCount(6);
   await expect(nav.locator("[data-admin-nav-group-label]")).toHaveText([
     "日常工作",
     "管理與推廣",
@@ -58,6 +58,7 @@ test("NAV-02/03 role-filtered groups retain five daily, six agent and one viewer
       .evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
   ).toEqual([
     "/admin",
+    "/admin/share-listings",
     "/admin/leads",
     "/admin/whatsapp",
     "/admin/listings",
@@ -72,15 +73,15 @@ test("NAV-02/03 role-filtered groups retain five daily, six agent and one viewer
   await page.keyboard.press("Enter");
   await expect(management).toHaveAttribute("aria-expanded", "true");
   await expect(nav.getByRole("link", { name: "營運與轉換", exact: true })).toBeVisible();
-  await expect(nav.getByRole("link")).toHaveCount(11);
+  await expect(nav.getByRole("link")).toHaveCount(12);
   await settings.focus();
   await page.keyboard.press("Space");
   await expect(settings).toHaveAttribute("aria-expanded", "true");
   await expect(nav.getByRole("link", { name: "系統營運", exact: true })).toBeVisible();
-  await expect(nav.getByRole("link")).toHaveCount(16);
+  await expect(nav.getByRole("link")).toHaveCount(17);
 
   await page.evaluate(() => window.dailyWorkFixture.changeContext("actor-a", "agent"));
-  await expect(nav.getByRole("link")).toHaveCount(6);
+  await expect(nav.getByRole("link")).toHaveCount(7);
   await expect(nav.locator("[data-admin-nav-group-label]")).toHaveText(["日常工作"]);
   await expect(nav.locator("[data-admin-nav-group-toggle]")).toHaveCount(0);
   expect(
@@ -90,6 +91,7 @@ test("NAV-02/03 role-filtered groups retain five daily, six agent and one viewer
   ).toEqual([
     "/admin",
     "/admin/my-results",
+    "/admin/share-listings",
     "/admin/leads",
     "/admin/whatsapp",
     "/admin/listings",
@@ -257,7 +259,7 @@ test("customer workflow shortcut stays in the workflow tabs, with one active sid
 }) => {
   await fixture.open(page, { path: "/admin/leads/command-center", role: "manager" });
   const nav = sidebarNav(page);
-  await expect(nav.getByRole("link")).toHaveCount(5);
+  await expect(nav.getByRole("link")).toHaveCount(6);
   await expect(nav.locator('a[href="/admin/leads/command-center"]')).toHaveCount(0);
   const leads = nav.getByRole("link", { name: "客戶查詢", exact: true });
   await expect(leads).toHaveAttribute("aria-current", "page");
@@ -309,6 +311,7 @@ for (const width of [390, 1440]) {
     "/admin/leads/share-results",
     "/admin/whatsapp",
     "/admin/listings",
+    "/admin/share-listings",
     "/admin/analytics",
     "/admin/operations",
   ]) {

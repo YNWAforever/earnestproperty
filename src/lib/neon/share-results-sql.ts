@@ -1,5 +1,16 @@
 import type { ShareResultOutcome, ShareResultsPeriod } from "../admin/share-results.ts";
 
+export function sharePeriodConditionSql(period: ShareResultsPeriod, column: string) {
+  if (!/^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?$/i.test(column)) {
+    throw new Error("INVALID_SHARE_PERIOD_COLUMN");
+  }
+  if (period === "all") return "true";
+  const unit = period === "week" ? "week" : "month";
+  const start = `date_trunc('${unit}', now() AT TIME ZONE 'Asia/Hong_Kong')`;
+  return `(${column} >= (${start} AT TIME ZONE 'Asia/Hong_Kong')
+    AND ${column} < ((${start} + interval '1 ${unit}') AT TIME ZONE 'Asia/Hong_Kong'))`;
+}
+
 export function shareResultOutcomeSql(period: ShareResultsPeriod, outcome: ShareResultOutcome) {
   const unit = period === "week" ? "week" : "month";
   const start = `date_trunc('${unit}', now() AT TIME ZONE 'Asia/Hong_Kong')`;

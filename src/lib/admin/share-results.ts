@@ -66,6 +66,13 @@ export type SalesResultsData = {
     viewings: number;
     closedWon: number;
   };
+  /** Aggregate actions on this Sales's personal website; separate from attributed leads. */
+  website: {
+    shareActions: number;
+    linkOpens: number;
+    whatsappClicks: number;
+    phoneClicks: number;
+  };
 };
 
 export function isShareResultsPeriod(value: unknown): value is ShareResultsPeriod {

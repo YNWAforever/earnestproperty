@@ -42,3 +42,11 @@ test("share inventory forces live public groups for Sales without widening edit 
   const own = buildAdminPropertyGroupsQuery({ status: "all" }, actor);
   assert.match(own.statement, /p\.agent_id=\$1::uuid/);
 });
+
+test("share inventory supports own-assigned and video filters without changing listing scope", () => {
+  const actor = { staffId: "10000000-0000-0000-0000-000000000001", roles: ["agent"] };
+  const own = buildShareablePropertyGroupsQuery({ assigned: "own", hasVideo: true }, actor);
+  assert.match(own.statement, /p\.agent_id=\$1::uuid/);
+  assert.match(own.statement, /p\.video_url ~ '\[\^\[:space:\]\]'/);
+  assert.equal(own.params[0], actor.staffId);
+});

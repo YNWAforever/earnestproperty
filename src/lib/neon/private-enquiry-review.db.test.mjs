@@ -18,6 +18,8 @@ const BASE = [
   "20261218130000_crm_lead_closed_won_at.sql",
   "20261219090000_crm_private_enquiries.sql",
   "20261219100000_crm_private_enquiry_workflows.sql",
+  "20261216120000_share_events.sql",
+  "20261220120000_share_referral_events.sql",
 ].map(sql);
 const SHIM = `
 ALTER TABLE properties ADD COLUMN IF NOT EXISTS source_authority text;

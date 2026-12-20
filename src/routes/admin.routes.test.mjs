@@ -81,6 +81,7 @@ test("operations shell follows the approved navigation groups and exact Team sta
       [
         "/admin",
         "/admin/my-results",
+        "/admin/share-listings",
         "/admin/leads",
         "/admin/whatsapp",
         "/admin/listings",
@@ -1081,8 +1082,8 @@ test("protected owner accounts are enforced server-side, not only hidden in the 
 test("sidebar has no duplicate destinations and is fully grouped", () => {
   const entries = ADMIN_NAV_GROUPS.flatMap((group) => group.items);
   const destinations = entries.map((item) => item.to);
-  assert.equal(new Set(destinations).size, 17);
-  assert.equal(destinations.length, 17);
+  assert.equal(new Set(destinations).size, 18);
+  assert.equal(destinations.length, 18);
   assert.ok(!destinations.includes("/admin/leads/command-center"));
   assert.equal(entries.find((item) => item.to === "/admin/property-sync")?.label, "盤源同步");
   assert.ok(
