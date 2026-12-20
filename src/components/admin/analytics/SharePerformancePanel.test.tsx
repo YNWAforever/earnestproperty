@@ -70,7 +70,8 @@ describe("SharePerformancePanel", () => {
     expect($("table").text()).toContain("2");
     expect($("body").text()).toContain("分享動作總數");
     expect($("body").text()).toContain("分享歸因查詢紀錄");
-    expect($("body").text()).toContain("推薦連結開啟");
+    expect($("body").text()).toContain("工作階段開啟");
+    expect($("body").text()).toContain("瀏覽器工作階段估算");
     expect($("body").text()).toContain("推薦 WhatsApp 點擊");
     expect($("body").text()).toContain("推薦電話點擊");
   });
@@ -124,6 +125,6 @@ describe("SharePerformancePanel", () => {
       ),
     );
     expect($("[role='status']").text()).toContain("個人推薦連結");
-    expect($("body").text()).toContain("推薦連結開啟");
+    expect($("body").text()).toContain("工作階段開啟");
   });
 });

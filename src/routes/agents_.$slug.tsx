@@ -20,6 +20,8 @@ import { buildAgentHubShareMessage, buildAgentHubUrl } from "@/lib/property-shar
 import { fetchListingsForAgent, searchListings, type ListingRow } from "@/lib/queries";
 import { agentPersonSchema, jsonLdScript } from "@/lib/schema";
 import { buildContext, track, useTrackPageView } from "@/lib/analytics/events";
+import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
+import { usePublicReferralPreview } from "@/hooks/use-public-referral";
 
 export const Route = createFileRoute("/agents_/$slug")({
   loader: async ({ params }) => {
@@ -110,6 +112,9 @@ function AgentProfilePage() {
   });
   const agentSlug = profile.public_slug ?? profile.id;
   const hubUrl = buildAgentHubUrl({ siteUrl: SITE_URL, agentSlug: profile.public_slug });
+  const preview = usePublicReferralPreview();
+  const previewSearch =
+    preview && profile.public_slug ? { preview: "1" as const, share: profile.public_slug } : {};
   const hubMessage = buildAgentHubShareMessage({
     agentName: name,
     saleCount: listings.filter((listing) => listing.deal_type === "sale").length,
@@ -126,6 +131,18 @@ function AgentProfilePage() {
   );
   function handleWhatsAppClick() {
     track({ name: "agent_whatsapp_click", payload: { agentSlug } }, buildContext({ agentSlug }));
+    void recordReferralContactClick({
+      agentStaffId: profile.id,
+      eventType: "whatsapp_click",
+      entityType: "agent_hub",
+    });
+  }
+  function handlePhoneClick() {
+    void recordReferralContactClick({
+      agentStaffId: profile.id,
+      eventType: "phone_click",
+      entityType: "agent_hub",
+    });
   }
 
   return (
@@ -216,7 +233,7 @@ function AgentProfilePage() {
             <div className="mt-4 grid gap-2">
               {phoneHref ? (
                 <Button asChild variant="outline" className="w-full justify-start">
-                  <a href={phoneHref}>
+                  <a href={phoneHref} onClick={handlePhoneClick}>
                     <Phone className="mr-2 h-4 w-4" />
                     電話聯絡
                   </a>
@@ -266,6 +283,7 @@ function AgentProfilePage() {
                   key={listing.id}
                   listing={listing}
                   agentSlug={profile.public_slug}
+                  preview={preview}
                 />
               ))}
             </div>
@@ -289,17 +307,17 @@ function AgentProfilePage() {
             </div>
             <div className="flex flex-wrap gap-2">
               <Button asChild variant="outline" size="sm">
-                <Link to="/listings" search={{ deal: "all", page: 1 }}>
+                <Link to="/listings" search={{ deal: "all", page: 1, ...previewSearch }}>
                   最新放盤
                 </Link>
               </Button>
               <Button asChild variant="outline" size="sm">
-                <Link to="/" hash="homepage-promo-listings">
+                <Link to="/" hash="homepage-promo-listings" search={previewSearch}>
                   筍盤推介
                 </Link>
               </Button>
               <Button asChild variant="outline" size="sm">
-                <Link to="/listings" search={{ deal: "rent", page: 1 }}>
+                <Link to="/listings" search={{ deal: "rent", page: 1, ...previewSearch }}>
                   全部租盤
                 </Link>
               </Button>
@@ -312,6 +330,7 @@ function AgentProfilePage() {
                   key={listing.id}
                   listing={listing}
                   agentSlug={profile.public_slug}
+                  preview={preview}
                 />
               ))}
             </div>
@@ -346,9 +365,11 @@ function AgentProfilePage() {
 function AgentListingCard({
   listing,
   agentSlug,
+  preview,
 }: {
   listing: ListingRow;
   agentSlug: string | null;
+  preview: boolean;
 }) {
   const img = listing.images?.[0] ?? "https://placehold.co/600x400/e5e7eb/64748b?text=No+Image";
   const price = propertyPriceSummary(listing);
@@ -360,6 +381,7 @@ function AgentListingCard({
         deal: listing.deal_type === "rent" ? "rent" : "sale",
         via: "hub",
         ...(agentSlug ? { agent: agentSlug } : {}),
+        ...(preview ? { preview: "1" as const } : {}),
       }}
       className="group block overflow-hidden rounded-lg border transition-shadow hover:shadow-md"
     >

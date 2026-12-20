@@ -99,6 +99,7 @@ import { shareUrl } from "@/lib/share";
 import { useFavourite } from "@/lib/saved-listings";
 import { buildContext, track, useTrackPageView } from "@/lib/analytics/events";
 import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
+import { usePreviewPropertySearch } from "@/hooks/use-public-referral";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
 
 type PropertyDetail = NonNullable<Awaited<ReturnType<typeof fetchPropertyByListingNo>>>;
@@ -1058,7 +1059,9 @@ function PropertyPage() {
                     key={property.id}
                     propertyId={property.id}
                     listingNo={publicListingNo}
-                    sharedAgentId={sharedAgent?.id}
+                    sharedAgentId={
+                      Route.useRouteContext().referralPreview ? undefined : sharedAgent?.id
+                    }
                     shareChannel={search.via}
                     sharedAgentName={sharedAgentName}
                     agents={sharedAgent ? [] : correspondentAgents}
@@ -1139,6 +1142,7 @@ function Spec({
 }
 
 function SimilarCard({ listing }: { listing: SimilarListing }) {
+  const previewSearch = usePreviewPropertySearch();
   const img = listing.images?.[0] ?? "https://placehold.co/600x400/e5e7eb/64748b?text=No+Image";
   const price = propertyPriceSummary(listing);
   const safeTitle = sanitizeListingText(publicPropertyTitle(listing)) ?? listing.title_zh;
@@ -1146,7 +1150,7 @@ function SimilarCard({ listing }: { listing: SimilarListing }) {
     <Link
       to="/property/$listingNo"
       params={{ listingNo: publicPropertyNo(listing) }}
-      search={{ deal: listing.deal_type === "rent" ? "rent" : "sale" }}
+      search={{ deal: listing.deal_type === "rent" ? "rent" : "sale", ...previewSearch }}
       className="group block overflow-hidden rounded-lg border transition-shadow hover:shadow-md"
     >
       <div className="aspect-[4/3] overflow-hidden bg-muted">

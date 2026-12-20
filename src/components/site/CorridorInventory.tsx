@@ -11,7 +11,7 @@ import { Bath, Bed, Maximize2, MessageCircle } from "lucide-react";
 import { AppImage } from "@/components/media/AppImage";
 import { Button } from "@/components/ui/button";
 import { SITE_CONTACT, whatsappUrl } from "@/config/site";
-import { usePublicReferralAgent } from "@/hooks/use-public-referral";
+import { usePreviewPropertySearch, usePublicReferralAgent } from "@/hooks/use-public-referral";
 import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
 import { toWhatsAppHref } from "@/lib/contact-links";
 import { sanitizeListingText } from "@/lib/format";
@@ -25,6 +25,7 @@ function formatPrice(row: ListingRow) {
 
 function ListingMiniCard({ listing }: { listing: ListingRow }) {
   const referralAgent = usePublicReferralAgent();
+  const previewSearch = usePreviewPropertySearch();
   const cover = listing.images?.[0];
   const safeTitle = sanitizeListingText(publicPropertyTitle(listing)) ?? listing.title_zh;
 
@@ -32,7 +33,7 @@ function ListingMiniCard({ listing }: { listing: ListingRow }) {
     <Link
       to="/property/$listingNo"
       params={{ listingNo: publicPropertyNo(listing) }}
-      search={{ deal: listing.deal_type === "rent" ? "rent" : "sale" }}
+      search={{ deal: listing.deal_type === "rent" ? "rent" : "sale", ...previewSearch }}
       className="group overflow-hidden rounded-lg border bg-card transition hover:border-primary hover:shadow-card"
     >
       <div className="aspect-[4/3] bg-muted">

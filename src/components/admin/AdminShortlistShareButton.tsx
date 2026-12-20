@@ -20,6 +20,7 @@ import {
   buildAgentHubUrl,
   normalizeAgentShareParam,
 } from "@/lib/property-share.js";
+import { withStaffPreviewUrl } from "@/lib/public-referral-cookie.js";
 import {
   buildShortlistPath,
   buildShortlistShareMessage,
@@ -295,7 +296,11 @@ export function AdminShortlistShareButton({ rows }: { rows: ManagedPropertySumma
                   </Button>
                 ) : null}
                 <Button asChild variant="ghost">
-                  <a href={sharePath} target="_blank" rel="noopener noreferrer">
+                  <a
+                    href={withStaffPreviewUrl(sharePath)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
                     預覽清單
                     <ExternalLink className="ml-1 h-3.5 w-3.5" />
                   </a>
@@ -318,7 +323,7 @@ export function AdminShortlistShareButton({ rows }: { rows: ManagedPropertySumma
                 <p className="text-xs text-muted-foreground">
                   代理主頁：
                   <a
-                    href={agentHubUrl}
+                    href={agentHubUrl ? withStaffPreviewUrl(agentHubUrl) : undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                     className={cn("font-mono text-primary underline underline-offset-2")}

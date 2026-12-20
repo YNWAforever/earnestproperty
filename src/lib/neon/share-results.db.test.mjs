@@ -20,6 +20,7 @@ const BASE = [
   "20261219100000_crm_private_enquiry_workflows.sql",
   "20261216120000_share_events.sql",
   "20261220120000_share_referral_events.sql",
+  "20261221120000_share_referral_tracking_version.sql",
 ].map(sql);
 const SHIM = `
 ALTER TABLE properties ADD COLUMN IF NOT EXISTS source_authority text;
@@ -495,14 +496,15 @@ test("Sales personal website metrics separate share actions, opens and contact c
       [salesA, salesB],
     );
     await run(
-      `INSERT INTO share_referral_events(agent_staff_id, event_type, entity_type, listing_no, occurred_at)
-       VALUES ($1,'link_open','agent_hub',NULL,now()),
-              ($1,'link_open','listing','A1',now()),
-              ($1,'whatsapp_click','agent_hub',NULL,now()),
-              ($1,'phone_click','listing','A1',now()),
-              ($1,'link_open','agent_hub',NULL,${WEEK_START} - interval '1 second'),
-              ($1,'link_open','agent_hub',NULL,${MONTH_START} - interval '1 second'),
-              ($2,'link_open','agent_hub',NULL,now())`,
+      `INSERT INTO share_referral_events(agent_staff_id, event_type, entity_type, listing_no, occurred_at, tracking_version)
+       VALUES ($1,'link_open','agent_hub',NULL,now(),2),
+              ($1,'link_open','listing','A1',now(),2),
+              ($1,'whatsapp_click','agent_hub',NULL,now(),2),
+              ($1,'phone_click','listing','A1',now(),2),
+              ($1,'link_open','agent_hub',NULL,${WEEK_START} - interval '1 second',2),
+              ($1,'link_open','agent_hub',NULL,${MONTH_START} - interval '1 second',2),
+              ($1,'link_open','agent_hub',NULL,now(),1),
+              ($2,'link_open','agent_hub',NULL,now(),2)`,
       [salesA, salesB],
     );
     assert.deepEqual((await adminData.getMySalesResults("week", actorA)).website, {
@@ -510,25 +512,51 @@ test("Sales personal website metrics separate share actions, opens and contact c
       linkOpens: 2,
       whatsappClicks: 1,
       phoneClicks: 1,
+      referralAvailable: true,
     });
     assert.deepEqual((await adminData.getMySalesResults("month", actorA)).website, {
       shareActions: 3,
       linkOpens: 3,
       whatsappClicks: 1,
       phoneClicks: 1,
+      referralAvailable: true,
     });
     assert.deepEqual((await adminData.getMySalesResults("all", actorA)).website, {
       shareActions: 4,
       linkOpens: 4,
       whatsappClicks: 1,
       phoneClicks: 1,
+      referralAvailable: true,
     });
     assert.deepEqual((await adminData.getMySalesResults("all", actorB)).website, {
       shareActions: 1,
       linkOpens: 1,
       whatsappClicks: 0,
       phoneClicks: 0,
+      referralAvailable: true,
     });
+  });
+});
+
+test("legacy referral rows stay stored but do not enter the version 2 website totals", async () => {
+  await withDb(async () => {
+    const salesA = await addStaff({ nameZh: "網站甲" });
+    const actorA = actorFor(salesA, ["agent"]);
+    await run(
+      `INSERT INTO share_referral_events(agent_staff_id, event_type, entity_type, listing_no, tracking_version)
+       VALUES ($1,'link_open','agent_hub',NULL,1),
+              ($1,'whatsapp_click','agent_hub',NULL,1),
+              ($1,'phone_click','agent_hub',NULL,1)`,
+      [salesA],
+    );
+    assert.deepEqual((await adminData.getMySalesResults("all", actorA)).website, {
+      shareActions: 0,
+      linkOpens: 0,
+      whatsappClicks: 0,
+      phoneClicks: 0,
+      referralAvailable: true,
+    });
+    assert.equal((await one(`SELECT count(*)::int AS total FROM share_referral_events`)).total, 3);
   });
 });
 

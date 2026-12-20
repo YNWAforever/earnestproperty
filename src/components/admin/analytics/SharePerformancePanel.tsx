@@ -66,7 +66,7 @@ export function SharePerformancePanel({ report }: { report: ShareAnalyticsReport
         <ShareMetric label="分享歸因查詢紀錄" value={summary.inquiries} />
         <ShareMetric label="分享歸因客戶查詢" value={summary.leads} />
         <ShareMetric
-          label="推薦連結開啟"
+          label="工作階段開啟"
           value={summary.linkOpens}
           unavailable={!referralEventsAvailable}
         />
@@ -83,7 +83,8 @@ export function SharePerformancePanel({ report }: { report: ShareAnalyticsReport
       </div>
 
       <p className="text-sm text-muted-foreground">
-        分享動作只記錄代理、渠道及數量；連結開啟及聯絡點擊為匿名匯總次數。查詢數字只包括由分享連結標記嘅查詢紀錄及客戶查詢，不能證明所有查詢都由分享帶來。
+        分享動作係同事操作。工作階段開啟係瀏覽器工作階段估算，唔係獨立訪客。聯絡點擊係點擊次數。查詢、睇樓同成交先係系統驗證結果；私人查詢仍然係
+        Sales 自行記錄。
       </p>
 
       <table className="w-full text-sm">
@@ -149,7 +150,7 @@ export function SharePerformancePanel({ report }: { report: ShareAnalyticsReport
                   主頁
                 </th>
                 <th scope="col" className="p-3 text-right">
-                  開啟連結
+                  工作階段開啟
                 </th>
                 <th scope="col" className="p-3 text-right">
                   WhatsApp 點擊

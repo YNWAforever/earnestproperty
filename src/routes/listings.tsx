@@ -74,7 +74,7 @@ import {
 } from "@/lib/whatsapp-enquiries/public-context";
 import { itemListSchema, jsonLdScript } from "@/lib/schema";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
-import { usePublicReferralAgent } from "@/hooks/use-public-referral";
+import { usePreviewPropertySearch, usePublicReferralAgent } from "@/hooks/use-public-referral";
 import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
 import { buildPropertyShareUrl, normalizeAgentShareParam } from "@/lib/property-share.js";
 
@@ -103,6 +103,8 @@ const searchSchema = z.object({
   // "查看代理放盤" button now links to, instead of a bare, unscoped
   // /listings.
   agent: fallback(z.string().optional(), undefined),
+  preview: fallback(z.union([z.string(), z.number()]).optional(), undefined),
+  share: fallback(z.string().optional(), undefined),
   sort: fallback(z.enum(SORT_OPTIONS), "newest").default("newest"),
   page: fallback(z.number().int().min(1).max(10_000), 1).default(1),
 });
@@ -541,13 +543,22 @@ function useListingFiltersState(initial: ReturnType<typeof Route.useSearch>) {
         minArea: initial.minArea,
         maxArea: initial.maxArea,
         agent: initial.agent,
+        preview: initial.preview,
+        share: initial.share,
         page: 1,
       },
     });
   }
 
   function reset() {
-    navigate({ search: { deal: "all", page: 1 } });
+    navigate({
+      search: {
+        deal: "all",
+        page: 1,
+        preview: initial.preview,
+        share: initial.share,
+      },
+    });
   }
 
   return {
@@ -1287,6 +1298,7 @@ function ListingCard({
   priority?: boolean;
 }) {
   const referralAgent = usePublicReferralAgent();
+  const previewSearch = usePreviewPropertySearch();
   const { cover, safeTitle, price } = deriveListingCardData(p);
   const { favourited, toggle } = useFavourite(publicPropertyNo(p), p.listing_aliases);
   const waOffer = {
@@ -1304,7 +1316,7 @@ function ListingCard({
       <Link
         to="/property/$listingNo"
         params={{ listingNo: publicPropertyNo(p) }}
-        search={{ deal: p.deal_type === "rent" ? "rent" : "sale" }}
+        search={{ deal: p.deal_type === "rent" ? "rent" : "sale", ...previewSearch }}
       >
         <div className="relative aspect-[4/3] overflow-hidden bg-muted">
           <AppImage
@@ -1425,6 +1437,7 @@ function ListingCardRow({
   priority?: boolean;
 }) {
   const referralAgent = usePublicReferralAgent();
+  const previewSearch = usePreviewPropertySearch();
   const { cover, safeTitle, price } = deriveListingCardData(p);
   const { favourited, toggle } = useFavourite(publicPropertyNo(p), p.listing_aliases);
   const waOffer = {
@@ -1443,7 +1456,7 @@ function ListingCardRow({
         <Link
           to="/property/$listingNo"
           params={{ listingNo: publicPropertyNo(p) }}
-          search={{ deal: p.deal_type === "rent" ? "rent" : "sale" }}
+          search={{ deal: p.deal_type === "rent" ? "rent" : "sale", ...previewSearch }}
           className="flex min-w-0 flex-1 gap-4"
         >
           <div className="relative aspect-[4/3] w-28 flex-shrink-0 overflow-hidden rounded-md bg-muted sm:w-44">

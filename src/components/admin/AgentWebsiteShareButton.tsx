@@ -16,6 +16,7 @@ import {
   buildAgentHubUrl,
   normalizeAgentShareParam,
 } from "@/lib/property-share.js";
+import { withStaffPreviewUrl } from "@/lib/public-referral-cookie.js";
 
 function displayName(agent: { name_zh: string | null; name_en: string | null }) {
   return agent.name_zh || agent.name_en || "晉誠地產代理";
@@ -51,6 +52,7 @@ export function AgentWebsiteShareButton({
       : agentShareUnavailableReason({ status: "active", profile: effectiveAgent });
   const slug = effectiveAgent ? normalizeAgentShareParam(effectiveAgent.public_slug) : null;
   const url = slug ? buildAgentHubUrl({ siteUrl: SITE_URL, agentSlug: slug }) : null;
+  const previewUrl = url ? withStaffPreviewUrl(url) : null;
   const name = effectiveAgent ? displayName(effectiveAgent) : "晉誠地產代理";
   const message =
     url && effectiveAgent
@@ -165,7 +167,7 @@ export function AgentWebsiteShareButton({
             ) : null}
             {url ? (
               <Button asChild variant="ghost" size="sm">
-                <a href={url} target="_blank" rel="noopener noreferrer">
+                <a href={previewUrl ?? url} target="_blank" rel="noopener noreferrer">
                   預覽
                   <ExternalLink className="ml-1 size-3.5" aria-hidden="true" />
                 </a>

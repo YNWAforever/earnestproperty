@@ -303,7 +303,9 @@ describe("AgentShareLinkButton", () => {
 
     const preview = $("[data-share-preview]");
     expect(preview).toHaveLength(1);
-    expect(preview.find("a").attr("href")).toBe(`${SITE}/property/B059390?agent=andy-hah`);
+    expect(preview.find("a").attr("href")).toBe(
+      `${SITE}/property/B059390?agent=andy-hah&preview=1`,
+    );
     expect(preview.text()).toContain("樓盤頁負責經紀");
     expect(preview.text()).toContain("夏安迪");
     expect(preview.text()).toContain("牌照 E-123456");
@@ -397,7 +399,9 @@ describe("AgentShareLinkButton", () => {
       { roles: ["agent"], me: agentProfile(), selectableAgents: [] },
       { showPreview: true, showPoster: true },
     );
-    expect($("[data-share-agent-hub] a").first().attr("href")).toBe(`${SITE}/agents/andy-hah`);
+    expect($("[data-share-agent-hub] a").first().attr("href")).toBe(
+      `${SITE}/agents/andy-hah?preview=1`,
+    );
     expect($("[data-agent-share-link]").attr("data-agent-hub-url")).toBe(`${SITE}/agents/andy-hah`);
     expect($("[data-agent-share-poster]")).toHaveLength(1);
 

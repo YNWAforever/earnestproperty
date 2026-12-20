@@ -26,6 +26,7 @@ import interLatin400 from "@fontsource/inter/files/inter-latin-400-normal.woff2?
 
 import { LiveAgentLauncher } from "@/components/live-agent/LiveAgentLauncher";
 import { ReferralSiteBar } from "@/components/site/ReferralSiteBar";
+import { ReferralOpenTracker } from "@/components/site/ReferralOpenTracker";
 import { SiteHeader } from "@/components/site/SiteHeader";
 import { SiteFooter } from "@/components/site/SiteFooter";
 import { StickyWhatsAppBar } from "@/components/site/StickyWhatsAppBar";
@@ -36,7 +37,13 @@ import { isNotFound, notFoundHead } from "@/lib/not-found-head";
 import { jsonLdScript, organizationSchema } from "@/lib/schema";
 import { resolvePublicReferralProfile } from "@/lib/public-referral";
 import type { NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
-import { PublicReferralContext } from "@/hooks/use-public-referral";
+import {
+  PublicReferralContext,
+  PublicReferralEntryContext,
+  PublicReferralPreviewContext,
+} from "@/hooks/use-public-referral";
+import type { ReferralOpenEntry } from "@/lib/analytics/referral-open-session";
+import { normalizePublicReferralPreview } from "@/lib/public-referral-cookie.js";
 
 function NotFoundComponent() {
   return (
@@ -77,7 +84,11 @@ export const Route = createRootRoute({
     ) {
       throw redirect({ href: location.href, reloadDocument: true });
     }
-    if (isAnalyticsPrivatePath(location.pathname)) return { referralAgent: null };
+    if (isAnalyticsPrivatePath(location.pathname)) {
+      return { referralAgent: null, referralPreview: false, referralEntry: null };
+    }
+    const search = new URLSearchParams(location.searchStr);
+    const preview = normalizePublicReferralPreview(search.get("preview")) ? "1" : null;
     let requested: string | null = null;
     const agentPath = /^\/agents\/([^/]+)\/?$/.exec(location.pathname);
     if (agentPath) {
@@ -87,12 +98,20 @@ export const Route = createRootRoute({
         requested = null;
       }
     } else {
-      requested = new URLSearchParams(location.searchStr).get("agent");
+      requested = search.get("agent") || (preview === "1" ? search.get("share") : null);
     }
-    const referralAgent = await resolvePublicReferralProfile({
-      data: { requested, pathname: location.pathname },
-    }).catch(() => null);
-    return { referralAgent: referralAgent as NeonPublicAgentProfile | null };
+    const resolution = (await resolvePublicReferralProfile({
+      data: { requested, preview, preload, pathname: location.pathname },
+    }).catch(() => null)) as {
+      profile: NeonPublicAgentProfile | null;
+      preview: boolean;
+      entry: ReferralOpenEntry | null;
+    } | null;
+    return {
+      referralAgent: resolution?.profile ?? null,
+      referralPreview: resolution?.preview === true,
+      referralEntry: resolution?.entry ?? null,
+    };
   },
   // FX-13 F-22: a 404 keeps the stylesheet, icon and font links but swaps
   // the home page's meta for its own title and noindex.
@@ -160,7 +179,7 @@ function RootShell({ children }: { children: React.ReactNode }) {
 
 function RootComponent() {
   const location = useLocation();
-  const { referralAgent } = Route.useRouteContext();
+  const { referralAgent, referralPreview, referralEntry } = Route.useRouteContext();
   const showLiveAgentWidget = isPublicWidgetPath(location.pathname);
   const showStickyWhatsAppBar = shouldShowStickyWhatsAppBar(location.pathname);
   const showSiteChrome = isPublicSitePath(location.pathname);
@@ -172,37 +191,45 @@ function RootComponent() {
 
   const content = (
     <PublicReferralContext.Provider value={referralAgent}>
-      {/* Whenever a mobile bottom bar is in the DOM (the generic sticky bar, or the
+      <PublicReferralPreviewContext.Provider value={referralPreview === true}>
+        <PublicReferralEntryContext.Provider value={referralEntry ?? null}>
+          {/* Whenever a mobile bottom bar is in the DOM (the generic sticky bar, or the
           property page's own), the page reserves exactly its height below lg and the
           launcher docks into its right slot (mobile-action-bar.ts). Without that, the
           footer's last links sit under the fixed bar with no way to scroll clear. */}
-      <div className={`flex min-h-screen flex-col ${MOBILE_ACTION_BAR_RESERVE_CLASS}`}>
-        {showSiteChrome && (
-          <script
-            type="application/ld+json"
-            dangerouslySetInnerHTML={{
-              __html: jsonLdScript({ "@context": "https://schema.org", ...organizationSchema() }),
-            }}
-          />
-        )}
-        {showSiteChrome ? <SiteHeader /> : null}
-        {showReferralBar && referralAgent ? <ReferralSiteBar agent={referralAgent} /> : null}
-        <main className="flex-1">
-          <Outlet />
-        </main>
-        {showSiteChrome ? <SiteFooter /> : null}
-      </div>
-      {showStickyWhatsAppBar ? <StickyWhatsAppBar /> : null}
-      {showLiveAgentWidget ? <LiveAgentLauncher /> : null}
-      {!isAnalyticsPrivatePath(location.pathname) ? (
-        <AnalyticsProvider pathname={location.pathname} documentIsolationApproved />
-      ) : null}
-      {/* Public pages only: the private (admin/auth/account) branch already gets
+          <div className={`flex min-h-screen flex-col ${MOBILE_ACTION_BAR_RESERVE_CLASS}`}>
+            {showSiteChrome && (
+              <script
+                type="application/ld+json"
+                dangerouslySetInnerHTML={{
+                  __html: jsonLdScript({
+                    "@context": "https://schema.org",
+                    ...organizationSchema(),
+                  }),
+                }}
+              />
+            )}
+            {showSiteChrome ? <SiteHeader /> : null}
+            {showReferralBar && referralAgent ? <ReferralSiteBar agent={referralAgent} /> : null}
+            <ReferralOpenTracker />
+            <main className="flex-1">
+              <Outlet />
+            </main>
+            {showSiteChrome ? <SiteFooter /> : null}
+          </div>
+          {showStickyWhatsAppBar ? <StickyWhatsAppBar /> : null}
+          {showLiveAgentWidget ? <LiveAgentLauncher /> : null}
+          {!isAnalyticsPrivatePath(location.pathname) ? (
+            <AnalyticsProvider pathname={location.pathname} documentIsolationApproved />
+          ) : null}
+          {/* Public pages only: the private (admin/auth/account) branch already gets
           a toaster from NeonAuthUIProvider inside PrivateAuthProvider, and a
           second one would show every toast twice. */}
-      {!isAnalyticsPrivatePath(location.pathname) ? (
-        <Toaster position="top-center" richColors />
-      ) : null}
+          {!isAnalyticsPrivatePath(location.pathname) ? (
+            <Toaster position="top-center" richColors />
+          ) : null}
+        </PublicReferralEntryContext.Provider>
+      </PublicReferralPreviewContext.Provider>
     </PublicReferralContext.Provider>
   );
   return isAnalyticsPrivatePath(location.pathname) ? (

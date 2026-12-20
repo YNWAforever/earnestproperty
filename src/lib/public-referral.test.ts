@@ -8,6 +8,7 @@ import {
 } from "./public-referral-cookie.js";
 import {
   recordPublicReferralClickServer,
+  recordPublicReferralOpenServer,
   resolvePublicReferralProfileServer,
 } from "./public-referral.server";
 
@@ -48,6 +49,9 @@ async function fixture() {
     );
   `);
   await db.exec(readFileSync("neon/migrations/20261220120000_share_referral_events.sql", "utf8"));
+  await db.exec(
+    readFileSync("neon/migrations/20261221120000_share_referral_tracking_version.sql", "utf8"),
+  );
   await db.query(`INSERT INTO staff_users(id, name_zh, public_slug) VALUES ($1,$2,$3),($4,$5,$6)`, [
     AGENT_A.id,
     AGENT_A.name_zh,
@@ -67,7 +71,7 @@ const profiles = new Map([
 ]);
 
 describe("public Sales referral identity", () => {
-  test("first valid link saves a 30-day cookie and records one aggregate open", async () => {
+  test("first valid link saves a 30-day cookie and does not record an open on GET", async () => {
     const db = await fixture();
     try {
       const query = async (statement: string, params: unknown[] = []) =>
@@ -82,7 +86,13 @@ describe("public Sales referral identity", () => {
         query,
         writeCookie: (name, value, options) => writes.push({ name, value, options }),
       });
-      expect(result?.id).toBe(AGENT_A.id);
+      expect(result?.profile?.id).toBe(AGENT_A.id);
+      expect(result?.preview).toBe(false);
+      expect(result?.entry).toEqual({
+        agentStaffId: AGENT_A.id,
+        entityType: "listing",
+        listingNo: "S10001",
+      });
       expect(writes).toEqual([
         {
           name: PUBLIC_REFERRAL_COOKIE,
@@ -96,15 +106,8 @@ describe("public Sales referral identity", () => {
           },
         },
       ]);
-      const [event] = await query(
-        "SELECT agent_staff_id, event_type, entity_type, listing_no FROM share_referral_events",
-      );
-      expect(event).toEqual({
-        agent_staff_id: AGENT_A.id,
-        event_type: "link_open",
-        entity_type: "listing",
-        listing_no: "S10001",
-      });
+      const [counts] = await query("SELECT count(*)::int AS opens FROM share_referral_events");
+      expect(counts.opens).toBe(0);
       const columns = await query(
         "SELECT column_name FROM information_schema.columns WHERE table_name='share_referral_events' ORDER BY ordinal_position",
       );
@@ -115,13 +118,14 @@ describe("public Sales referral identity", () => {
         "event_type",
         "entity_type",
         "listing_no",
+        "tracking_version",
       ]);
     } finally {
       await db.close();
     }
   });
 
-  test("another valid link switches identity; cookie-only browsing does not add opens", async () => {
+  test("another valid link switches identity; cookie-only browsing is not an explicit open", async () => {
     const db = await fixture();
     try {
       const query = async (statement: string, params: unknown[] = []) =>
@@ -136,7 +140,8 @@ describe("public Sales referral identity", () => {
         query,
         writeCookie: (_name, value) => writes.push({ value }),
       });
-      expect(switched?.id).toBe(AGENT_B.id);
+      expect(switched?.profile?.id).toBe(AGENT_B.id);
+      expect(switched?.entry?.agentStaffId).toBe(AGENT_B.id);
       expect(writes.map((write) => write.value)).toEqual(["kenneth"]);
       const browsed = await resolvePublicReferralProfileServer({
         requested: null,
@@ -147,12 +152,96 @@ describe("public Sales referral identity", () => {
         query,
         writeCookie: (_name, value) => writes.push({ value }),
       });
-      expect(browsed?.id).toBe(AGENT_B.id);
+      expect(browsed?.profile?.id).toBe(AGENT_B.id);
+      expect(browsed?.entry).toBeNull();
       expect(writes.map((write) => write.value)).toEqual(["kenneth"]);
       const [counts] = await query(
         "SELECT count(*)::int AS opens FROM share_referral_events WHERE event_type='link_open'",
       );
-      expect(counts.opens).toBe(1);
+      expect(counts.opens).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("staff preview shows the selected Sales without cookie, open entry, or identity switch", async () => {
+    const db = await fixture();
+    try {
+      const query = async (statement: string, params: unknown[] = []) =>
+        (await db.query<Record<string, unknown>>(statement, params)).rows;
+      const writes: string[] = [];
+      const preview = await resolvePublicReferralProfileServer({
+        requested: "andy",
+        preview: "1",
+        pathname: "/agents/andy",
+        cookieHeader: "ep_ref=kenneth",
+        requestUrl: "https://www.earnestproperty.com/agents/andy?preview=1",
+        lookup: async (key) => profiles.get(key) ?? null,
+        query,
+        writeCookie: (_name, value) => writes.push(value),
+      });
+      expect(preview?.profile?.id).toBe(AGENT_A.id);
+      expect(preview?.preview).toBe(true);
+      expect(preview?.entry).toBeNull();
+      expect(writes).toEqual([]);
+      const preloaded = await resolvePublicReferralProfileServer({
+        requested: "andy",
+        preload: true,
+        pathname: "/property/S10001",
+        cookieHeader: "",
+        requestUrl: "https://www.earnestproperty.com/property/S10001?agent=andy",
+        lookup: async (key) => profiles.get(key) ?? null,
+        query,
+        writeCookie: (_name, value) => writes.push(value),
+      });
+      expect(preloaded?.profile?.id).toBe(AGENT_A.id);
+      expect(preloaded?.entry).toBeNull();
+      expect(writes).toEqual([]);
+      const [counts] = await query("SELECT count(*)::int AS total FROM share_referral_events");
+      expect(counts.total).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("browser open records version 2 only for an active published Sales", async () => {
+    const db = await fixture();
+    try {
+      const query = async (statement: string, params: unknown[] = []) =>
+        (await db.query<Record<string, unknown>>(statement, params)).rows;
+      await query(
+        `INSERT INTO share_referral_events(agent_staff_id, event_type, entity_type, listing_no)
+         VALUES ($1, 'link_open', 'agent_hub', NULL)`,
+        [AGENT_A.id],
+      );
+      expect(
+        await recordPublicReferralOpenServer(
+          {
+            agentStaffId: AGENT_A.id,
+            entityType: "listing",
+            listingNo: "S10001",
+          },
+          query,
+        ),
+      ).toEqual({ recorded: true, available: true });
+      await db.query("UPDATE staff_users SET show_on_website=false WHERE id=$1", [AGENT_B.id]);
+      expect(
+        await recordPublicReferralOpenServer(
+          {
+            agentStaffId: AGENT_B.id,
+            entityType: "agent_hub",
+            listingNo: null,
+          },
+          query,
+        ),
+      ).toEqual({ recorded: false, available: true });
+      const rows = await query(
+        "SELECT event_type, tracking_version FROM share_referral_events ORDER BY id",
+      );
+      expect(rows).toEqual([
+        { event_type: "link_open", tracking_version: 1 },
+        { event_type: "link_open", tracking_version: 2 },
+      ]);
     } finally {
       await db.close();
     }
@@ -187,9 +276,9 @@ describe("public Sales referral identity", () => {
         ),
       ).toEqual({ recorded: false, available: true });
       const [counts] = await query(
-        "SELECT count(*)::int AS total, count(*) FILTER (WHERE event_type='whatsapp_click')::int AS whatsapp FROM share_referral_events",
+        "SELECT count(*)::int AS total, count(*) FILTER (WHERE event_type='whatsapp_click')::int AS whatsapp, min(tracking_version)::int AS version FROM share_referral_events",
       );
-      expect(counts).toEqual({ total: 1, whatsapp: 1 });
+      expect(counts).toEqual({ total: 1, whatsapp: 1, version: 2 });
     } finally {
       await db.close();
     }

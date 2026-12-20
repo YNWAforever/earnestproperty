@@ -246,10 +246,17 @@ export function buildPropertyShareSearch(input) {
   const agent = normalizeAgentShareParam(input?.agent);
   const deal = normalizeDealShareParam(input?.deal);
   const via = normalizeShareVia(input?.via);
+  const preview =
+    input?.preview === "1" ||
+    input?.preview === 1 ||
+    (typeof input?.preview === "string" && input.preview.replaceAll('"', "") === "1")
+      ? "1"
+      : null;
   return {
     ...(agent ? { agent } : {}),
     ...(deal ? { deal } : {}),
     ...(via ? { via } : {}),
+    ...(preview ? { preview } : {}),
   };
 }
 
