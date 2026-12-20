@@ -41,6 +41,8 @@ export type ManagedPropertySummary = {
   editableShared: boolean;
   unlinked: boolean;
   reviewRequired: boolean;
+  /** Set by the company-wide share inventory; never grants edit rights. */
+  canManage?: boolean;
 };
 export type ManagedPropertyDetail = ManagedPropertySummary & {
   shared: SharedPropertyFields;

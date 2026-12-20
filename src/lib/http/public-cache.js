@@ -31,6 +31,9 @@ export function publicPageCacheHeaders(ctx, options = {}) {
   const path = ctx.match.pathname ?? "";
   if (PRIVATE_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))) return undefined;
   if (ctx.match.status !== "success" || ctx.loaderData == null) return undefined;
+  // Personal Sales branding is selected per visitor. Never let the shared CDN
+  // cache one visitor's Sales card and contact links for another visitor.
+  if (ctx.loaderData && ctx.loaderData.referralAgent) return undefined;
   if (options.require && !options.require(ctx.loaderData)) return undefined;
   return { "Vercel-CDN-Cache-Control": PUBLIC_CDN_CACHE };
 }

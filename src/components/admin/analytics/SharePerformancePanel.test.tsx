@@ -12,6 +12,7 @@ function report(overrides: Partial<ShareAnalyticsReport> = {}): ShareAnalyticsRe
   return {
     range: { start: "2026-12-01", end: "2026-12-16" },
     shareEventsAvailable: true,
+    referralEventsAvailable: true,
     channels: [
       { channel: "hub", inquiries: 2, leads: 1 },
       { channel: "unknown", inquiries: 1, leads: 0 },
@@ -20,6 +21,9 @@ function report(overrides: Partial<ShareAnalyticsReport> = {}): ShareAnalyticsRe
       {
         agentId: AGENT_ID,
         agentName: "夏安迪",
+        linkOpens: 5,
+        whatsappClicks: 2,
+        phoneClicks: 1,
         totalShares: 6,
         listingShares: 3,
         shortlistShares: 2,
@@ -35,6 +39,9 @@ function report(overrides: Partial<ShareAnalyticsReport> = {}): ShareAnalyticsRe
       },
     ],
     summary: {
+      linkOpens: 5,
+      whatsappClicks: 2,
+      phoneClicks: 1,
       totalShares: 6,
       listingShares: 3,
       shortlistShares: 2,
@@ -63,6 +70,9 @@ describe("SharePerformancePanel", () => {
     expect($("table").text()).toContain("2");
     expect($("body").text()).toContain("分享動作總數");
     expect($("body").text()).toContain("分享歸因查詢紀錄");
+    expect($("body").text()).toContain("推薦連結開啟");
+    expect($("body").text()).toContain("推薦 WhatsApp 點擊");
+    expect($("body").text()).toContain("推薦電話點擊");
   });
 
   test("pre-migration state marks share counts unavailable instead of zero", () => {
@@ -103,5 +113,17 @@ describe("SharePerformancePanel", () => {
       ),
     );
     expect($("body").text()).toContain("此期間未有分享渠道查詢。");
+  });
+
+  test("pre-referral-migration shows dashes rather than false zero opens", () => {
+    const $ = load(
+      renderToStaticMarkup(
+        createElement(SharePerformancePanel, {
+          report: report({ referralEventsAvailable: false }),
+        }),
+      ),
+    );
+    expect($("[role='status']").text()).toContain("個人推薦連結");
+    expect($("body").text()).toContain("推薦連結開啟");
   });
 });

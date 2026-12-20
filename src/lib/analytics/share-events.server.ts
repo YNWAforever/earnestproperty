@@ -106,6 +106,21 @@ FROM (
 GROUP BY channel
 ORDER BY channel`;
 
+const REFERRAL_EVENT_ROWS_SQL = `
+SELECT
+  COALESCE(e.agent_staff_id::text, '') AS agent_id,
+  COALESCE(s.name_zh, s.name_en, s.public_slug, '未命名代理') AS agent_name,
+  count(*) FILTER (WHERE e.event_type = 'link_open')::integer AS link_opens,
+  count(*) FILTER (WHERE e.event_type = 'whatsapp_click')::integer AS whatsapp_clicks,
+  count(*) FILTER (WHERE e.event_type = 'phone_click')::integer AS phone_clicks
+FROM share_referral_events e
+LEFT JOIN staff_users s ON s.id = e.agent_staff_id
+WHERE e.occurred_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Hong_Kong')
+  AND e.occurred_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Hong_Kong')
+GROUP BY e.agent_staff_id, s.name_zh, s.name_en, s.public_slug
+ORDER BY link_opens DESC, agent_name ASC
+LIMIT ${MAX_REPORT_ROWS}`;
+
 export async function recordAdminShareEvent(
   actor: StaffActor,
   input: unknown,
@@ -171,17 +186,33 @@ export async function fetchShareAnalyticsReport(
     if (isMissingShareTableError(error)) shareEventsAvailable = false;
     else throw new Response("未能載入分享統計，請稍後再試。", { status: 503 });
   }
+  let referralEventsAvailable = true;
+  let referralRows: Array<Record<string, unknown>> = [];
+  try {
+    const [availability] = await query(
+      `SELECT to_regclass('share_referral_events') IS NOT NULL AS available`,
+      [],
+    );
+    referralEventsAvailable = availability?.available === true;
+    if (referralEventsAvailable) {
+      referralRows = await query(REFERRAL_EVENT_ROWS_SQL, [range.start, range.end]);
+    }
+  } catch {
+    referralEventsAvailable = false;
+    referralRows = [];
+  }
   try {
     const params = [range.start, range.end];
     const [outcomeRows, channelRows] = await Promise.all([
       query(SHARE_OUTCOME_ROWS_SQL, params),
       query(CHANNEL_OUTCOME_ROWS_SQL, params),
     ]);
-    const agents = mergeShareAnalyticsRows(shareRows, outcomeRows);
+    const agents = mergeShareAnalyticsRows(shareRows, outcomeRows, referralRows);
     const channels = mergeChannelOutcomes(channelRows);
     return {
       range,
       shareEventsAvailable,
+      referralEventsAvailable,
       agents,
       channels,
       summary: {

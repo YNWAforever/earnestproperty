@@ -5,6 +5,7 @@ import { Route as Page2 } from "../../../src/routes/admin.leads_.command-center"
 import { Route as ShareResultsPage } from "../../../src/routes/admin.leads_.share-results";
 import { Route as Page3 } from "../../../src/routes/admin.whatsapp";
 import { Route as Page4 } from "../../../src/routes/admin.listings";
+import { Route as ShareListingsPage } from "../../../src/routes/admin.share-listings";
 import { Route as Page5 } from "../../../src/routes/admin.listings_.new";
 import { Route as Page6 } from "../../../src/routes/admin.listings_.$id";
 import { Route as Page7 } from "../../../src/routes/admin.transactions";
@@ -86,6 +87,11 @@ const router = createRouter({
     Page4.update({
       id: "/admin/listings",
       path: "/admin/listings",
+      getParentRoute: () => root,
+    } as never),
+    ShareListingsPage.update({
+      id: "/admin/share-listings",
+      path: "/admin/share-listings",
       getParentRoute: () => root,
     } as never),
     Page5.update({

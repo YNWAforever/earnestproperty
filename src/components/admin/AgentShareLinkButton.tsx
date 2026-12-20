@@ -304,7 +304,10 @@ export function AgentShareLinkButton({
           };
     void import("@/lib/analytics/share-events-client")
       .then(({ recordShareEvent }) => recordShareEvent(input))
-      .catch(() => undefined);
+      .then((result) => {
+        if (!result.recorded) toast.warning("分享已成功，但分享統計暫時未能記錄。");
+      })
+      .catch(() => toast.warning("分享已成功，但分享統計暫時未能記錄。"));
   }
 
   function recordPosterAction(action: SharePosterAction) {
@@ -327,7 +330,10 @@ export function AgentShareLinkButton({
           };
     void import("@/lib/analytics/share-events-client")
       .then(({ recordShareEvent }) => recordShareEvent(input))
-      .catch(() => undefined);
+      .then((result) => {
+        if (!result.recorded) toast.warning("分享已成功，但分享統計暫時未能記錄。");
+      })
+      .catch(() => toast.warning("分享已成功，但分享統計暫時未能記錄。"));
   }
 
   async function handleCopy() {

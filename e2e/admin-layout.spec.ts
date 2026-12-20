@@ -1336,6 +1336,50 @@ for (const width of [320, 390, 1440]) {
   }
 }
 
+for (const width of [390, 1440]) {
+  test(`Sales share inventory exposes every public listing under the signed-in profile (${width})`, async ({
+    page,
+  }) => {
+    await fixture.open(page, {
+      path: "/admin/share-listings",
+      role: "agent",
+      width,
+      state: "share-ready",
+    });
+    await expect(page.getByRole("heading", { name: "分享樓盤", exact: true })).toBeVisible();
+    const website = page.locator("[data-agent-website-share]");
+    await expect(website).toContainText("Alice");
+    await expect(website.getByRole("link", { name: "WhatsApp 分享" })).toHaveAttribute(
+      "href",
+      /text=.*agents%2Falice/,
+    );
+    await expect(page.locator("[data-share-inventory-row]")).toHaveCount(30);
+    const first = page.locator("[data-share-inventory-row]").first();
+    await expect(first.locator("[data-agent-share-link]")).toHaveAttribute(
+      "data-share-url-copy",
+      /agent=alice&via=copy/,
+    );
+    await expect(first.locator("[data-agent-share-link]")).toHaveAttribute(
+      "data-share-url-whatsapp",
+      /agent=alice&via=whatsapp/,
+    );
+    await expect(first.getByText("由 Alice 為你推薦", { exact: false })).toHaveCount(0);
+    await page.getByRole("checkbox", { name: "選擇分享 A000001", exact: true }).check();
+    await expect(page.locator("[data-admin-shortlist]")).toContainText("已選嘅 1 個公開樓盤");
+    await page.getByRole("button", { name: "分享已選清單（1）", exact: true }).click();
+    await expect(page.locator("[data-admin-shortlist]")).toContainText("agent=alice");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+      true,
+    );
+
+    await fixture.open(page, { path: "/admin/listings", role: "agent", width });
+    await expect(page.getByRole("link", { name: "分享全公司公開樓盤" })).toHaveAttribute(
+      "href",
+      "/admin/share-listings",
+    );
+  });
+}
+
 for (const role of ["admin", "manager"]) {
   test(`customer work navigation links the list, supervisor priority and WhatsApp (${role})`, async ({
     page,

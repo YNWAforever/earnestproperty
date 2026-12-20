@@ -22,7 +22,7 @@ function actorScope(actor: StaffAccess) {
   if (actor.roles.includes("agent")) return actor.staffId;
   throw new Response("Forbidden", { status: 403 });
 }
-function baseQuery() {
+function baseQuery(shareInventory = false) {
   return `WITH members AS (
     SELECT p.*,coalesce(m.public_listing_no,'unlinked:'||p.id::text) AS group_no,
       m.public_listing_no IS NULL AS unlinked
@@ -37,7 +37,8 @@ function baseQuery() {
     FROM ranked p LEFT JOIN estates e ON e.id=p.estate_id LEFT JOIN staff_users s ON s.id=p.agent_id
     WHERE p.deal_rank=1
   ), visible AS (
-    SELECT p.* FROM current_members p WHERE ($1::uuid IS NULL OR p.agent_id=$1::uuid)
+    SELECT p.* FROM current_members p
+    WHERE ${shareInventory ? "true" : "($1::uuid IS NULL OR p.agent_id=$1::uuid)"}
   ), groups AS (
     SELECT p.group_no,bool_or(p.unlinked) AS unlinked,
       jsonb_agg(to_jsonb(p) ORDER BY p.deal_type) AS offerings,
@@ -50,8 +51,16 @@ function baseQuery() {
     FROM visible p GROUP BY p.group_no
   )`;
 }
-export function buildAdminPropertyGroupsQuery(input: PropertyGroupFilters, actor: StaffAccess) {
+function buildPropertyGroupsQuery(
+  input: PropertyGroupFilters,
+  actor: StaffAccess,
+  shareInventory: boolean,
+) {
   const filters = propertyGroupFiltersSchema.parse(input);
+  if (shareInventory) {
+    filters.status = "active";
+    filters.publication = "public";
+  }
   const sortColumns = {
     updated: "updated_at",
     propertyNo: "group_no",
@@ -82,7 +91,7 @@ export function buildAdminPropertyGroupsQuery(input: PropertyGroupFilters, actor
   const limit = param(filters.pageSize),
     offset = param((filters.page - 1) * filters.pageSize);
   return {
-    statement: `${baseQuery()}, matched AS (
+    statement: `${baseQuery(shareInventory)}, matched AS (
     SELECT g.*,v.version FROM groups g JOIN versions v USING(group_no)
     WHERE EXISTS(SELECT 1 FROM visible p WHERE p.group_no=g.group_no ${conditions.map((c) => `AND ${c}`).join(" ")})
   ), page AS (SELECT * FROM matched ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset})
@@ -91,6 +100,12 @@ export function buildAdminPropertyGroupsQuery(input: PropertyGroupFilters, actor
     page: filters.page,
     pageSize: filters.pageSize,
   };
+}
+export function buildAdminPropertyGroupsQuery(input: PropertyGroupFilters, actor: StaffAccess) {
+  return buildPropertyGroupsQuery(input, actor, false);
+}
+export function buildShareablePropertyGroupsQuery(input: PropertyGroupFilters, actor: StaffAccess) {
+  return buildPropertyGroupsQuery(input, actor, true);
 }
 export function buildAdminManagedPropertyQuery(id: string, actor: StaffAccess) {
   return {
@@ -251,6 +266,39 @@ export async function listAdminPropertyGroups(
       summary.reviewRequired ||= metadata.differences.some(
         (diff) => diff.group_no === summary.propertyNo,
       );
+      return summary;
+    }),
+    total: Number(result?.total ?? 0),
+    page: query.page,
+    pageSize: query.pageSize,
+  };
+}
+
+/**
+ * Company-wide public listings for personal sharing. This is deliberately a
+ * read-only projection: Sales can share any live listing under their own
+ * profile, while mutation/edit scope remains the existing own-listing rule.
+ */
+export async function listShareablePropertyGroups(
+  input: PropertyGroupFilters,
+  actor: StaffAccess,
+): Promise<PropertyGroupPage> {
+  const query = buildShareablePropertyGroupsQuery(input, actor);
+  const [result] = await queryRows(query.statement, query.params);
+  const rawRows = (result?.rows ?? []) as DbRow[];
+  const isManager = actor.roles.some((role) => role === "admin" || role === "manager");
+  return {
+    rows: rawRows.map((row) => {
+      const { summary } = mapAdminPropertyGroup(row);
+      const rawOfferings = (row.offerings ?? []) as DbRow[];
+      summary.canManage =
+        isManager ||
+        rawOfferings.some((offering) => stringOrNull(offering.agent_id) === actor.staffId);
+      for (const deal of ["sale", "rent"] as const) {
+        const offering = summary.offerings[deal];
+        if (offering) offering.editable = false;
+      }
+      summary.reviewRequired = false;
       return summary;
     }),
     total: Number(result?.total ?? 0),

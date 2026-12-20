@@ -151,6 +151,51 @@ test("channel outcomes merge valid and unattributed buckets", () => {
   }
 });
 
+test("visitor referral opens and contact clicks stay separate from staff share actions", () => {
+  const agents = mergeShareAnalyticsRows(
+    [],
+    [{ agent_id: AGENT_A, agent_name: "夏安迪", inquiries: 1, leads: 0 }],
+    [
+      {
+        agent_id: AGENT_A,
+        agent_name: "夏安迪",
+        link_opens: 9,
+        whatsapp_clicks: 4,
+        phone_clicks: 2,
+      },
+    ],
+  );
+  expect(agents[0]).toMatchObject({
+    totalShares: 0,
+    linkOpens: 9,
+    whatsappClicks: 4,
+    phoneClicks: 2,
+    inquiries: 1,
+  });
+  expect(summarizeShareAnalytics(agents)).toMatchObject({
+    totalShares: 0,
+    linkOpens: 9,
+    whatsappClicks: 4,
+    phoneClicks: 2,
+    inquiries: 1,
+  });
+  expect(() =>
+    mergeShareAnalyticsRows(
+      [],
+      [],
+      [
+        {
+          agent_id: AGENT_A,
+          agent_name: "夏安迪",
+          link_opens: 1.5,
+          whatsapp_clicks: 0,
+          phone_clicks: 0,
+        },
+      ],
+    ),
+  ).toThrow("INVALID_SHARE_AGGREGATE");
+});
+
 test("report headlines count all 101 agents when the agent table returns 100", async () => {
   const db = new PGlite();
   try {
@@ -181,6 +226,7 @@ test("report headlines count all 101 agents when the agent table returns 100", a
     );
 
     expect(report.agents).toHaveLength(100);
+    expect(report.referralEventsAvailable).toBe(false);
     expect(report.agents[0]).toMatchObject({ agentName: "Agent 1", inquiries: 1, leads: 2 });
     expect(report.channels).toHaveLength(2);
     expect(report.channels).toContainEqual({ channel: "unknown", inquiries: 100, leads: 100 });

@@ -63,6 +63,10 @@ await build({
         find: /^@\/lib\/(neon\/admin-team|admin\/operations\/operations-client)$/,
         replacement: api,
       },
+      {
+        find: /^@\/lib\/public-referral$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
+      },
       { find: "@", replacement: resolve("src") },
     ],
   },

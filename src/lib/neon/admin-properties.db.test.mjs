@@ -9,6 +9,7 @@ import {
   buildAdminPropertyGroupsQuery,
   buildAdminManagedPropertyQuery,
   buildAdminSourceReviewQuery,
+  buildShareablePropertyGroupsQuery,
   mapAdminPropertyGroup,
 } from "./admin-properties.server.ts";
 const admin = { staffId: "10000000-0000-0000-0000-000000000001", roles: ["admin"] };
@@ -103,6 +104,14 @@ test("grouped reads rank globally, page groups, retain history and deny sibling 
       assert.deepEqual(scopedMap.conflicts, []);
       assert.equal(JSON.stringify(scoped).includes("Private sale"), false);
       assert.equal((await query({ q: "Private sale", status: "all" }, agent)).total, 0);
+      const shareable = buildShareablePropertyGroupsQuery(
+        { status: "sold", deal: "all", pageSize: 50 },
+        agent,
+      );
+      const [shareRows] = await run(shareable.statement, shareable.params);
+      assert.equal(shareRows.total, 2, "Sales share inventory sees every live public offering");
+      assert.deepEqual(shareRows.rows.map((row) => row.group_no).sort(), ["R075733", "SECOND"]);
+      assert.equal(JSON.stringify(shareRows).includes("Private sale"), false);
       const detailQuery = buildAdminManagedPropertyQuery(
         "00000000-0000-0000-0000-000000000001",
         admin,

@@ -15,7 +15,8 @@ test("public shortlist route resolves live listings and keeps agent attribution 
   const source = read(file);
   assert.match(source, /parseShortlistListingNos/);
   assert.match(source, /fetchPropertyByListingNo/);
-  assert.match(source, /fetchNeonPublicAgentProfileForShare/);
+  assert.match(source, /const sharedAgent = context\.referralAgent \?\? null/);
+  assert.doesNotMatch(source, /fetchNeonPublicAgentProfileForShare/);
   assert.match(source, /property\.status === "active"/);
   assert.match(source, /name: "robots", content: "noindex,follow"/);
   assert.match(source, /ShortlistShareActions/);

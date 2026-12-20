@@ -48,6 +48,24 @@ type PropertyDecisionActionsProps = {
 
 type PropertyMobileContactSummaryProps = PropertyDecisionActionsProps;
 
+function recordReferredContact(
+  sharedAgent: PropertyDecisionActionsProps["sharedAgent"],
+  listingNo: string,
+  eventType: "whatsapp_click" | "phone_click",
+) {
+  if (!sharedAgent) return;
+  void import("@/lib/analytics/referral-events-client")
+    .then(({ recordReferralContactClick }) =>
+      recordReferralContactClick({
+        agentStaffId: sharedAgent.id,
+        eventType,
+        entityType: "listing",
+        listingNo,
+      }),
+    )
+    .catch(() => undefined);
+}
+
 function contactTitle(
   agent: PublicAgent | null,
   sharedAgent: PropertyDecisionActionsProps["sharedAgent"],
@@ -105,6 +123,7 @@ export function PropertyMobileContactSummary({
       ).href);
   const hasWhatsapp = Boolean(whatsappHref && whatsappHref !== "/contact");
   function handleWhatsAppClick() {
+    recordReferredContact(sharedAgent, listingNo, "whatsapp_click");
     track(
       { name: "listing_whatsapp_click", payload: { listingNo, dealType } },
       buildContext({ listingNo, agentSlug: sharedAgent?.public_slug ?? undefined }),
@@ -152,7 +171,10 @@ export function PropertyMobileContactSummary({
         )}
         <div className="mt-4 grid grid-cols-2 gap-2">
           <Button asChild variant="outline">
-            <a href={phoneHref}>
+            <a
+              href={phoneHref}
+              onClick={() => recordReferredContact(sharedAgent, listingNo, "phone_click")}
+            >
               <Phone className="mr-2 h-4 w-4" />
               致電
             </a>
@@ -226,6 +248,7 @@ export function PropertyDecisionActions({
       ).href);
   const hasWhatsapp = Boolean(whatsappHref && whatsappHref !== "/contact");
   function handleWhatsAppClick() {
+    recordReferredContact(sharedAgent, listingNo, "whatsapp_click");
     track(
       { name: "listing_whatsapp_click", payload: { listingNo, dealType } },
       buildContext({ listingNo, agentSlug: sharedAgent?.public_slug ?? undefined }),
@@ -282,7 +305,10 @@ export function PropertyDecisionActions({
 
             <div className="mt-4 grid grid-cols-2 gap-2">
               <Button asChild variant="outline">
-                <a href={phoneHref}>
+                <a
+                  href={phoneHref}
+                  onClick={() => recordReferredContact(sharedAgent, listingNo, "phone_click")}
+                >
                   <Phone className="mr-2 h-4 w-4" />
                   致電
                 </a>
@@ -380,7 +406,10 @@ export function PropertyDecisionActions({
             size="sm"
             className="px-2 max-[359px]:px-1 max-[359px]:text-xs"
           >
-            <a href={phoneHref}>
+            <a
+              href={phoneHref}
+              onClick={() => recordReferredContact(sharedAgent, listingNo, "phone_click")}
+            >
               <Phone className="mr-1 hidden h-4 w-4 min-[420px]:inline" />
               {callLabel}
             </a>

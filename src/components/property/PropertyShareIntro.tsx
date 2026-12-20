@@ -11,9 +11,15 @@ type PropertyShareIntroProps = {
   > | null;
   whatsappHref: string | null;
   onInquiry: () => void;
+  onWhatsAppClick?: () => void;
 };
 
-export function PropertyShareIntro({ agent, whatsappHref, onInquiry }: PropertyShareIntroProps) {
+export function PropertyShareIntro({
+  agent,
+  whatsappHref,
+  onInquiry,
+  onWhatsAppClick,
+}: PropertyShareIntroProps) {
   if (!agent) return null;
 
   const name = agent.name_zh ?? agent.name_en ?? "晉誠地產";
@@ -45,7 +51,12 @@ export function PropertyShareIntro({ agent, whatsappHref, onInquiry }: PropertyS
       <div className="flex flex-wrap gap-2">
         {whatsappHref ? (
           <Button asChild variant="outline" size="sm">
-            <a href={whatsappHref} target="_blank" rel="noopener noreferrer">
+            <a
+              href={whatsappHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={onWhatsAppClick}
+            >
               <MessageCircle aria-hidden="true" />
               WhatsApp
             </a>

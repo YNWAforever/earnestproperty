@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildAdminPropertyGroupsQuery, mapAdminPropertyGroup } from "./admin-properties.server.ts";
+import {
+  buildAdminPropertyGroupsQuery,
+  buildShareablePropertyGroupsQuery,
+  mapAdminPropertyGroup,
+} from "./admin-properties.server.ts";
 test("unlinked identities remain visible and cannot advertise unsupported edits", () => {
   const { summary } = mapAdminPropertyGroup({
     group_no: "unlinked:id",
@@ -23,4 +27,18 @@ test("public management filter keeps active linked groups while all retains diag
   assert.match(publicQuery.statement, /p\.status::text=\$2/);
   assert.match(publicQuery.statement, /NOT p\.unlinked/);
   assert.doesNotMatch(allQuery.statement, /NOT p\.unlinked/);
+});
+
+test("share inventory forces live public groups for Sales without widening edit scope", () => {
+  const actor = { staffId: "10000000-0000-0000-0000-000000000001", roles: ["agent"] };
+  const inventory = buildShareablePropertyGroupsQuery(
+    { status: "offline", publication: "all", deal: "all" },
+    actor,
+  );
+  assert.match(inventory.statement, /WHERE true\s*\)/);
+  assert.match(inventory.statement, /p\.status::text=\$2/);
+  assert.match(inventory.statement, /NOT p\.unlinked/);
+  assert.equal(inventory.params[0], actor.staffId);
+  const own = buildAdminPropertyGroupsQuery({ status: "all" }, actor);
+  assert.match(own.statement, /p\.agent_id=\$1::uuid/);
 });

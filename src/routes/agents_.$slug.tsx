@@ -272,9 +272,9 @@ function AgentProfilePage() {
               </p>
             </div>
             <Button asChild>
-              <Link to="/listings" search={{ deal: "all", page: 1, agent: profile.id }}>
+              <Link to="/listings" search={{ deal: "all", page: 1 }}>
                 <Building2 className="mr-2 h-4 w-4" />
-                查看代理放盤
+                瀏覽全部樓盤
               </Link>
             </Button>
           </div>

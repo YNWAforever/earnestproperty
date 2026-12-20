@@ -45,6 +45,10 @@ const alias = [
   },
   { find: /^@\/lib\/analytics\/events$/, replacement: resolve(root, "synthetic-analytics.ts") },
   { find: /^@\/config\/site$/, replacement: resolve(root, "synthetic-site.ts") },
+  {
+    find: /^@\/lib\/public-referral$/,
+    replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
+  },
   { find: "@", replacement: resolve(workspace, "src") },
 ];
 

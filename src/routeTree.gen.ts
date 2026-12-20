@@ -42,6 +42,7 @@ import { Route as AdminMyResultsRouteImport } from './routes/admin.my-results'
 import { Route as AdminOperationsRouteImport } from './routes/admin.operations'
 import { Route as AdminPropertySyncRouteImport } from './routes/admin.property-sync'
 import { Route as AdminSegmentsRouteImport } from './routes/admin.segments'
+import { Route as AdminShareListingsRouteImport } from './routes/admin.share-listings'
 import { Route as AdminTeamRouteImport } from './routes/admin.team'
 import { Route as AdminTransactionsRouteImport } from './routes/admin.transactions'
 import { Route as AdminWhatsappRouteImport } from './routes/admin.whatsapp'
@@ -262,6 +263,11 @@ const AdminPropertySyncRoute = AdminPropertySyncRouteImport.update({
 const AdminSegmentsRoute = AdminSegmentsRouteImport.update({
   id: '/segments',
   path: '/segments',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminShareListingsRoute = AdminShareListingsRouteImport.update({
+  id: '/share-listings',
+  path: '/share-listings',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminTeamRoute = AdminTeamRouteImport.update({
@@ -593,6 +599,7 @@ export interface FileRoutesByFullPath {
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
+  '/admin/share-listings': typeof AdminShareListingsRoute
   '/admin/team': typeof AdminTeamRoute
   '/admin/transactions': typeof AdminTransactionsRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
@@ -682,6 +689,7 @@ export interface FileRoutesByTo {
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
+  '/admin/share-listings': typeof AdminShareListingsRoute
   '/admin/team': typeof AdminTeamRoute
   '/admin/transactions': typeof AdminTransactionsRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
@@ -774,6 +782,7 @@ export interface FileRoutesById {
   '/admin/operations': typeof AdminOperationsRoute
   '/admin/property-sync': typeof AdminPropertySyncRoute
   '/admin/segments': typeof AdminSegmentsRoute
+  '/admin/share-listings': typeof AdminShareListingsRoute
   '/admin/team': typeof AdminTeamRoute
   '/admin/transactions': typeof AdminTransactionsRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
@@ -867,6 +876,7 @@ export interface FileRouteTypes {
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
+    | '/admin/share-listings'
     | '/admin/team'
     | '/admin/transactions'
     | '/admin/whatsapp'
@@ -956,6 +966,7 @@ export interface FileRouteTypes {
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
+    | '/admin/share-listings'
     | '/admin/team'
     | '/admin/transactions'
     | '/admin/whatsapp'
@@ -1047,6 +1058,7 @@ export interface FileRouteTypes {
     | '/admin/operations'
     | '/admin/property-sync'
     | '/admin/segments'
+    | '/admin/share-listings'
     | '/admin/team'
     | '/admin/transactions'
     | '/admin/whatsapp'
@@ -1393,6 +1405,13 @@ declare module '@tanstack/react-router' {
       path: '/segments'
       fullPath: '/admin/segments'
       preLoaderRoute: typeof AdminSegmentsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/share-listings': {
+      id: '/admin/share-listings'
+      path: '/share-listings'
+      fullPath: '/admin/share-listings'
+      preLoaderRoute: typeof AdminShareListingsRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/team': {
@@ -1803,6 +1822,7 @@ interface AdminRouteChildren {
   AdminOperationsRoute: typeof AdminOperationsRoute
   AdminPropertySyncRoute: typeof AdminPropertySyncRoute
   AdminSegmentsRoute: typeof AdminSegmentsRoute
+  AdminShareListingsRoute: typeof AdminShareListingsRoute
   AdminTeamRoute: typeof AdminTeamRoute
   AdminTransactionsRoute: typeof AdminTransactionsRoute
   AdminWhatsappRoute: typeof AdminWhatsappRoute
@@ -1834,6 +1854,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminOperationsRoute: AdminOperationsRoute,
   AdminPropertySyncRoute: AdminPropertySyncRoute,
   AdminSegmentsRoute: AdminSegmentsRoute,
+  AdminShareListingsRoute: AdminShareListingsRoute,
   AdminTeamRoute: AdminTeamRoute,
   AdminTransactionsRoute: AdminTransactionsRoute,
   AdminWhatsappRoute: AdminWhatsappRoute,

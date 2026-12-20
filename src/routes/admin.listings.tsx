@@ -86,6 +86,10 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
   // would only be offered buttons that end in 403.
   const canMakeLinks =
     session?.status === "ok" && session.roles.some((r) => r === "admin" || r === "manager");
+  const isSalesShareFocus =
+    session?.status === "ok" &&
+    session.roles.includes("agent") &&
+    !session.roles.some((role) => role === "admin" || role === "manager");
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const [data, setData] = useState<PropertyGroupPage | null>(null);
@@ -251,6 +255,16 @@ function AdminListingsWorkspace({ identity }: { identity: string }) {
         </Button>
       }
     >
+      {isSalesShareFocus ? (
+        <p className="mb-4">
+          <Link
+            to="/admin/share-listings"
+            className="inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-medium text-primary underline-offset-2 hover:underline"
+          >
+            分享全公司公開樓盤
+          </Link>
+        </p>
+      ) : null}
       {canMakeLinks ? (
         <p className="mb-4">
           <Link to="/admin/property-sync" className="text-sm underline">

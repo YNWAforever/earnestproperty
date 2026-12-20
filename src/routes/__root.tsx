@@ -25,6 +25,7 @@ import "@fontsource/inter/700.css";
 import interLatin400 from "@fontsource/inter/files/inter-latin-400-normal.woff2?url";
 
 import { LiveAgentLauncher } from "@/components/live-agent/LiveAgentLauncher";
+import { ReferralSiteBar } from "@/components/site/ReferralSiteBar";
 import { SiteHeader } from "@/components/site/SiteHeader";
 import { SiteFooter } from "@/components/site/SiteFooter";
 import { StickyWhatsAppBar } from "@/components/site/StickyWhatsAppBar";
@@ -33,6 +34,9 @@ import { Toaster } from "@/components/ui/sonner";
 import { pageSeo, SITE_NAME, SITE_OG_IMAGE, SITE_THEME_COLOR, SITE_URL } from "@/content/seo";
 import { isNotFound, notFoundHead } from "@/lib/not-found-head";
 import { jsonLdScript, organizationSchema } from "@/lib/schema";
+import { resolvePublicReferralProfile } from "@/lib/public-referral";
+import type { NeonPublicAgentProfile } from "@/lib/neon/public-data.types";
+import { PublicReferralContext } from "@/hooks/use-public-referral";
 
 function NotFoundComponent() {
   return (
@@ -66,13 +70,29 @@ function NotFoundComponent() {
 }
 
 export const Route = createRootRoute({
-  beforeLoad: ({ location, preload }) => {
+  beforeLoad: async ({ location, preload }) => {
     if (
       documentEntryPath !== null &&
       requiresDocumentIsolation(documentEntryPath, location.pathname, preload)
     ) {
       throw redirect({ href: location.href, reloadDocument: true });
     }
+    if (isAnalyticsPrivatePath(location.pathname)) return { referralAgent: null };
+    let requested: string | null = null;
+    const agentPath = /^\/agents\/([^/]+)\/?$/.exec(location.pathname);
+    if (agentPath) {
+      try {
+        requested = decodeURIComponent(agentPath[1]);
+      } catch {
+        requested = null;
+      }
+    } else {
+      requested = new URLSearchParams(location.searchStr).get("agent");
+    }
+    const referralAgent = await resolvePublicReferralProfile({
+      data: { requested, pathname: location.pathname },
+    }).catch(() => null);
+    return { referralAgent: referralAgent as NeonPublicAgentProfile | null };
   },
   // FX-13 F-22: a 404 keeps the stylesheet, icon and font links but swaps
   // the home page's meta for its own title and noindex.
@@ -140,12 +160,18 @@ function RootShell({ children }: { children: React.ReactNode }) {
 
 function RootComponent() {
   const location = useLocation();
+  const { referralAgent } = Route.useRouteContext();
   const showLiveAgentWidget = isPublicWidgetPath(location.pathname);
   const showStickyWhatsAppBar = shouldShowStickyWhatsAppBar(location.pathname);
   const showSiteChrome = isPublicSitePath(location.pathname);
+  const showReferralBar =
+    showSiteChrome &&
+    Boolean(referralAgent) &&
+    !location.pathname.startsWith("/agents") &&
+    !location.pathname.startsWith("/property/");
 
   const content = (
-    <>
+    <PublicReferralContext.Provider value={referralAgent}>
       {/* Whenever a mobile bottom bar is in the DOM (the generic sticky bar, or the
           property page's own), the page reserves exactly its height below lg and the
           launcher docks into its right slot (mobile-action-bar.ts). Without that, the
@@ -160,6 +186,7 @@ function RootComponent() {
           />
         )}
         {showSiteChrome ? <SiteHeader /> : null}
+        {showReferralBar && referralAgent ? <ReferralSiteBar agent={referralAgent} /> : null}
         <main className="flex-1">
           <Outlet />
         </main>
@@ -176,7 +203,7 @@ function RootComponent() {
       {!isAnalyticsPrivatePath(location.pathname) ? (
         <Toaster position="top-center" richColors />
       ) : null}
-    </>
+    </PublicReferralContext.Provider>
   );
   return isAnalyticsPrivatePath(location.pathname) ? (
     <Suspense fallback={<main aria-busy="true">載入中…</main>}>

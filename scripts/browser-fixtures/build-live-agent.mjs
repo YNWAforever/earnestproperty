@@ -14,7 +14,13 @@ await build({
   envDir: root,
   envPrefix: "OWNED_LIVE_AGENT_",
   resolve: {
-    alias: [{ find: "@", replacement: resolve(workspace, "src") }],
+    alias: [
+      {
+        find: /^@\/lib\/public-referral$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
+      },
+      { find: "@", replacement: resolve(workspace, "src") },
+    ],
   },
   plugins: [
     react(),
