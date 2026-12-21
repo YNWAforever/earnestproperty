@@ -4,7 +4,6 @@ import {
   classifyShareEventError,
   createShareActionId,
   isRetryableShareEventResult,
-  runPresentStaffShareTracker,
   runShareEventTracker,
   shareTrackingFailureMessage,
   SHARE_TRACKING_GENERIC_FAILURE_MESSAGE,
@@ -185,84 +184,6 @@ describe("share action tracker", () => {
       }),
     ).toBe(false);
     expect(isRetryableShareEventResult(RECORDED)).toBe(false);
-  });
-
-  test("public share tracking skips visitors and non-staff without calling the write endpoint", async () => {
-    let sends = 0;
-    const anonymous = await runPresentStaffShareTracker(
-      BASE,
-      {
-        prepare: async () => null,
-        send: async () => {
-          sends += 1;
-          return RECORDED;
-        },
-      },
-      { sleep: async () => {}, timeoutMs: 1000 },
-    );
-    expect(anonymous).toMatchObject({
-      status: "skipped",
-      recorded: false,
-      reason: "authentication",
-      attempts: 0,
-      actionId: null,
-    });
-    expect(sends).toBe(0);
-
-    const authDown = await runPresentStaffShareTracker(
-      BASE,
-      {
-        prepare: async () => {
-          throw new Error("auth unavailable");
-        },
-        send: async () => {
-          sends += 1;
-          return RECORDED;
-        },
-      },
-      { sleep: async () => {}, timeoutMs: 1000 },
-    );
-    expect(authDown).toMatchObject({
-      status: "skipped",
-      reason: "auth-unavailable",
-      attempts: 0,
-    });
-    expect(sends).toBe(0);
-
-    const nonStaff = await runPresentStaffShareTracker(
-      BASE,
-      {
-        prepare: async () => "session-header",
-        send: async () => failure("forbidden"),
-      },
-      { sleep: async () => {}, timeoutMs: 1000 },
-    );
-    expect(nonStaff).toMatchObject({
-      status: "skipped",
-      recorded: false,
-      reason: "forbidden",
-      attempts: 1,
-    });
-  });
-
-  test("public staff shares retry with the same prepared session and stable action id", async () => {
-    const seenHeaders: string[] = [];
-    const seenActionIds: string[] = [];
-    const result = await runPresentStaffShareTracker(
-      BASE,
-      {
-        prepare: async () => "staff-session",
-        send: async (input, prepared) => {
-          seenHeaders.push(prepared);
-          seenActionIds.push(input.clientActionId);
-          return seenHeaders.length === 1 ? failure("network") : RECORDED;
-        },
-      },
-      { sleep: async () => {}, timeoutMs: 1000 },
-    );
-    expect(result).toMatchObject({ status: "recorded", attempts: 2 });
-    expect(seenHeaders).toEqual(["staff-session", "staff-session"]);
-    expect(new Set(seenActionIds).size).toBe(1);
   });
 
   test("gives distinct user-facing reasons for failures without warning on success", () => {

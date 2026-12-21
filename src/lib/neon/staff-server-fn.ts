@@ -38,3 +38,35 @@ export async function callStaffServerFn<
   );
   return result as Exclude<Awaited<TResult>, Response>;
 }
+
+export type PresentedStaffCallResult<TResult> =
+  | { status: "sent"; result: Exclude<Awaited<TResult>, Response> }
+  | { status: "not-signed-in"; result: null }
+  | { status: "auth-unavailable"; result: null };
+
+export async function callStaffServerFnIfSignedIn<
+  TResult,
+  TOptions extends StaffCallOptions = StaffCallOptions,
+>(
+  serverFn: (options: TOptions & { headers: Headers }) => Promise<TResult> | TResult,
+  options?: TOptions,
+): Promise<PresentedStaffCallResult<TResult>> {
+  let prepared: TOptions & { headers: Headers };
+  try {
+    prepared = await withStaffAuthHeaders(options ?? ({} as TOptions));
+  } catch {
+    return { status: "auth-unavailable", result: null };
+  }
+  if (!new Headers(prepared.headers).has("authorization")) {
+    return { status: "not-signed-in", result: null };
+  }
+  let raw: Awaited<TResult> | Response;
+  try {
+    raw = await serverFn(prepared);
+  } catch (error) {
+    if (error instanceof Response) raw = error;
+    else throw error;
+  }
+  const result = await unwrapServerFnResponse(Promise.resolve(raw) as Promise<TResult>);
+  return { status: "sent", result: result as Exclude<Awaited<TResult>, Response> };
+}

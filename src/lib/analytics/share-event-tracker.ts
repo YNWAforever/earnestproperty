@@ -155,55 +155,6 @@ export async function runShareEventTracker(
   return { ...result, actionId, attempts };
 }
 
-export async function runPresentStaffShareTracker<T>(
-  input: ShareActionInput,
-  dependencies: {
-    prepare: () => Promise<T | null>;
-    send: (input: ShareEventInput, prepared: T) => Promise<ShareEventAttemptResult>;
-  },
-  options: ShareEventTrackerOptions = {},
-): Promise<ShareEventTrackingResult> {
-  let prepared: T | null;
-  try {
-    prepared = await withShareEventTimeout(
-      dependencies.prepare(),
-      options.timeoutMs ?? SHARE_EVENT_TRACKING_TIMEOUT_MS,
-    );
-  } catch {
-    return {
-      status: "skipped",
-      recorded: false,
-      available: false,
-      reason: "auth-unavailable",
-      actionId: null,
-      attempts: 0,
-    };
-  }
-  if (prepared === null) {
-    return {
-      status: "skipped",
-      recorded: false,
-      available: false,
-      reason: "authentication",
-      actionId: null,
-      attempts: 0,
-    };
-  }
-  const ready = prepared;
-  const result = await runShareEventTracker(
-    input,
-    (payload) => dependencies.send(payload, ready),
-    options,
-  );
-  if (
-    result.status === "failed" &&
-    (result.reason === "authentication" || result.reason === "forbidden")
-  ) {
-    return { ...result, status: "skipped", recorded: false, available: false };
-  }
-  return result;
-}
-
 export function shareTrackingFailureMessage(
   result: ShareEventAttemptResult | null | undefined,
 ): string | null {

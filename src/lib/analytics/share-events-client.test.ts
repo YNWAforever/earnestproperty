@@ -7,6 +7,7 @@ const endpoints: Endpoint[] = [];
 const received: Array<{ payload: unknown; actor: unknown }> = [];
 let authHeaders = new Headers();
 let serviceFailures: Response[] = [];
+let authFailure: Error | null = null;
 
 mock.module("@tanstack/react-start", () => ({
   createServerFn: () => {
@@ -38,10 +39,13 @@ mock.module("@tanstack/react-start/server", () => ({
 }));
 
 mock.module("@/auth", () => ({
-  withStaffAuthHeaders: async (options: Record<string, unknown> = {}) => ({
-    ...options,
-    headers: new Headers(authHeaders),
-  }),
+  withStaffAuthHeaders: async (options: Record<string, unknown> = {}) => {
+    if (authFailure) throw authFailure;
+    return {
+      ...options,
+      headers: new Headers(authHeaders),
+    };
+  },
 }));
 
 mock.module("../neon/auth.server.ts", () => ({
@@ -77,6 +81,7 @@ beforeEach(() => {
   received.length = 0;
   authHeaders = new Headers({ authorization: "Bearer staff" });
   serviceFailures = [];
+  authFailure = null;
 });
 
 afterAll(() => mock.restore());
@@ -118,8 +123,18 @@ test("trackPublicShareAction sends nothing for visitors and records authorized s
     status: "skipped",
     recorded: false,
     reason: "authentication",
-    attempts: 0,
-    actionId: null,
+    attempts: 1,
+  });
+  expect(received).toHaveLength(0);
+
+  authFailure = new Error("auth unavailable");
+  const authDown = await client.trackPublicShareAction(BASE, { sleep: async () => {} });
+  authFailure = null;
+  expect(authDown).toMatchObject({
+    status: "skipped",
+    recorded: false,
+    reason: "auth-unavailable",
+    attempts: 1,
   });
   expect(received).toHaveLength(0);
 
