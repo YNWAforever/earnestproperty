@@ -1,22 +1,38 @@
 import { describe, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
+import { readFileSync } from "node:fs";
 
 import {
   mergeShareAnalyticsRows,
   mergeChannelOutcomes,
+  parseShareEventInput,
   shareEventInputSchema,
   summarizeShareAnalytics,
 } from "./share-events";
-import { fetchShareAnalyticsReport } from "./share-events.server";
+import { fetchShareAnalyticsReport, recordAdminShareEvent } from "./share-events.server";
 
 const AGENT_A = "11111111-1111-4111-8111-111111111111";
 const AGENT_B = "22222222-2222-4222-8222-222222222222";
+const CLIENT_ACTION_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const CLIENT_ACTION_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const SHARE_EVENTS_MIGRATION = readFileSync(
+  new URL("../../../neon/migrations/20261216120000_share_events.sql", import.meta.url),
+  "utf8",
+);
+const CLIENT_ACTION_MIGRATION = readFileSync(
+  new URL(
+    "../../../neon/migrations/20261221170000_share_event_client_action_id.sql",
+    import.meta.url,
+  ),
+  "utf8",
+);
 
 describe("shareEventInputSchema", () => {
   test("accepts one listing, shortlist and agent-hub events with exact counts", () => {
     expect(
       shareEventInputSchema.safeParse({
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "listing",
         channel: "copy",
         listingNo: "B059390",
@@ -26,6 +42,7 @@ describe("shareEventInputSchema", () => {
     expect(
       shareEventInputSchema.safeParse({
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "shortlist",
         channel: "whatsapp",
         listingNo: null,
@@ -35,6 +52,7 @@ describe("shareEventInputSchema", () => {
     expect(
       shareEventInputSchema.safeParse({
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "agent_hub",
         channel: "copy",
         listingNo: null,
@@ -47,6 +65,7 @@ describe("shareEventInputSchema", () => {
     const invalid = [
       {
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "listing",
         channel: "copy",
         listingNo: null,
@@ -54,6 +73,7 @@ describe("shareEventInputSchema", () => {
       },
       {
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "listing",
         channel: "copy",
         listingNo: "B059390",
@@ -61,6 +81,7 @@ describe("shareEventInputSchema", () => {
       },
       {
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "shortlist",
         channel: "copy",
         listingNo: "B059390",
@@ -68,6 +89,7 @@ describe("shareEventInputSchema", () => {
       },
       {
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "shortlist",
         channel: "copy",
         listingNo: null,
@@ -75,6 +97,7 @@ describe("shareEventInputSchema", () => {
       },
       {
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "agent_hub",
         channel: "copy",
         listingNo: null,
@@ -82,6 +105,7 @@ describe("shareEventInputSchema", () => {
       },
       {
         agentStaffId: AGENT_A,
+        clientActionId: CLIENT_ACTION_A,
         entityType: "listing",
         channel: "copy",
         listingNo: "B059390",
@@ -91,6 +115,171 @@ describe("shareEventInputSchema", () => {
     ];
     for (const input of invalid) {
       expect(shareEventInputSchema.safeParse(input).success).toBe(false);
+    }
+  });
+
+  test("requires a UUID action id and returns a safe 400 for invalid input", () => {
+    const valid = {
+      agentStaffId: AGENT_A,
+      clientActionId: CLIENT_ACTION_A,
+      entityType: "listing",
+      channel: "copy",
+      listingNo: "B059390",
+      itemCount: 1,
+    };
+    for (const clientActionId of [undefined, null, "", "not-a-uuid", 123]) {
+      expect(shareEventInputSchema.safeParse({ ...valid, clientActionId }).success).toBe(false);
+    }
+    try {
+      parseShareEventInput({ ...valid, clientActionId: "not-a-uuid" });
+      throw new Error("expected invalid input to throw");
+    } catch (error) {
+      expect(error).toBeInstanceOf(Response);
+      expect((error as Response).status).toBe(400);
+    }
+  });
+});
+
+async function shareEventDb({ withClientAction = true } = {}) {
+  const db = new PGlite();
+  await db.exec("CREATE TABLE staff_users (id uuid PRIMARY KEY);");
+  await db.query("INSERT INTO staff_users (id) VALUES ($1), ($2)", [AGENT_A, AGENT_B]);
+  await db.exec(SHARE_EVENTS_MIGRATION);
+  if (withClientAction) await db.exec(CLIENT_ACTION_MIGRATION);
+  const query = async (statement: string, params: unknown[] = []) =>
+    (await db.query<Record<string, unknown>>(statement, params)).rows;
+  return { db, query };
+}
+
+function shareInput(overrides: Record<string, unknown> = {}) {
+  return {
+    agentStaffId: AGENT_A,
+    clientActionId: CLIENT_ACTION_A,
+    entityType: "listing",
+    channel: "copy",
+    listingNo: "B059390",
+    itemCount: 1,
+    ...overrides,
+  };
+}
+
+describe("recordAdminShareEvent", () => {
+  test("retains legacy rows and writes one event per actor action id across retries", async () => {
+    const { db, query } = await shareEventDb({ withClientAction: false });
+    try {
+      await db.query(
+        `INSERT INTO share_events(actor_staff_id, agent_staff_id, entity_type, channel, listing_no, item_count)
+         VALUES ($1, $2, 'listing', 'copy', 'LEGACY01', 1)`,
+        [AGENT_A, AGENT_A],
+      );
+      await db.exec(CLIENT_ACTION_MIGRATION);
+      await db.exec(CLIENT_ACTION_MIGRATION);
+
+      const legacy = await query(
+        `SELECT listing_no, client_action_id::text AS client_action_id
+         FROM share_events WHERE listing_no = 'LEGACY01'`,
+      );
+      expect(legacy).toEqual([{ listing_no: "LEGACY01", client_action_id: null }]);
+
+      const actor = { staffId: AGENT_A, roles: ["agent"] };
+      expect(await recordAdminShareEvent(actor, shareInput(), { query })).toEqual({
+        status: "recorded",
+        recorded: true,
+        available: true,
+      });
+      expect(await recordAdminShareEvent(actor, shareInput(), { query })).toEqual({
+        status: "duplicate",
+        recorded: true,
+        available: true,
+      });
+      expect(
+        await recordAdminShareEvent(actor, shareInput({ channel: "whatsapp" }), { query }),
+      ).toEqual({ status: "duplicate", recorded: true, available: true });
+      expect(
+        await recordAdminShareEvent(actor, shareInput({ clientActionId: CLIENT_ACTION_B }), {
+          query,
+        }),
+      ).toEqual({ status: "recorded", recorded: true, available: true });
+
+      const rows = await query(
+        `SELECT listing_no, channel, client_action_id::text AS client_action_id
+         FROM share_events ORDER BY id`,
+      );
+      expect(rows).toEqual([
+        { listing_no: "LEGACY01", channel: "copy", client_action_id: null },
+        { listing_no: "B059390", channel: "copy", client_action_id: CLIENT_ACTION_A },
+        { listing_no: "B059390", channel: "copy", client_action_id: CLIENT_ACTION_B },
+      ]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("deduplicates concurrent retries, scopes same action ids by actor, and enforces roles", async () => {
+    const { db, query } = await shareEventDb();
+    try {
+      const agent = { staffId: AGENT_A, roles: ["agent"] };
+      const admin = { staffId: AGENT_B, roles: ["admin"] };
+
+      await expect(
+        recordAdminShareEvent(agent, shareInput({ agentStaffId: AGENT_B }), { query }),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        recordAdminShareEvent(agent, shareInput({ clientActionId: "not-a-uuid" }), { query }),
+      ).rejects.toMatchObject({ status: 400 });
+
+      const concurrent = await Promise.all([
+        recordAdminShareEvent(
+          agent,
+          shareInput({ entityType: "agent_hub", listingNo: null, itemCount: 0 }),
+          { query },
+        ),
+        recordAdminShareEvent(
+          agent,
+          shareInput({ entityType: "agent_hub", listingNo: null, itemCount: 0 }),
+          { query },
+        ),
+      ]);
+      expect(concurrent.map((result) => result.status).sort()).toEqual(["duplicate", "recorded"]);
+      expect(
+        await recordAdminShareEvent(
+          admin,
+          shareInput({
+            agentStaffId: AGENT_A,
+            entityType: "agent_hub",
+            listingNo: null,
+            itemCount: 0,
+          }),
+          { query },
+        ),
+      ).toEqual({ status: "recorded", recorded: true, available: true });
+      const [{ count }] = await query(
+        "SELECT count(*)::int AS count FROM share_events WHERE client_action_id = $1",
+        [CLIENT_ACTION_A],
+      );
+      expect(count).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("degrades safely when the share schema is not yet migrated or is missing", async () => {
+    const oldSchema = await shareEventDb({ withClientAction: false });
+    try {
+      expect(
+        await recordAdminShareEvent({ staffId: AGENT_A, roles: ["agent"] }, shareInput(), {
+          query: oldSchema.query,
+        }),
+      ).toEqual({ status: "failed", recorded: false, available: false, reason: "schema" });
+      await oldSchema.db.exec(CLIENT_ACTION_MIGRATION);
+      await oldSchema.db.exec("DROP TABLE share_events");
+      expect(
+        await recordAdminShareEvent({ staffId: AGENT_A, roles: ["agent"] }, shareInput(), {
+          query: oldSchema.query,
+        }),
+      ).toEqual({ status: "failed", recorded: false, available: false, reason: "schema" });
+    } finally {
+      await oldSchema.db.close();
     }
   });
 });

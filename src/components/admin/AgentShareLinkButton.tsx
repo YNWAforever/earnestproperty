@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { SITE_URL } from "@/content/seo";
+import { trackStaffShareActionInBackground } from "@/lib/analytics/share-tracking";
 import { writeToClipboard } from "@/lib/clipboard";
 import { normalizePhoneDigits } from "@/lib/contact-links";
 import { formatArea, formatPrice } from "@/lib/format";
@@ -305,12 +306,7 @@ export function AgentShareLinkButton({
             listingNo: null,
             itemCount: 0,
           };
-    void import("@/lib/analytics/share-events-client")
-      .then(({ recordShareEvent }) => recordShareEvent(input))
-      .then((result) => {
-        if (!result.recorded) toast.warning("分享已成功，但分享統計暫時未能記錄。");
-      })
-      .catch(() => toast.warning("分享已成功，但分享統計暫時未能記錄。"));
+    trackStaffShareActionInBackground(input);
   }
 
   function recordPosterAction(action: SharePosterAction) {
@@ -331,12 +327,7 @@ export function AgentShareLinkButton({
             listingNo: shareListingNo,
             itemCount: 1,
           };
-    void import("@/lib/analytics/share-events-client")
-      .then(({ recordShareEvent }) => recordShareEvent(input))
-      .then((result) => {
-        if (!result.recorded) toast.warning("分享已成功，但分享統計暫時未能記錄。");
-      })
-      .catch(() => toast.warning("分享已成功，但分享統計暫時未能記錄。"));
+    trackStaffShareActionInBackground(input);
   }
 
   async function handleCopy() {

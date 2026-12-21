@@ -20,6 +20,8 @@ test("public shortlist route resolves live listings and keeps agent attribution 
   assert.match(source, /property\.status === "active"/);
   assert.match(source, /name: "robots", content: "noindex,follow"/);
   assert.match(source, /ShortlistShareActions/);
+  assert.match(source, /agentStaffId=\{agent\?\.id \?\? null\}/);
+  assert.match(source, /listingCount=\{properties\.length\}/);
   assert.match(source, /agent: agentSlug/);
   assert.equal((source.match(/via: "shortlist"/g) ?? []).length, 2);
   assert.match(source, /href=\{enquiryHref\}/);
@@ -35,7 +37,7 @@ test("admin bulk selection exposes shortlist sharing for staff", () => {
 
   const component = read("src/components/admin/AdminShortlistShareButton.tsx");
   assert.match(component, /buildShortlistUrl/);
-  assert.match(component, /recordShareEvent\(\{/);
+  assert.match(component, /trackStaffShareActionInBackground\(\{/);
   assert.match(component, /entityType: "shortlist"/);
   assert.match(component, /MAX_SHORTLIST_LISTINGS/);
   assert.match(component, /row\.offerings\.sale\?\.status === "active"/);
@@ -45,6 +47,7 @@ test("agent profile is a listing hub with share actions and attributed listing l
   const source = read("src/routes/agents_.$slug.tsx");
   assert.match(source, /fetchListingsForAgent\(profile\.id, 24\)/);
   assert.match(source, /AgentHubShareActions/);
+  assert.match(source, /agentStaffId=\{profile\.id\}/);
   assert.match(source, /id="listings"/);
   assert.match(source, /agent: agentSlug/);
   assert.match(source, /via: "hub"/);
@@ -78,9 +81,14 @@ test("share analytics ledger is additive, role-scoped and rendered on admin anal
 
   const versions = read("src/lib/control-plane/migration-versions.js");
   assert.match(versions, /"20261216120000_share_events\.sql"/);
+  const idempotency = read("neon/migrations/20261221170000_share_event_client_action_id.sql");
+  assert.match(idempotency, /ADD COLUMN IF NOT EXISTS client_action_id uuid/);
+  assert.match(idempotency, /UNIQUE \(actor_staff_id, client_action_id\)/);
+  assert.match(versions, /"20261221170000_share_event_client_action_id\.sql"/);
 
   const server = read("src/lib/analytics/share-events.server.ts");
-  assert.match(server, /parsed\.data\.agentStaffId !== actor\.staffId/);
+  assert.match(server, /parsed\.agentStaffId !== actor\.staffId/);
+  assert.match(server, /ON CONFLICT \(actor_staff_id, client_action_id\) DO NOTHING/);
   assert.match(server, /new Response\("Forbidden", \{ status: 403 \}\)/);
   assert.match(server, /isMissingShareTableError/);
   assert.match(server, /inquiries/);

@@ -1,15 +1,18 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
-import { callStaffServerFn } from "../neon/staff-server-fn";
+import { callStaffServerFn, callStaffServerFnIfSignedIn } from "../neon/staff-server-fn";
 import { parseAnalyticsDateRange, type AnalyticsDateRange } from "./reporting.ts";
+import { runShareEventTracker, type ShareEventTrackerOptions } from "./share-event-tracker";
 import {
-  shareEventInputSchema,
+  parseShareEventInput,
+  type ShareActionInput,
+  type ShareEventAttemptResult,
+  type ShareEventTrackingResult,
   type ShareAnalyticsReport,
-  type ShareEventInput,
 } from "./share-events.ts";
 
 const recordShareEventServer = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => shareEventInputSchema.parse(input))
+  .inputValidator((input: unknown) => parseShareEventInput(input))
   .handler(async ({ data }) => {
     const { requireStaffAccess } = await import("../neon/auth.server.ts");
     const staff = await requireStaffAccess(getRequest(), ["admin", "manager", "agent"]);
@@ -17,18 +20,55 @@ const recordShareEventServer = createServerFn({ method: "POST" })
     return server.recordAdminShareEvent(staff, data);
   });
 
-/**
- * Fire-and-forget marketing telemetry. A broken analytics write must never block
- * copying, sharing, downloading or printing.
- */
-export async function recordShareEvent(
-  input: ShareEventInput,
-): Promise<{ recorded: boolean; available: boolean }> {
-  try {
-    return await callStaffServerFn(recordShareEventServer, { data: input });
-  } catch {
-    return { recorded: false, available: false };
+function normalizeServerShareResult(result: ShareEventAttemptResult): ShareEventAttemptResult {
+  if (result?.status === "recorded" || result?.status === "duplicate") {
+    return { status: result.status, recorded: true, available: true };
   }
+  if (result?.status === "failed" && result.reason === "schema") {
+    return { status: "failed", recorded: false, available: false, reason: "schema" };
+  }
+  return { status: "failed", recorded: false, available: false, reason: "unexpected" };
+}
+
+export async function trackShareAction(
+  input: ShareActionInput,
+  options?: ShareEventTrackerOptions,
+): Promise<ShareEventTrackingResult> {
+  return runShareEventTracker(
+    input,
+    async (payload) => {
+      const result = await callStaffServerFn(recordShareEventServer, { data: payload });
+      return normalizeServerShareResult(result);
+    },
+    options,
+  );
+}
+
+export async function trackPublicShareAction(
+  input: ShareActionInput,
+  options?: ShareEventTrackerOptions,
+): Promise<ShareEventTrackingResult> {
+  const result = await runShareEventTracker(
+    input,
+    async (payload) => {
+      const call = await callStaffServerFnIfSignedIn(recordShareEventServer, { data: payload });
+      if (call.status === "not-signed-in") {
+        return { status: "skipped", recorded: false, available: false, reason: "authentication" };
+      }
+      if (call.status === "auth-unavailable") {
+        return { status: "skipped", recorded: false, available: false, reason: "auth-unavailable" };
+      }
+      return normalizeServerShareResult(call.result);
+    },
+    options,
+  );
+  if (
+    result.status === "failed" &&
+    (result.reason === "authentication" || result.reason === "forbidden")
+  ) {
+    return { ...result, status: "skipped", recorded: false, available: false };
+  }
+  return result;
 }
 
 const fetchShareAnalyticsServer = createServerFn({ method: "GET" })

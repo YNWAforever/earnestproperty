@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { SITE_URL } from "@/content/seo";
+import { trackStaffShareActionInBackground } from "@/lib/analytics/share-tracking";
 import { writeToClipboard } from "@/lib/clipboard";
 import type { ManagedPropertySummary } from "@/lib/neon/admin-properties.types";
 import {
@@ -135,20 +136,13 @@ export function AdminShortlistShareButton({ rows }: { rows: ManagedPropertySumma
 
   function recordShortlistShare(channel: "copy" | "whatsapp" | "native") {
     if (!effectiveAgent || !activeRows.length) return;
-    void import("@/lib/analytics/share-events-client")
-      .then(({ recordShareEvent }) =>
-        recordShareEvent({
-          agentStaffId: effectiveAgent.id,
-          entityType: "shortlist",
-          channel,
-          listingNo: null,
-          itemCount: activeRows.length,
-        }),
-      )
-      .then((result) => {
-        if (!result.recorded) toast.warning("分享已成功，但分享統計暫時未能記錄。");
-      })
-      .catch(() => toast.warning("分享已成功，但分享統計暫時未能記錄。"));
+    trackStaffShareActionInBackground({
+      agentStaffId: effectiveAgent.id,
+      entityType: "shortlist",
+      channel,
+      listingNo: null,
+      itemCount: activeRows.length,
+    });
   }
 
   async function handleCopy() {

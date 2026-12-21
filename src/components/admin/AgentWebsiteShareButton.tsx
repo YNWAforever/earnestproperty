@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AgentWebsitePosterDialog } from "./AgentWebsitePosterDialog";
 import { SITE_URL } from "@/content/seo";
+import { trackStaffShareActionInBackground } from "@/lib/analytics/share-tracking";
 import { resolveShareAgent } from "@/lib/admin/agent-share-profile";
 import { writeToClipboard } from "@/lib/clipboard";
 import { normalizePhoneDigits } from "@/lib/contact-links";
@@ -67,20 +68,13 @@ export function AgentWebsiteShareButton({
 
   function record(channel: "copy" | "whatsapp" | "native" | "poster" | "print" | "qr") {
     if (!effectiveAgent) return;
-    void import("@/lib/analytics/share-events-client")
-      .then(({ recordShareEvent }) =>
-        recordShareEvent({
-          agentStaffId: effectiveAgent.id,
-          entityType: "agent_hub",
-          channel,
-          listingNo: null,
-          itemCount: 0,
-        }),
-      )
-      .then((result) => {
-        if (!result.recorded) toast.warning("分享已成功，但分享統計暫時未能記錄。");
-      })
-      .catch(() => toast.warning("分享已成功，但分享統計暫時未能記錄。"));
+    trackStaffShareActionInBackground({
+      agentStaffId: effectiveAgent.id,
+      entityType: "agent_hub",
+      channel,
+      listingNo: null,
+      itemCount: 0,
+    });
   }
 
   async function copy() {

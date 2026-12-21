@@ -56,6 +56,7 @@ import { listingSearchSeo } from "@/lib/listing-seo";
 import { formatPrice, sanitizeListingText } from "@/lib/format";
 import { shareUrl } from "@/lib/share";
 import { buildContext, track } from "@/lib/analytics/events";
+import { trackPublicShareActionInBackground } from "@/lib/analytics/share-tracking";
 import {
   deleteSavedSearch,
   getSavedSearches,
@@ -1281,11 +1282,25 @@ function deriveListingCardData(p: ListingRow) {
 // the exact navigator.share-with-clipboard-fallback mechanism
 // property.$listingNo.tsx's own share button already uses, rather than a
 // second, drifting implementation.
-function handleCardShare(title: string, listingNo: string, agentSlug?: string | null) {
+function handleCardShare(
+  title: string,
+  listingNo: string,
+  agentSlug?: string | null,
+  agentStaffId?: string | null,
+) {
   const url = agentSlug
     ? buildPropertyShareUrl({ siteUrl: SITE_URL, listingNo, agentSlug })
     : `${SITE_URL}/property/${listingNo}`;
-  void shareUrl(title, url);
+  void shareUrl(title, url).then((outcome) => {
+    if (!agentSlug || !agentStaffId || (outcome !== "shared" && outcome !== "copied")) return;
+    trackPublicShareActionInBackground({
+      agentStaffId,
+      entityType: "listing",
+      channel: outcome === "shared" ? "native" : "copy",
+      listingNo,
+      itemCount: 1,
+    });
+  });
 }
 
 function ListingCard({
@@ -1413,6 +1428,7 @@ function ListingCard({
             safeTitle,
             publicPropertyNo(p),
             normalizeAgentShareParam(referralAgent?.public_slug ?? referralAgent?.id),
+            referralAgent?.id,
           )
         }
         aria-label={`分享：${safeTitle}`}
@@ -1553,6 +1569,7 @@ function ListingCardRow({
                 safeTitle,
                 publicPropertyNo(p),
                 normalizeAgentShareParam(referralAgent?.public_slug ?? referralAgent?.id),
+                referralAgent?.id,
               )
             }
             aria-label={`分享：${safeTitle}`}

@@ -275,7 +275,11 @@ function AgentProfilePage() {
                   點入任何樓盤都會保留由 {name} 分享嘅聯絡歸屬。
                 </p>
               </div>
-              <AgentHubShareActions shareUrl={hubUrl} shareMessage={hubMessage} />
+              <AgentHubShareActions
+                shareUrl={hubUrl}
+                shareMessage={hubMessage}
+                agentStaffId={profile.id}
+              />
             </div>
             <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {listings.map((listing) => (

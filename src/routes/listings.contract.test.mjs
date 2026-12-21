@@ -486,10 +486,12 @@ test("both card layouts get a share button reusing lib/share.ts's shareUrl (the 
   assert.match(source, /function handleCardShare\(/);
   assert.match(
     source,
-    /function handleCardShare\(title: string, listingNo: string, agentSlug\?: string \| null\)/,
+    /function handleCardShare\([\s\S]*?listingNo: string,[\s\S]*?agentSlug\?: string \| null,[\s\S]*?agentStaffId\?: string \| null,/,
   );
   assert.match(source, /buildPropertyShareUrl\(\{ siteUrl: SITE_URL, listingNo, agentSlug \}\)/);
-  assert.match(source, /void shareUrl\(title, url\);/);
+  assert.match(source, /void shareUrl\(title, url\)\.then\(/);
+  assert.match(source, /trackPublicShareActionInBackground\(\{/);
+  assert.match(source, /agentStaffId,\s*entityType: "listing",/);
 
   const cardBody = source.slice(
     source.indexOf("function ListingCard("),
@@ -508,6 +510,7 @@ test("both card layouts get a share button reusing lib/share.ts's shareUrl (the 
       /normalizeAgentShareParam\(referralAgent\?\.public_slug \?\? referralAgent\?\.id\)/,
     );
     assert.match(body, /handleCardShare\(\s*safeTitle,\s*publicPropertyNo\(p\),/);
+    assert.match(body, /referralAgent\?\.id,\s*\)/);
     // The share <button> must be a SIBLING of <Link>, not nested inside it
     // -- a <button> inside an <a> is invalid HTML and would leave a screen
     // reader unable to tell which element a click activates. Proven here by
@@ -533,7 +536,8 @@ test("lib/share.ts exports the reusable shareUrl helper and property.$listingNo.
     "utf8",
   );
   assert.match(propertyPageSource, /from "@\/lib\/share"/);
-  assert.match(propertyPageSource, /await shareUrl\(safeTitle, url\);/);
+  assert.match(propertyPageSource, /const outcome = await shareUrl\(safeTitle, url\);/);
+  assert.match(propertyPageSource, /trackPublicShareActionInBackground\(\{/);
   // The inline navigator.share/clipboard implementation this was extracted
   // from must actually be gone, not duplicated alongside the shared helper.
   assert.doesNotMatch(propertyPageSource, /await navigator\.clipboard\.writeText\(url\);/);

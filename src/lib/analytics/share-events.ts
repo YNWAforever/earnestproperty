@@ -7,6 +7,7 @@ export const SHARE_CHANNELS = ["copy", "whatsapp", "native", "poster", "print", 
 export const shareEventInputSchema = z
   .object({
     agentStaffId: z.string().uuid(),
+    clientActionId: z.string().uuid(),
     entityType: z.enum(SHARE_ENTITY_TYPES),
     channel: z.enum(SHARE_CHANNELS),
     listingNo: z
@@ -61,6 +62,37 @@ export const shareEventInputSchema = z
 export type ShareEntityType = (typeof SHARE_ENTITY_TYPES)[number];
 export type ShareChannel = (typeof SHARE_CHANNELS)[number];
 export type ShareEventInput = z.infer<typeof shareEventInputSchema>;
+export type ShareActionInput = Omit<ShareEventInput, "clientActionId">;
+
+export type ShareEventTrackingStatus = "recorded" | "duplicate" | "skipped" | "failed";
+export type ShareEventFailureReason =
+  | "authentication"
+  | "forbidden"
+  | "auth-unavailable"
+  | "validation"
+  | "schema"
+  | "network"
+  | "timeout"
+  | "server"
+  | "unexpected";
+
+export type ShareEventAttemptResult = {
+  status: ShareEventTrackingStatus;
+  recorded: boolean;
+  available: boolean;
+  reason?: ShareEventFailureReason;
+};
+
+export type ShareEventTrackingResult = ShareEventAttemptResult & {
+  actionId: string | null;
+  attempts: number;
+};
+
+export function parseShareEventInput(input: unknown): ShareEventInput {
+  const parsed = shareEventInputSchema.safeParse(input);
+  if (!parsed.success) throw new Response("Invalid share event", { status: 400 });
+  return parsed.data;
+}
 
 export type ShareAnalyticsAgent = {
   agentId: string | null;

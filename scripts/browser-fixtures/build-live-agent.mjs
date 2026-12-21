@@ -19,6 +19,10 @@ await build({
         find: /^@\/lib\/public-referral$/,
         replacement: resolve(workspace, "scripts/browser-fixtures/public-referral.ts"),
       },
+      {
+        find: /^@\/lib\/analytics\/share-events-client$/,
+        replacement: resolve(workspace, "scripts/browser-fixtures/share-events.ts"),
+      },
       { find: "@", replacement: resolve(workspace, "src") },
     ],
   },

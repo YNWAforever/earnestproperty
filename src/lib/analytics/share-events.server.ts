@@ -3,8 +3,9 @@ import { parseAnalyticsDateRange } from "./reporting.ts";
 import {
   mergeChannelOutcomes,
   mergeShareAnalyticsRows,
-  shareEventInputSchema,
+  parseShareEventInput,
   summarizeShareAnalytics,
+  type ShareEventAttemptResult,
   type ShareAnalyticsReport,
 } from "./share-events.ts";
 
@@ -27,7 +28,12 @@ function isMissingShareTableError(error: unknown) {
   if (!error || typeof error !== "object") return false;
   const code = String((error as { code?: unknown }).code ?? "");
   const message = String((error as { message?: unknown }).message ?? "");
-  return code === "42P01" || message.includes('relation "share_events" does not exist');
+  return (
+    code === "42P01" ||
+    (code === "42703" && message.includes("client_action_id")) ||
+    message.includes('relation "share_events" does not exist') ||
+    message.includes('column "client_action_id" does not exist')
+  );
 }
 
 const SHARE_EVENT_ROWS_SQL = `
@@ -126,30 +132,38 @@ export async function recordAdminShareEvent(
   actor: StaffActor,
   input: unknown,
   injected?: { query?: Ports["query"] },
-): Promise<{ recorded: boolean; available: boolean }> {
-  const parsed = shareEventInputSchema.safeParse(input);
-  if (!parsed.success) throw new Response("Invalid share event", { status: 400 });
+): Promise<ShareEventAttemptResult> {
+  const parsed = parseShareEventInput(input);
   const canShareForOthers = actor.roles.includes("admin") || actor.roles.includes("manager");
-  if (!canShareForOthers && parsed.data.agentStaffId !== actor.staffId) {
+  if (!canShareForOthers && parsed.agentStaffId !== actor.staffId) {
     throw new Response("Forbidden", { status: 403 });
   }
   const query = injected?.query ?? (await import("../neon/db.server.ts")).queryRows;
   try {
-    await query(
-      `INSERT INTO share_events(actor_staff_id, agent_staff_id, entity_type, channel, listing_no, item_count)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+    const inserted = await query(
+      `INSERT INTO share_events(
+         actor_staff_id, agent_staff_id, entity_type, channel, listing_no, item_count, client_action_id
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (actor_staff_id, client_action_id) DO NOTHING
+       RETURNING id`,
       [
         actor.staffId,
-        parsed.data.agentStaffId,
-        parsed.data.entityType,
-        parsed.data.channel,
-        parsed.data.listingNo ?? null,
-        parsed.data.itemCount,
+        parsed.agentStaffId,
+        parsed.entityType,
+        parsed.channel,
+        parsed.listingNo ?? null,
+        parsed.itemCount,
+        parsed.clientActionId,
       ],
     );
-    return { recorded: true, available: true };
+    return inserted.length > 0
+      ? { status: "recorded", recorded: true, available: true }
+      : { status: "duplicate", recorded: true, available: true };
   } catch (error) {
-    if (isMissingShareTableError(error)) return { recorded: false, available: false };
+    if (isMissingShareTableError(error)) {
+      return { status: "failed", recorded: false, available: false, reason: "schema" };
+    }
     throw error;
   }
 }
