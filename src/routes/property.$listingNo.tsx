@@ -99,6 +99,7 @@ import { shareUrl } from "@/lib/share";
 import { useFavourite } from "@/lib/saved-listings";
 import { buildContext, track, useTrackPageView } from "@/lib/analytics/events";
 import { recordReferralContactClick } from "@/lib/analytics/referral-events-client";
+import { trackPublicShareActionInBackground } from "@/lib/analytics/share-tracking";
 import { usePreviewPropertySearch } from "@/hooks/use-public-referral";
 import { publicPageCacheHeaders } from "@/lib/http/public-cache.js";
 
@@ -442,7 +443,16 @@ function PropertyPage() {
       agentSlug: sharedAgent?.public_slug ?? sharedAgent?.id,
       deal: search.deal,
     });
-    await shareUrl(safeTitle, url);
+    const outcome = await shareUrl(safeTitle, url);
+    if (sharedAgent && publicListingNo && (outcome === "shared" || outcome === "copied")) {
+      trackPublicShareActionInBackground({
+        agentStaffId: sharedAgent.id,
+        entityType: "listing",
+        channel: outcome === "shared" ? "native" : "copy",
+        listingNo: publicListingNo,
+        itemCount: 1,
+      });
+    }
     track(
       { name: "listing_share", payload: { listingNo: publicListingNo } },
       buildContext({

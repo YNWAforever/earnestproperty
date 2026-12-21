@@ -175,7 +175,12 @@ function ShortlistPage() {
                       </a>
                     </Button>
                   ) : null}
-                  <ShortlistShareActions shareUrl={shareUrl} shareMessage={shareMessage} />
+                  <ShortlistShareActions
+                    shareUrl={shareUrl}
+                    shareMessage={shareMessage}
+                    agentStaffId={agent?.id ?? null}
+                    listingCount={properties.length}
+                  />
                 </div>
               ) : null}
             </div>

@@ -1420,6 +1420,120 @@ for (const width of [390, 1440]) {
   });
 }
 
+type ShareTrackingFixtureState = {
+  mode: "recorded" | "duplicate" | "failed" | "skipped";
+  reason: string;
+  calls: Array<{ kind: "staff" | "public"; input: Record<string, unknown> }>;
+};
+
+async function installShareBrowserStubs(page: Page) {
+  await page.addInitScript(() => {
+    const target = window as unknown as {
+      __adminShareProbe: { copied: string[]; shared: number };
+    };
+    target.__adminShareProbe = { copied: [], shared: 0 };
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          target.__adminShareProbe.copied.push(text);
+        },
+      },
+    });
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: async () => {
+        target.__adminShareProbe.shared += 1;
+      },
+    });
+  });
+}
+
+function adminShareTrackingState(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __shareTrackingFixture: ShareTrackingFixtureState })
+        .__shareTrackingFixture,
+  );
+}
+
+test("admin share actions record staff telemetry and duplicate acknowledgement stays quiet", async ({
+  page,
+}) => {
+  await installShareBrowserStubs(page);
+  await fixture.open(page, {
+    path: "/admin/share-listings",
+    role: "agent",
+    width: 390,
+    state: "share-ready",
+  });
+  const website = page.locator("[data-agent-website-share]");
+  await website.getByRole("button", { name: "複製個人網站連結", exact: true }).click();
+  await expect.poll(async () => (await adminShareTrackingState(page)).calls.length).toBe(1);
+  expect((await adminShareTrackingState(page)).calls[0]).toMatchObject({
+    kind: "staff",
+    input: {
+      agentStaffId: "20000000-0000-4000-8000-000000000001",
+      entityType: "agent_hub",
+      channel: "copy",
+      listingNo: null,
+      itemCount: 0,
+    },
+  });
+
+  await page.evaluate(() => {
+    const state = (window as unknown as { __shareTrackingFixture: ShareTrackingFixtureState })
+      .__shareTrackingFixture;
+    state.mode = "duplicate";
+    state.calls.length = 0;
+  });
+  await website.getByRole("button", { name: "分享", exact: true }).click();
+  await expect.poll(async () => (await adminShareTrackingState(page)).calls.length).toBe(1);
+  expect((await adminShareTrackingState(page)).calls[0].input).toMatchObject({
+    entityType: "agent_hub",
+    channel: "native",
+  });
+  expect(await page.getByText(/分享統計未能記錄|分享統計未啟用/).count()).toBe(0);
+  const probe = await page.evaluate(
+    () =>
+      (window as unknown as { __adminShareProbe: { copied: string[]; shared: number } })
+        .__adminShareProbe,
+  );
+  expect(probe.copied).toEqual(["https://earnestproperty.vercel.app/agents/alice"]);
+  expect(probe.shared).toBe(1);
+});
+
+test("admin share tracking failure shows its reason without undoing the copy", async ({ page }) => {
+  await installShareBrowserStubs(page);
+  await fixture.open(page, {
+    path: "/admin/share-listings",
+    role: "agent",
+    width: 390,
+    state: "share-ready",
+  });
+  await page.evaluate(() => {
+    const state = (window as unknown as { __shareTrackingFixture: ShareTrackingFixtureState })
+      .__shareTrackingFixture;
+    state.mode = "failed";
+    state.reason = "authentication";
+    state.calls.length = 0;
+  });
+  await page
+    .locator("[data-agent-website-share]")
+    .getByRole("button", { name: "複製個人網站連結", exact: true })
+    .click();
+  await expect(
+    page.getByText("分享已完成，但分享統計未能記錄：登入狀態已失效。", { exact: true }),
+  ).toBeVisible();
+  expect((await adminShareTrackingState(page)).calls).toHaveLength(1);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { __adminShareProbe: { copied: string[] } }).__adminShareProbe.copied,
+    ),
+  ).toEqual(["https://earnestproperty.vercel.app/agents/alice"]);
+});
+
 for (const role of ["admin", "manager"]) {
   test(`customer work navigation links the list, supervisor priority and WhatsApp (${role})`, async ({
     page,

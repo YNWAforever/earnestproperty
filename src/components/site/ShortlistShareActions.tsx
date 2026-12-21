@@ -3,14 +3,19 @@ import { Check, Copy, MessageCircle, Share2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { trackPublicShareActionInBackground } from "@/lib/analytics/share-tracking";
 import { writeToClipboard } from "@/lib/clipboard";
 
 export function ShortlistShareActions({
   shareUrl,
   shareMessage,
+  agentStaffId = null,
+  listingCount = 0,
 }: {
   shareUrl: string;
   shareMessage: string;
+  agentStaffId?: string | null;
+  listingCount?: number;
 }) {
   const [copied, setCopied] = useState(false);
   const [nativeAvailable, setNativeAvailable] = useState(false);
@@ -22,6 +27,19 @@ export function ShortlistShareActions({
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     };
   }, []);
+
+  function recordShare(channel: "copy" | "whatsapp" | "native") {
+    if (!agentStaffId || !Number.isInteger(listingCount) || listingCount < 1 || listingCount > 20) {
+      return;
+    }
+    trackPublicShareActionInBackground({
+      agentStaffId,
+      entityType: "shortlist",
+      channel,
+      listingNo: null,
+      itemCount: listingCount,
+    });
+  }
 
   async function copy() {
     const ok = await writeToClipboard(shareUrl);
@@ -36,12 +54,14 @@ export function ShortlistShareActions({
       setCopied(false);
     }, 2_000);
     toast.success("已複製精選樓盤清單連結");
+    recordShare("copy");
   }
 
   async function nativeShare() {
     if (typeof navigator === "undefined" || typeof navigator.share !== "function") return;
     try {
       await navigator.share({ title: "晉誠地產精選樓盤", text: shareMessage });
+      recordShare("native");
     } catch {
       // Dismissed share sheet.
     }
@@ -54,6 +74,7 @@ export function ShortlistShareActions({
           href={`https://wa.me/?text=${encodeURIComponent(shareMessage)}`}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={() => recordShare("whatsapp")}
         >
           <MessageCircle className="mr-1 h-4 w-4" />
           WhatsApp 分享
