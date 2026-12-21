@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useLocation } from "@tanstack/react-router";
 import {
   AlertTriangle,
   Building2,
@@ -145,7 +145,11 @@ function AdminHome() {
     [],
   );
   const [overview, refreshOverview] = useOverviewRead<Overview>(identity, readOverview);
-  const [daily, refreshDaily] = useOverviewRead<AdminDailyTasks>(identity, readDaily);
+  const dueOnly = useLocation({ select: (location) => location.hash === "today-followups" });
+  const [daily, refreshDaily] = useOverviewRead<AdminDailyTasks>(
+    identity && dueOnly ? `${identity}:today-followups` : identity,
+    readDaily,
+  );
   // The team directory is read by admin and manager, the activity log by whoever holds
   // audit.read. Everyone else never asks, so no card of theirs can fail with a 403.
   const roles = session?.status === "ok" ? session.roles : [];
@@ -168,12 +172,20 @@ function AdminHome() {
   );
   const isAdmin = roles.includes("admin");
   const showPrivateFollowUps = roles.includes("agent");
+  const salesOnly = showPrivateFollowUps && !canSeeTeam;
   const privateFollowUpSummary = overview.data?.myPrivateFollowUps;
   const attention = team.data?.members.filter((member) => member.needsAttention) ?? [];
   const staffActivity =
     activity.data?.rows.filter((entry) => entry.action.startsWith("staff.")) ?? [];
-  const priorityTasks = daily.data?.priority ?? [];
-  const backlogTasks = daily.data?.backlog ?? [];
+  const today = (
+    <TodayTasks
+      daily={daily}
+      salesOnly={salesOnly}
+      dueOnly={dueOnly}
+      dueCount={attentionCounts?.todayFollowups}
+      refreshDaily={refreshDaily}
+    />
+  );
 
   const refreshAll = () => {
     void Promise.all([
@@ -191,7 +203,9 @@ function AdminHome() {
       contentWidth="standard"
       title="總覽"
       description={
-        showHealth ? "團隊、客戶查詢與系統狀態的即時工作起點。" : "查看今日待辦、客戶查詢與對話。"
+        showHealth
+          ? "團隊、客戶查詢與系統狀態的即時工作起點。"
+          : "「待回覆」只計公司 WhatsApp 未見人手回覆嘅對話。私人跟進請記喺客戶查詢。"
       }
       actions={
         <>
@@ -212,25 +226,33 @@ function AdminHome() {
               <Link to="/admin/share-listings">分享樓盤</Link>
             </Button>
           ) : null}
-          <Button onClick={refreshAll} size="sm" type="button" variant="outline">
+          <Button
+            onClick={refreshAll}
+            size="sm"
+            type="button"
+            variant="outline"
+            className="min-w-11"
+          >
             <RefreshCw aria-hidden="true" />
-            重新整理
+            <span className={salesOnly ? "max-[380px]:sr-only" : undefined}>重新整理</span>
           </Button>
         </>
       }
     >
-      <section aria-labelledby="overview-work-heading" className="mb-6 space-y-3">
-        <div>
+      <section aria-labelledby="overview-work-heading" className="mb-4 sm:mb-6">
+        <div className={salesOnly ? "sr-only" : "mb-3"}>
           <h2 id="overview-work-heading" className="text-base font-semibold text-foreground">
             今日工作
           </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            「待回覆」只計系統未見經 WOZTELL 發出的人手回覆；私人
-            WhatsApp／電話跟進請記錄在客戶查詢。
-          </p>
+          {!salesOnly ? (
+            <p className="mt-1 text-sm text-muted-foreground">
+              「待回覆」只計系統未見經 WOZTELL 發出的人手回覆；私人
+              WhatsApp／電話跟進請記錄在客戶查詢。
+            </p>
+          ) : null}
         </div>
         <div
-          className={`grid gap-3 ${showPrivateFollowUps ? "sm:grid-cols-2 xl:grid-cols-4" : "sm:grid-cols-3"}`}
+          className={`grid gap-2 sm:gap-3 ${showPrivateFollowUps ? "grid-cols-2 xl:grid-cols-4" : "sm:grid-cols-3"}`}
         >
           <WorkMetricCard
             icon={MessageCircle}
@@ -257,6 +279,8 @@ function AdminHome() {
             label="今日跟進"
             value={attentionCounts?.todayFollowups}
             hint="到期或逾期未完成"
+            to="/admin"
+            hash="today-followups"
           />
           {showPrivateFollowUps ? (
             <WorkMetricCard
@@ -276,6 +300,8 @@ function AdminHome() {
           ) : null}
         </div>
       </section>
+
+      {salesOnly ? <div className="mb-6">{today}</div> : null}
 
       <section aria-labelledby="overview-metrics-heading">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -387,151 +413,200 @@ function AdminHome() {
         </div>
       </section>
 
-      <section className="mt-6 grid gap-6 lg:grid-cols-2">
-        <OperationalCard
-          id="overview-today"
-          title="今日待辦"
-          description="先處理即將逾期、24 小時內及到期的跟進；較早積壓另列；已排除內部測試。"
-          icon={ClipboardList}
-          loading={daily.loading}
-          error={daily.error}
-          checkedAt={daily.checkedAt}
-        >
-          {daily.data && (priorityTasks.length || backlogTasks.length) ? (
-            <div className="space-y-4">
-              {priorityTasks.length ? (
-                <section aria-labelledby="overview-today-priority">
-                  <h3
-                    id="overview-today-priority"
-                    className="mb-2 text-sm font-semibold text-foreground"
-                  >
-                    優先處理
-                  </h3>
-                  <ul className="space-y-2 text-sm">
-                    {priorityTasks.map((task) => (
-                      <li key={`${task.kind}-${task.id}`}>
-                        <>
-                          <TodayTaskLink task={task} onFollowedUp={refreshDaily} />
-                          {task.kind === "conversation" && task.conversationId ? (
-                            <FollowUpActions
-                              conversationId={task.conversationId}
-                              onDone={refreshDaily}
-                            />
-                          ) : null}
-                        </>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-              {backlogTasks.length ? (
-                <details className="rounded-md border px-3 py-2">
-                  <summary className="cursor-pointer text-sm font-semibold text-foreground">
-                    較早積壓（超過 24 小時） · {daily.data.backlogTotal} 項
-                  </summary>
-                  <section aria-label="較早積壓（超過 24 小時）" className="mt-2 space-y-2">
-                    <ul className="space-y-2 text-sm">
-                      {backlogTasks.map((task) => (
-                        <li key={`${task.kind}-${task.id}`}>
-                          <>
-                            <TodayTaskLink task={task} onFollowedUp={refreshDaily} />
-                            {task.kind === "conversation" && task.conversationId ? (
-                              <FollowUpActions
-                                conversationId={task.conversationId}
-                                onDone={refreshDaily}
-                              />
-                            ) : null}
-                          </>
-                        </li>
-                      ))}
-                    </ul>
-                    <Link
-                      className="inline-block text-xs underline"
-                      to="/admin/whatsapp"
-                      search={{ status: "backlog" }}
+      {!salesOnly ? (
+        <section className="mt-6 grid gap-6 lg:grid-cols-2">
+          {today}
+          {isAdmin ? (
+            <OperationalCard
+              id="overview-attention"
+              title="需要跟進"
+              description="失敗、逾期或需要處理的帳戶邀請會保留在團隊工作台。"
+              icon={AlertTriangle}
+              loading={team.loading}
+              error={team.error}
+              checkedAt={team.checkedAt}
+            >
+              {attention.length ? (
+                <ul className="space-y-2 text-sm">
+                  {attention.slice(0, 5).map((member) => (
+                    <li
+                      className="flex items-center justify-between gap-3 rounded-md bg-warning px-3 py-2"
+                      key={member.id}
                     >
-                      查看全部歷史積壓對話
-                    </Link>
-                  </section>
-                </details>
+                      <span className="font-medium text-foreground">
+                        {member.name?.trim() || "未命名成員"}
+                      </span>
+                      <span className="text-xs text-muted-foreground">需要檢查邀請或帳戶狀態</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : !team.data?.nextCursor ? (
+                <p className="text-sm text-muted-foreground">目前沒有需要立即處理的團隊項目。</p>
               ) : null}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">目前沒有待辦事項。</p>
-          )}
-        </OperationalCard>
-        {isAdmin ? (
-          <OperationalCard
-            id="overview-attention"
-            title="需要跟進"
-            description="失敗、逾期或需要處理的帳戶邀請會保留在團隊工作台。"
-            icon={AlertTriangle}
-            loading={team.loading}
-            error={team.error}
-            checkedAt={team.checkedAt}
-          >
-            {attention.length ? (
-              <ul className="space-y-2 text-sm">
-                {attention.slice(0, 5).map((member) => (
-                  <li
-                    className="flex items-center justify-between gap-3 rounded-md bg-warning px-3 py-2"
-                    key={member.id}
-                  >
-                    <span className="font-medium text-foreground">
-                      {member.name?.trim() || "未命名成員"}
-                    </span>
-                    <span className="text-xs text-muted-foreground">需要檢查邀請或帳戶狀態</span>
-                  </li>
-                ))}
-              </ul>
-            ) : !team.data?.nextCursor ? (
-              <p className="text-sm text-muted-foreground">目前沒有需要立即處理的團隊項目。</p>
-            ) : null}
-            {team.data?.nextCursor || attention.length > 5 ? (
-              <Link className="text-sm underline" to="/admin/team" search={{ state: "attention" }}>
-                查看所有需要跟進的成員
-              </Link>
-            ) : null}
-          </OperationalCard>
-        ) : null}
-        {canSeeActivity ? (
-          <OperationalCard
-            id="overview-activity"
-            title="最近職員活動"
-            description="只顯示已淨化的操作名稱與結果；不顯示身分資料、要求內容或中繼資料。"
-            icon={ShieldCheck}
-            loading={activity.loading}
-            error={activity.error}
-            checkedAt={activity.checkedAt}
-          >
-            {staffActivity.length ? (
-              <ul className="space-y-2 text-sm">
-                {staffActivity.map((entry) => (
-                  <li className="flex items-center justify-between gap-3" key={entry.id}>
-                    <span className="font-medium text-foreground">
-                      {staffActivityLabel(entry.action)}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {entry.outcome === "success"
-                        ? "已完成"
-                        : entry.outcome === "failure"
-                          ? "需要檢查"
-                          : "已拒絕"}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-sm text-muted-foreground">目前沒有可安全顯示的最近活動。</p>
-            )}
-          </OperationalCard>
-        ) : null}
-      </section>
+              {team.data?.nextCursor || attention.length > 5 ? (
+                <Link
+                  className="text-sm underline"
+                  to="/admin/team"
+                  search={{ state: "attention" }}
+                >
+                  查看所有需要跟進的成員
+                </Link>
+              ) : null}
+            </OperationalCard>
+          ) : null}
+          {canSeeActivity ? (
+            <OperationalCard
+              id="overview-activity"
+              title="最近職員活動"
+              description="只顯示已淨化的操作名稱與結果；不顯示身分資料、要求內容或中繼資料。"
+              icon={ShieldCheck}
+              loading={activity.loading}
+              error={activity.error}
+              checkedAt={activity.checkedAt}
+            >
+              {staffActivity.length ? (
+                <ul className="space-y-2 text-sm">
+                  {staffActivity.map((entry) => (
+                    <li className="flex items-center justify-between gap-3" key={entry.id}>
+                      <span className="font-medium text-foreground">
+                        {staffActivityLabel(entry.action)}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {entry.outcome === "success"
+                          ? "已完成"
+                          : entry.outcome === "failure"
+                            ? "需要檢查"
+                            : "已拒絕"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-muted-foreground">目前沒有可安全顯示的最近活動。</p>
+              )}
+            </OperationalCard>
+          ) : null}
+        </section>
+      ) : null}
     </AdminShell>
   );
 }
 
 const todayTaskLabels = DAILY_TASK_KIND_LABELS;
+
+function TodayTasks({
+  daily,
+  salesOnly,
+  dueOnly,
+  dueCount,
+  refreshDaily,
+}: {
+  daily: ReadState<AdminDailyTasks>;
+  salesOnly: boolean;
+  dueOnly: boolean;
+  dueCount?: number;
+  refreshDaily: () => void;
+}) {
+  const priority = daily.data?.priority ?? [];
+  const tasks = dueOnly ? priority.filter((task) => task.kind === "follow_up") : priority;
+  const backlog = dueOnly ? [] : (daily.data?.backlog ?? []);
+  const target = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!dueOnly || daily.loading) return;
+    target.current?.focus({ preventScroll: true });
+    target.current?.scrollIntoView({ block: "start" });
+  }, [dueOnly, daily.loading]);
+
+  function taskList(items: AdminTodayTask[]) {
+    return (
+      <ul className="space-y-2 text-sm">
+        {items.map((task) => (
+          <li key={`${task.kind}-${task.id}`}>
+            <TodayTaskLink task={task} checkedAt={daily.data?.checkedAt} dueOnly={dueOnly} />
+            {task.kind === "conversation" && task.conversationId ? (
+              <FollowUpActions conversationId={task.conversationId} onDone={refreshDaily} />
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
+  return (
+    <div
+      ref={target}
+      id="today-followups"
+      tabIndex={-1}
+      className="min-w-0 scroll-mt-4 rounded-xl focus-visible:outline-ring"
+    >
+      <OperationalCard
+        id="overview-today"
+        title={dueOnly ? "今日跟進" : "今日待辦"}
+        action={
+          dueOnly ? (
+            <Button asChild variant="outline" size="sm" className="h-11 lg:h-9">
+              <Link to="/admin" resetScroll={false}>
+                全部待辦
+              </Link>
+            </Button>
+          ) : null
+        }
+        description={
+          dueOnly
+            ? dueCount && tasks.length > 0 && tasks.length < dueCount
+              ? `顯示最早到期的 ${tasks.length} 宗`
+              : undefined
+            : salesOnly
+              ? undefined
+              : "先處理即將逾期、24 小時內及到期的跟進；較早積壓另列；已排除內部測試。"
+        }
+        icon={ClipboardList}
+        loading={daily.loading}
+        error={daily.error}
+        checkedAt={daily.checkedAt}
+      >
+        {tasks.length || backlog.length ? (
+          <div className="space-y-4">
+            {dueOnly ? (
+              taskList(tasks)
+            ) : tasks.length ? (
+              <section aria-labelledby="overview-today-priority">
+                <h3
+                  id="overview-today-priority"
+                  className={salesOnly ? "sr-only" : "mb-2 text-sm font-semibold text-foreground"}
+                >
+                  優先處理
+                </h3>
+                {taskList(tasks)}
+              </section>
+            ) : null}
+            {backlog.length ? (
+              <details className="rounded-md border px-3 py-2">
+                <summary className="cursor-pointer text-sm font-semibold text-foreground">
+                  較早積壓（超過 24 小時） · {daily.data?.backlogTotal} 項
+                </summary>
+                <section aria-label="較早積壓（超過 24 小時）" className="mt-2 space-y-2">
+                  {taskList(backlog)}
+                  <Link
+                    className="inline-block text-xs underline"
+                    to="/admin/whatsapp"
+                    search={{ status: "backlog" }}
+                  >
+                    查看全部歷史積壓對話
+                  </Link>
+                </section>
+              </details>
+            ) : null}
+          </div>
+        ) : (
+          <p role="status" className="text-sm text-muted-foreground">
+            {dueOnly ? "今天沒有到期或逾期嘅跟進。" : "目前沒有待辦事項。"}
+          </p>
+        )}
+      </OperationalCard>
+    </div>
+  );
+}
 
 function FollowUpActions({
   conversationId,
@@ -605,17 +680,32 @@ function FollowUpActions({
   );
 }
 
-function TodayTaskLink({ task, onFollowedUp }: { task: AdminTodayTask; onFollowedUp: () => void }) {
+function TodayTaskLink({
+  task,
+  checkedAt,
+  dueOnly,
+}: {
+  task: AdminTodayTask;
+  checkedAt?: string;
+  dueOnly: boolean;
+}) {
+  const followUp = task.kind === "follow_up";
+  const overdue = followUp && checkedAt && Date.parse(task.waitingSince) < Date.parse(checkedAt);
+  const detail = followUp ? task.detail?.replace(/^今日跟進：/, "") : task.detail;
   const className =
-    "flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted px-3 py-2 transition hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted px-3 py-2 transition hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const content = (
     <>
-      <Badge variant="secondary">{todayTaskLabels[task.kind]}</Badge>
-      {task.bucket === "urgent" ? <Badge variant="destructive">即將逾期</Badge> : null}
+      {!dueOnly ? <Badge variant="secondary">{todayTaskLabels[task.kind]}</Badge> : null}
+      {task.bucket === "urgent" ? (
+        <Badge variant="destructive">{overdue ? "已逾期" : "即將逾期"}</Badge>
+      ) : null}
       <span className="min-w-0 break-words font-medium text-foreground">{task.title}</span>
-      {task.detail ? <span className="text-xs text-muted-foreground">{task.detail}</span> : null}
+      {detail ? (
+        <span className="min-w-0 break-words text-xs text-muted-foreground">{detail}</span>
+      ) : null}
       <span className="ml-auto text-xs text-muted-foreground">
-        {task.kind === "follow_up" ? "到期 " : "自 "}
+        {followUp ? "到期 " : "自 "}
         {formatHkDateTime(task.waitingSince) ?? "—"}
       </span>
     </>
@@ -674,7 +764,7 @@ function WorkMetricCard({
   label: string;
   value: number | undefined;
   hint: string;
-  to?: "/admin/whatsapp" | "/admin/my-results";
+  to: "/admin" | "/admin/whatsapp" | "/admin/my-results";
   search?: { status?: string };
   hash?: string;
 }) {
@@ -682,19 +772,19 @@ function WorkMetricCard({
   const tileName = `${label}：${shown}`;
   const card = (
     <Card className="h-full border-border bg-card transition hover:border-primary/50 hover:shadow-sm">
-      <CardContent className="flex items-start justify-between gap-3 p-4">
-        <div>
-          <p className="text-sm text-muted-foreground">{label}</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{shown}</p>
-          <p className="mt-2 text-xs text-muted-foreground">{hint}</p>
-        </div>
-        <Icon className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+      <CardContent className="grid grid-cols-[1fr_auto] items-center gap-x-1 gap-y-1 p-2.5 sm:p-4">
+        <p className="text-sm text-muted-foreground">{label}</p>
+        <Icon className="hidden h-5 w-5 shrink-0 text-primary sm:block" aria-hidden="true" />
+        <p className="text-lg font-semibold tabular-nums text-foreground sm:col-span-2 sm:text-2xl">
+          {shown}
+        </p>
+        <p className="col-span-2 text-xs text-muted-foreground sm:mt-1">{hint}</p>
       </CardContent>
     </Card>
   );
-  if (!to) return <div data-work-tile={label}>{card}</div>;
   return (
     <Link
+      data-work-tile={label}
       to={to}
       search={search}
       hash={hash}
@@ -776,6 +866,7 @@ function OperationalCard({
   id,
   title,
   description,
+  action,
   icon: Icon,
   loading,
   error,
@@ -784,7 +875,8 @@ function OperationalCard({
 }: {
   id: string;
   title: string;
-  description: string;
+  description?: string;
+  action?: React.ReactNode;
   icon: React.ComponentType<{ className?: string }>;
   loading: boolean;
   error: string | null;
@@ -793,14 +885,17 @@ function OperationalCard({
 }) {
   return (
     <Card aria-labelledby={id} className="border-border">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base" id={id}>
-          <Icon aria-hidden="true" className="h-4 w-4 text-primary" />
-          {title}
-        </CardTitle>
-        <p className="text-sm text-muted-foreground">{description}</p>
+      <CardHeader className="p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle as="h2" className="flex items-center gap-2 text-base" id={id}>
+            <Icon aria-hidden="true" className="h-4 w-4 text-primary" />
+            {title}
+          </CardTitle>
+          {action}
+        </div>
+        {description ? <p className="text-sm text-muted-foreground">{description}</p> : null}
       </CardHeader>
-      <CardContent>
+      <CardContent className="px-4 pb-4 sm:px-6 sm:pb-6">
         {loading ? <Skeleton className="h-16 w-full" /> : null}
         {error ? (
           <p className="text-sm text-destructive" role="alert">

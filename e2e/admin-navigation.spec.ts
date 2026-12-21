@@ -333,6 +333,16 @@ for (const width of [390, 1440]) {
     await fixture.open(page, { path: "/admin/my-results", role: "agent", width });
     await expectAccessibleNavigation(page);
   });
+
+  test(`NAV axe Sales daily work and private deep link at ${width}px`, async ({ page }) => {
+    await fixture.open(page, { path: "/admin", role: "agent", width, state: "due-today" });
+    await page.getByRole("link", { name: /今日跟進：/ }).click();
+    await expect(page.getByRole("link", { name: "全部待辦" })).toBeVisible();
+    await expectAccessibleNavigation(page);
+    await page.getByRole("link", { name: /私人查詢待跟進/ }).click();
+    await expect(page.getByText("合成逾期客戶", { exact: true })).toBeInViewport();
+    await expectAccessibleNavigation(page);
+  });
 }
 
 test("NAV axe expanded mobile drawer", async ({ page }) => {

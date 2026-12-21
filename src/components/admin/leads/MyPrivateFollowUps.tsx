@@ -38,6 +38,14 @@ export function MyPrivateFollowUps({
   const requestIdRef = useRef(0);
   const pending = useRef(false);
   const mounted = useRef(true);
+  const worklist = useRef<HTMLElement>(null);
+  const ready = rows !== null || Boolean(error);
+  useEffect(() => {
+    if (!ready) return;
+    worklist.current?.focus({ preventScroll: true });
+    worklist.current?.scrollIntoView({ block: "start" });
+  }, [ready]);
+
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
@@ -147,8 +155,10 @@ export function MyPrivateFollowUps({
   return (
     <section
       id="my-private-followups"
+      ref={worklist}
+      tabIndex={-1}
       aria-labelledby="my-private-followups-heading"
-      className="rounded-lg border bg-card p-4 sm:p-6"
+      className="scroll-mt-4 rounded-lg border bg-card p-4 focus-visible:outline-ring sm:p-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="my-private-followups-heading" className="text-base font-semibold">

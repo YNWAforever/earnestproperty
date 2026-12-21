@@ -595,7 +595,152 @@ for (const width of [320, 390, 1440]) {
     await expect(
       page.getByRole("heading", { level: 1, name: "我的成效", exact: true }),
     ).toBeVisible();
+    const worklist = page.getByRole("region", { name: "待跟進私人查詢", exact: true });
+    await expect(worklist.getByText("合成逾期客戶", { exact: true })).toBeInViewport();
+    await expect(page.getByRole("button", { name: /待跟進私人查詢/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await page.reload();
+    await expect(worklist.getByText("合成逾期客戶", { exact: true })).toBeInViewport();
+    await page.getByRole("button", { name: /收起待跟進私人查詢/ }).click();
+    await expect(page).toHaveURL(/\/admin\/my-results$/);
+    await expect(worklist).toHaveCount(0);
     await expect(page.getByRole("link", { name: "記錄私人查詢", exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  });
+
+  test(`Sales sees actionable work before business totals at ${width}`, async ({ page }) => {
+    await fixture.open(page, {
+      path: "/admin",
+      role: "agent",
+      width,
+      height: width === 320 ? 568 : 844,
+      state: "due-today",
+    });
+    await page.getByRole("button", { name: "我已核對" }).click();
+    await expect(page.getByRole("button", { name: "我已核對" })).toBeHidden();
+    const task = page.locator('[aria-labelledby="overview-today"]').getByRole("link").first();
+    await expect.soft(task).toBeInViewport({ ratio: 1 });
+    await expect(task).toContainText("已逾期");
+    await expect(task).not.toContainText("即將逾期");
+    const metrics = page.getByRole("heading", { name: "營運概況" });
+    expect((await task.boundingBox())!.y).toBeLessThan((await metrics.boundingBox())!.y);
+    await expect(page.getByRole("link", { name: /私人查詢待跟進/ })).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  });
+
+  test(`Sales daily follow-up shortcut isolates due work and opens the lead at ${width}`, async ({
+    page,
+  }) => {
+    await fixture.open(page, { path: "/admin", role: "agent", width, state: "due-today" });
+    const tile = page.getByRole("link", { name: "今日跟進：2", exact: true });
+    await tile.press("Enter");
+    const today = page.locator('[aria-labelledby="overview-today"]');
+    const task = today.getByRole("link", { name: /合成到期查詢/ });
+    await expect(task).toBeInViewport();
+    await expect(task).toContainText("已逾期");
+    await expect(today.getByRole("link", { name: /合成即將到期查詢/ })).toContainText("即將逾期");
+    await expect(today.getByRole("link", { name: /合成客戶甲/ })).toHaveCount(0);
+    await expect(today.locator("summary")).toHaveCount(0);
+    await page.reload();
+    await expect(task).toBeInViewport();
+    await expect(today.getByRole("link", { name: /合成客戶甲/ })).toHaveCount(0);
+    await task.click();
+    await expect(page.getByRole("dialog", { name: "每日工作合成查詢0" })).toBeVisible();
+    await page.goBack();
+    await expect(task).toBeInViewport();
+    await today.getByRole("link", { name: "全部待辦", exact: true }).click();
+    await expect(today.getByRole("link", { name: /合成客戶甲/ })).toBeVisible();
+    await expect(today.locator("summary")).toBeVisible();
+  });
+}
+
+test("Sales private shortcut works even when the results read fails", async ({ page }) => {
+  await fixture.open(page, {
+    path: "/admin/my-results?period=month#my-private-followups",
+    role: "agent",
+    width: 320,
+    state: "error:my-results",
+  });
+  await expect(page.getByRole("alert").first()).toBeVisible();
+  await expect(page.getByText("合成逾期客戶", { exact: true })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "本月", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+test("Sales daily follow-up shortcut has an empty state and returns to all work", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin", role: "agent", width: 320 });
+  await page.getByRole("link", { name: "今日跟進：0", exact: true }).click();
+  const today = page.locator('[aria-labelledby="overview-today"]');
+  await expect(today.getByRole("status")).toContainText("沒有到期");
+  await today.getByRole("link", { name: "全部待辦" }).click();
+  await expect(today.getByRole("link", { name: /合成客戶甲/ })).toBeVisible();
+});
+
+test("Sales lead filters ignore hidden assignee links and keep bulk stage changes", async ({
+  page,
+}) => {
+  await fixture.open(page, {
+    path: "/admin/leads?agent_id=unassigned&stage=open",
+    role: "agent",
+    width: 390,
+  });
+  await expect(page.getByRole("combobox", { name: "負責代理", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "未指派代理" })).toHaveCount(0);
+  const read = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.find(
+      (call) => call.name === "leads",
+    ),
+  );
+  expect(read?.input).toMatchObject({ stage: "open", agentId: "all" });
+  await page.getByRole("checkbox", { name: "選擇 每日工作合成查詢0" }).check();
+  await expect(page.getByRole("combobox", { name: "批量設定階段" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "批量指派負責代理" })).toHaveCount(0);
+  await page.getByRole("button", { name: "新查詢", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/leads\?stage=new$/);
+});
+
+for (const role of ["admin", "manager"]) {
+  test(`${role} keeps overview order and lead assignment tools`, async ({ page }) => {
+    await fixture.open(page, { path: "/admin", role, width: 390 });
+    const today = page.locator('[aria-labelledby="overview-today"]');
+    const metrics = page.getByRole("heading", { name: "營運概況" });
+    expect((await metrics.boundingBox())!.y).toBeLessThan((await today.boundingBox())!.y);
+    await page.getByRole("link", { name: /開放查詢：/ }).click();
+    await expect(page.getByRole("combobox", { name: "負責代理", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "未指派代理" })).toBeVisible();
+    await page.getByRole("checkbox", { name: "選擇 每日工作合成查詢0" }).check();
+    await expect(page.getByRole("combobox", { name: "批量指派負責代理" })).toBeVisible();
+    await changeScope(page, "agent");
+    await expect(page.getByRole("combobox", { name: "負責代理", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("checkbox", { name: "選擇 每日工作合成查詢0" })).not.toBeChecked();
+  });
+}
+
+for (const width of [320, 390]) {
+  test(`Sales mobile rows distinguish private phone and WhatsApp at ${width}`, async ({ page }) => {
+    await fixture.open(page, { path: "/admin/leads", role: "agent", width, state: "lead-sources" });
+    const rows = page.getByRole("region", { name: "客戶查詢列表" }).locator("tbody tr");
+    await expect(
+      rows.first().getByText("私人 WhatsApp", { exact: true }).filter({ visible: true }),
+    ).toHaveCount(1);
+    const phone = rows.nth(1);
+    await expect(
+      phone.getByText("私人電話", { exact: true }).filter({ visible: true }),
+    ).toHaveCount(1);
+    await expect(
+      phone.getByText("WhatsApp", { exact: true }).filter({ visible: true }),
+    ).toHaveCount(0);
+    await expect(phone.getByText("未有推廣同意").filter({ visible: true })).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,
     );
@@ -1888,6 +2033,7 @@ for (const width of [320, 390, 768]) {
     }
     const row = table.locator("tbody tr").first();
     await expect(row.getByText("負責代理：合成同事甲")).toBeVisible();
+    await expect(row.getByText("網站", { exact: true }).filter({ visible: true })).toHaveCount(1);
     await expect(row.getByText("已聯絡", { exact: true }).filter({ visible: true })).toHaveCount(1);
     await expect(row.getByText("未有推廣同意").filter({ visible: true })).toHaveCount(1);
     expect(await table.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);

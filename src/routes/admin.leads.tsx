@@ -275,9 +275,10 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   const userId = user?.id ?? null;
   const { session: staffSession } = useStaffSession(userId);
   // FX-12: 可能重複客戶 is admin/manager only; the server refuses everyone else too.
-  const canReviewIdentity =
+  const hasTeamScope =
     staffSession?.status === "ok" &&
     staffSession.roles.some((role) => role === "admin" || role === "manager");
+  const canReviewIdentity = hasTeamScope;
   // 標為垃圾／測試 closes and hides a lead, so it has the same admin/manager rule (server enforced).
   const canMarkQuality = canReviewIdentity;
   const canRecordPrivate =
@@ -296,7 +297,14 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const [agents, setAgents] = useState<AdminAgentRow[]>([]);
-  const filters: LeadFilters = useMemo(() => ({ ...defaultFilters, ...search }), [search]);
+  const filters: LeadFilters = useMemo(() => {
+    const active = { ...defaultFilters, ...search };
+    if (!hasTeamScope && search.agent_id) {
+      active.agent_id = defaultFilters.agent_id;
+      delete active.cursor;
+    }
+    return active;
+  }, [search, hasTeamScope]);
   const reviewMode = canReviewIdentity && filters.review === "identity";
   const pageInput = useMemo(
     () => ({
@@ -707,7 +715,7 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
   async function runBulkUpdate() {
     if (!selectedVisibleIds.length || !isWorkspaceCurrent()) return;
     const lifetime = workspaceLifetimeRef.current;
-    const assignAgent = bulkAgentId !== "";
+    const assignAgent = hasTeamScope && bulkAgentId !== "";
     setBulkPending(true);
     try {
       const result = (await bulkUpdateAdminLeads({
@@ -1138,7 +1146,11 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
     <AdminShell
       contentWidth="standard"
       title="客戶查詢"
-      description="查詢名單：搜尋、更新階段、指派代理及查看客戶跟進紀錄。"
+      description={
+        hasTeamScope
+          ? "查詢名單：搜尋、更新階段、指派代理及查看客戶跟進紀錄。"
+          : "搜尋及跟進你負責嘅查詢。"
+      }
       actions={
         <>
           {canRecordPrivate ? (
@@ -1203,23 +1215,25 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
                 </SelectContent>
               </Select>
 
-              <Select
-                value={filters.agent_id}
-                onValueChange={(value) => setFilter("agent_id", value)}
-              >
-                <SelectTrigger className="h-11 w-[10rem] lg:h-9" aria-label="負責代理">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部代理</SelectItem>
-                  <SelectItem value="unassigned">未指派</SelectItem>
-                  {agents.map((agent) => (
-                    <SelectItem key={agent.id} value={agent.id}>
-                      {agentLabel(agent)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {hasTeamScope ? (
+                <Select
+                  value={filters.agent_id}
+                  onValueChange={(value) => setFilter("agent_id", value)}
+                >
+                  <SelectTrigger className="h-11 w-[10rem] lg:h-9" aria-label="負責代理">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部代理</SelectItem>
+                    <SelectItem value="unassigned">未指派</SelectItem>
+                    {agents.map((agent) => (
+                      <SelectItem key={agent.id} value={agent.id}>
+                        {agentLabel(agent)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
 
               <Button
                 type="button"
@@ -1253,13 +1267,15 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
         >
           新查詢
         </Button>
-        <Button
-          variant={filters.agent_id === "unassigned" ? "secondary" : "outline"}
-          aria-pressed={filters.agent_id === "unassigned"}
-          onClick={() => setFilters((current) => quickLeadFilter(current, "unassigned"))}
-        >
-          未指派代理
-        </Button>
+        {hasTeamScope ? (
+          <Button
+            variant={filters.agent_id === "unassigned" ? "secondary" : "outline"}
+            aria-pressed={filters.agent_id === "unassigned"}
+            onClick={() => setFilters((current) => quickLeadFilter(current, "unassigned"))}
+          >
+            未指派代理
+          </Button>
+        ) : null}
         {canReviewIdentity ? (
           <Button
             variant={reviewMode ? "secondary" : "outline"}
@@ -1434,19 +1450,21 @@ function AdminLeadsWorkspace({ identity }: { identity: string }) {
                 options={stageOptions.map((stage) => ({ value: stage.value, label: stage.label }))}
                 onChange={setBulkStage}
               />
-              <Select value={bulkAgentId} onValueChange={setBulkAgentId}>
-                <SelectTrigger className="h-11 w-44 lg:h-9" aria-label="批量指派負責代理">
-                  <SelectValue placeholder="指派代理…" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">取消指派</SelectItem>
-                  {bulkAssignableAgents(agents).map((agent) => (
-                    <SelectItem key={agent.id} value={agent.id}>
-                      {agent.name ?? agent.email ?? agent.id}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {hasTeamScope ? (
+                <Select value={bulkAgentId} onValueChange={setBulkAgentId}>
+                  <SelectTrigger className="h-11 w-44 lg:h-9" aria-label="批量指派負責代理">
+                    <SelectValue placeholder="指派代理…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">取消指派</SelectItem>
+                    {bulkAssignableAgents(agents).map((agent) => (
+                      <SelectItem key={agent.id} value={agent.id}>
+                        {agent.name ?? agent.email ?? agent.id}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
               <Button
                 type="button"
                 size="sm"
@@ -1813,7 +1831,7 @@ function LeadRow({
           ) : null}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{formatIntent(lead.intent)}</span>
-            <span>WhatsApp</span>
+            <span>{formatSource(lead.source)}</span>
             {consent}
           </div>
         </div>

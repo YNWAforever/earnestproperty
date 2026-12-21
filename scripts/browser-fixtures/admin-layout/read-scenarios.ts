@@ -473,6 +473,15 @@ export const fetchAdminPage = read(
   async (input: LayoutPageInput) => {
     const result = await base.fetchAdminPage(input);
     const { resource, share, privateRecorder, outcome, period } = input.data;
+    if (resource === "leads" && scenario.mode === "lead-sources") {
+      return {
+        ...result,
+        rows: result.rows.map((row, index) => ({
+          ...row,
+          source: index === 0 ? "private_whatsapp" : "private_phone",
+        })),
+      };
+    }
     if (resource !== "leads" || (!share && !privateRecorder)) return result;
     const rows = result.rows.filter((_, index) => {
       if (privateRecorder)
@@ -530,6 +539,51 @@ export const listAdminTeam = read("team", base.listAdminTeam, (value) => ({
   counts: { active: 0, invited: 0, suspended: 0, attention: 0 },
   nextCursor: null,
 }));
+export async function fetchAdminAttentionCounts() {
+  const counts = await base.fetchAdminAttentionCounts();
+  return scenario.mode === "due-today" ? { ...counts, todayFollowups: 2 } : counts;
+}
+
+export async function fetchAdminDailyTasks() {
+  const tasks = await base.fetchAdminDailyTasks();
+  if (scenario.mode !== "due-today") return tasks;
+  return {
+    ...tasks,
+    priority: [
+      {
+        kind: "follow_up",
+        id: "60000000-0000-4000-8000-000000000003",
+        leadId: "40000000-0000-4000-8000-000000000001",
+        title: "合成到期查詢",
+        waitingSince: "2026-12-21T02:00:00.000Z",
+        bucket: "urgent",
+        detail: "今日跟進：致電確認",
+      },
+      {
+        kind: "follow_up",
+        id: "60000000-0000-4000-8000-000000000004",
+        leadId: "40000000-0000-4000-8000-000000000002",
+        title: "合成即將到期查詢",
+        waitingSince: "2026-12-21T04:00:00.000Z",
+        bucket: "urgent",
+        detail: "今日跟進：確認睇樓時間",
+      },
+      ...tasks.priority,
+    ],
+    backlog: [
+      {
+        kind: "conversation",
+        id: base.ids.b,
+        title: "合成舊對話",
+        waitingSince: "2026-12-19T03:00:00.000Z",
+        bucket: "backlog",
+      },
+    ],
+    backlogTotal: 1,
+    checkedAt: "2026-12-21T03:00:00.000Z",
+  };
+}
+
 export const fetchAdminOverview = read("overview", base.fetchAdminOverview, (value) => ({
   ...value,
   publicProperties: 0,
