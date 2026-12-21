@@ -924,7 +924,7 @@ for (const width of [320, 390]) {
     expect(href).not.toContain("61110001");
     await expect(whatsApp).toHaveAttribute("target", "_blank");
     const tel = overdue.getByRole("link", { name: "致電", exact: true });
-    await expect(tel).toHaveAttribute("href", "tel:61110001");
+    await expect(tel).toHaveAttribute("href", "tel:+85261110001");
     expect(await tel.getAttribute("onclick")).toBeNull();
     await expect(
       rows.nth(1).getByRole("button", { name: "加跟進日期", exact: true }),
@@ -938,7 +938,7 @@ for (const width of [320, 390]) {
     await expect(overdue.getByRole("status")).toContainText("已複製電話");
     expect(
       await page.evaluate(() => (window as unknown as { __copiedPhones: string[] }).__copiedPhones),
-    ).toEqual(["61110001"]);
+    ).toEqual(["85261110001"]);
     const state = await page.evaluate(() => {
       const fixtureState = (window as unknown as ScopeFixture).dailyWorkFixture;
       return {

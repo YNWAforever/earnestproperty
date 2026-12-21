@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { writeToClipboard } from "@/lib/clipboard";
+import { toTelHref } from "@/lib/contact-links";
 import { buildLeadFollowUpMessage } from "@/lib/admin/lead-followup";
 import {
   PRIVATE_FOLLOWUP_PRIORITY_LABELS,
@@ -255,8 +256,7 @@ export function MyPrivateFollowUps({
             const channel = LEAD_SOURCE_LABELS[row.source] ?? row.source;
             const isEditing = editingId === row.id;
             const phone = row.phone?.trim() || null;
-            const telNumber = phone?.replace(/[^\d+]/g, "") ?? "";
-            const telHref = telNumber.length >= 3 ? `tel:${telNumber}` : null;
+            const telHref = toTelHref(phone);
             const whatsAppHref = phone
               ? `https://wa.me/?text=${encodeURIComponent(
                   buildLeadFollowUpMessage({

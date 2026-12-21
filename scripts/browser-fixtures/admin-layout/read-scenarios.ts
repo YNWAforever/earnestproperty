@@ -235,7 +235,7 @@ function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
     {
       id: "40000000-0000-4000-8000-000000000001",
       name: "合成逾期客戶",
-      phone: "61110001",
+      phone: "85261110001",
       agentName: "合成同事甲",
       stage: "contacted",
       source: "private_whatsapp",
