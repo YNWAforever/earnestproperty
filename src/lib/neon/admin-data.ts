@@ -26,7 +26,9 @@ import type { TransactionPerformanceInput } from "./transaction-performance.type
 import type {
   MyPrivateRequestRow,
   PrivateEnquiryReviewData,
+  PrivateFollowUpCompleteResult,
   PrivateFollowUpRow,
+  PrivateFollowUpScheduleResult,
 } from "../admin/private-followups";
 import {
   adminAgentProfileSchema,
@@ -41,6 +43,8 @@ import {
   adminLeadViewingSchema,
   privateEnquirySchema,
   privateListingSearchSchema,
+  privateFollowUpCompleteSchema,
+  privateFollowUpRescheduleSchema,
   privateHandoffRequestSchema,
   privateCorrectionRequestSchema,
   privateDirectCorrectionSchema,
@@ -757,6 +761,50 @@ const fetchMyPrivateFollowUpsServer = createServerFn({ method: "GET" }).handler(
 
 export async function fetchMyPrivateFollowUps(): Promise<PrivateFollowUpRow[]> {
   return callStaffServerFn(async () => fetchMyPrivateFollowUpsServer(await withStaffAuthHeaders()));
+}
+
+const completePrivateFollowUpServer = createServerFn({ method: "POST" })
+  .inputValidator((data: { lead_id: string }) => privateFollowUpCompleteSchema.parse(data))
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager", "agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.completePrivateFollowUp(data, staff);
+  });
+
+export async function completePrivateFollowUp(
+  options: { data: { lead_id: string } },
+  isCurrent?: () => boolean,
+): Promise<PrivateFollowUpCompleteResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => completePrivateFollowUpServer(prepared),
+      isCurrent,
+    ),
+  );
+}
+
+const reschedulePrivateFollowUpServer = createServerFn({ method: "POST" })
+  .inputValidator((data: { lead_id: string; due_at: string }) =>
+    privateFollowUpRescheduleSchema.parse(data),
+  )
+  .handler(async ({ data }) => {
+    const staff = await requireStaff(["admin", "manager", "agent"]);
+    const adminData = await import("./admin-data.server");
+    return adminData.reschedulePrivateFollowUp(data, staff);
+  });
+
+export async function reschedulePrivateFollowUp(
+  options: { data: { lead_id: string; due_at: string } },
+  isCurrent?: () => boolean,
+): Promise<PrivateFollowUpScheduleResult> {
+  return callStaffServerFn(() =>
+    dispatchWorkspaceRequest(
+      () => withStaffAuthHeaders(options),
+      (prepared) => reschedulePrivateFollowUpServer(prepared),
+      isCurrent,
+    ),
+  );
 }
 
 const fetchMyPrivateEnquiryRequestsServer = createServerFn({ method: "GET" }).handler(async () => {

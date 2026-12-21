@@ -1,6 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
 import { createAdminLayoutFixture } from "./admin-layout-fixture";
 import { routeCases } from "../scripts/browser-fixtures/admin-layout/route-cases";
+import {
+  followUpPresetOptions,
+  formatHkDateTimeLocalValue,
+  parseHkDateTimeLocalValue,
+  tomorrowFollowUpAt,
+} from "../src/lib/admin/follow-up-time";
 const fixture = createAdminLayoutFixture("layout");
 type ScopeFixture = {
   dailyWorkFixture: {
@@ -10,6 +16,8 @@ type ScopeFixture = {
     leadUpdates: { actor: string; input: Record<string, unknown> }[];
     viewingMode: string;
     privateMode: string;
+    followUpMode: string;
+    completedFollowUpLeadIds: string[];
     mutationPending: { release: () => void }[];
   };
   adminLayoutReads: {
@@ -26,10 +34,6 @@ const changeScope = (page: Page, role: string, binding = "staff-a") =>
       (window as unknown as ScopeFixture).dailyWorkFixture.changeContext("actor-a", role, binding),
     { role, binding },
   );
-const localDateTimeInput = (date: Date) => {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-};
 
 test("SEC review command center drops private board on same-account downgrade", async ({
   page,
@@ -446,9 +450,13 @@ test("Sales adds a follow-up date immediately after recording without searching 
         ).length,
     ),
   ).toBe(0);
-  const due = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
-  due.setHours(10, 30, 0, 0);
-  await followUp.fill(localDateTimeInput(due));
+  const dueDay = formatHkDateTimeLocalValue(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000))!.slice(
+    0,
+    10,
+  );
+  const dueInputValue = `${dueDay}T10:30`;
+  const due = parseHkDateTimeLocalValue(dueInputValue)!;
+  await followUp.fill(dueInputValue);
   await recorded.getByRole("button", { name: "儲存跟進", exact: true }).click();
   await expect(recorded.getByRole("status").filter({ hasText: "已設定跟進日期" })).toBeVisible();
   const saved = await page.evaluate(() =>
@@ -840,9 +848,13 @@ test("Sales opens own pending private enquiries in priority order and records ne
         ).length,
     ),
   ).toBe(0);
-  const due = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
-  due.setHours(11, 15, 0, 0);
-  await dueInput.fill(localDateTimeInput(due));
+  const dueDay = formatHkDateTimeLocalValue(new Date(Date.now() + 3 * 24 * 60 * 60 * 1000))!.slice(
+    0,
+    10,
+  );
+  const dueInputValue = `${dueDay}T11:15`;
+  const due = parseHkDateTimeLocalValue(dueInputValue)!;
+  await dueInput.fill(dueInputValue);
   await unscheduledRow.getByRole("button", { name: "儲存跟進", exact: true }).click();
   await expect(unscheduledRow.getByRole("status")).toContainText("已設定跟進日期");
   await expect(unscheduledRow.getByText("已排跟進", { exact: true })).toBeVisible();
@@ -866,6 +878,281 @@ test("Sales opens own pending private enquiries in priority order and records ne
     .click();
   await expect(page).toHaveURL(/\/admin\/leads\?lead=40000000-0000-4000-8000-000000000001/);
   await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+async function installClipboardProbe(page: Page, mode: "ok" | "denied" = "ok") {
+  await page.addInitScript((mode) => {
+    const target = window as unknown as { __copiedPhones: string[] };
+    target.__copiedPhones = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          if (mode === "denied") throw new DOMException("denied", "NotAllowedError");
+          target.__copiedPhones.push(text);
+        },
+      },
+    });
+    if (mode === "denied")
+      Object.defineProperty(Document.prototype, "execCommand", {
+        configurable: true,
+        value: () => false,
+      });
+  }, mode);
+}
+
+for (const width of [320, 390]) {
+  test(`Sales private follow-up card offers safe contact actions at ${width}`, async ({ page }) => {
+    await installClipboardProbe(page);
+    await fixture.open(page, {
+      path: "/admin/my-results#my-private-followups",
+      role: "agent",
+      width,
+    });
+    const worklist = page.getByRole("region", { name: "待跟進私人查詢", exact: true });
+    const rows = worklist.locator("ul > li");
+    const overdue = rows.filter({ hasText: "合成逾期客戶" });
+    const whatsApp = overdue.getByRole("link", { name: "WhatsApp 跟進", exact: true });
+    await expect(whatsApp).toHaveAttribute("href", /^https:\/\/wa\.me\/\?text=/);
+    const href = (await whatsApp.getAttribute("href"))!;
+    const message = decodeURIComponent(href.slice(href.indexOf("?text=") + 6));
+    expect(message).toContain("合成同事甲");
+    expect(message).toContain("合成深灣花園 高層");
+    expect(message).toContain("EP123");
+    expect(message).not.toContain("合成逾期客戶");
+    expect(message).not.toContain("61110001");
+    expect(href).not.toContain("61110001");
+    await expect(whatsApp).toHaveAttribute("target", "_blank");
+    const tel = overdue.getByRole("link", { name: "致電", exact: true });
+    await expect(tel).toHaveAttribute("href", "tel:+85261110001");
+    expect(await tel.getAttribute("onclick")).toBeNull();
+    await expect(
+      rows.nth(1).getByRole("button", { name: "加跟進日期", exact: true }),
+    ).toBeVisible();
+    await expect(overdue.getByRole("button", { name: "改期", exact: true })).toBeVisible();
+    await expect(overdue.getByRole("button", { name: "已跟進", exact: true })).toBeVisible();
+    await expect(overdue.getByRole("button", { name: "已約睇樓", exact: true })).toBeVisible();
+    await expect(overdue.getByRole("button", { name: "申請更正", exact: true })).toBeVisible();
+
+    await overdue.getByRole("button", { name: "複製電話", exact: true }).click();
+    await expect(overdue.getByRole("status")).toContainText("已複製電話");
+    expect(
+      await page.evaluate(() => (window as unknown as { __copiedPhones: string[] }).__copiedPhones),
+    ).toEqual(["85261110001"]);
+    const state = await page.evaluate(() => {
+      const fixtureState = (window as unknown as ScopeFixture).dailyWorkFixture;
+      return {
+        calls: fixtureState.calls.filter((call) =>
+          ["private-followup-complete", "private-followup-reschedule", "lead-viewing"].includes(
+            call.name,
+          ),
+        ).length,
+        notes: fixtureState.acceptedNotes.length,
+      };
+    });
+    expect(state).toEqual({ calls: 0, notes: 0 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  });
+}
+
+test("Sales phone copy failure is reported without a false success", async ({ page }) => {
+  await installClipboardProbe(page, "denied");
+  await fixture.open(page, {
+    path: "/admin/my-results#my-private-followups",
+    role: "agent",
+    width: 320,
+  });
+  const overdue = page
+    .getByRole("region", { name: "待跟進私人查詢", exact: true })
+    .locator("ul > li")
+    .filter({ hasText: "合成逾期客戶" });
+  await overdue.getByRole("button", { name: "複製電話", exact: true }).click();
+  await expect(overdue.getByRole("alert")).toContainText("未能複製電話");
+  await expect(overdue.getByRole("status")).toHaveCount(0);
+});
+
+test("Sales marks a private follow-up done once and reschedules in Hong Kong time", async ({
+  page,
+}) => {
+  await fixture.open(page, {
+    path: "/admin/my-results#my-private-followups",
+    role: "agent",
+    width: 390,
+  });
+  const worklist = page.getByRole("region", { name: "待跟進私人查詢", exact: true });
+  const overdue = worklist.locator("ul > li").filter({ hasText: "合成逾期客戶" });
+  const setMode = (value: string) =>
+    page.evaluate((mode) => {
+      (window as unknown as ScopeFixture).dailyWorkFixture.followUpMode = mode;
+    }, value);
+
+  await setMode("failure");
+  await overdue.getByRole("button", { name: "已跟進", exact: true }).click();
+  await expect(overdue.getByRole("alert")).toContainText("未能確認已跟進狀態");
+  await expect(overdue.getByText("跟進已逾期", { exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+          (call) => call.name === "private-followup-complete",
+        ).length,
+    ),
+  ).toBe(1);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as ScopeFixture).dailyWorkFixture.completedFollowUpLeadIds,
+    ),
+  ).toEqual([]);
+
+  await setMode("delayed");
+  await overdue.getByRole("button", { name: "已跟進", exact: true }).click();
+  await expect(overdue.getByRole("button", { name: "儲存中…", exact: true })).toBeDisabled();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as ScopeFixture).dailyWorkFixture.mutationPending.length,
+      ),
+    )
+    .toBe(1);
+  await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.mutationPending[0].release(),
+  );
+  await expect(overdue.getByRole("status")).toContainText("已記錄已跟進");
+  await expect(overdue.getByText("未設定下一步", { exact: true })).toBeVisible();
+  const completions = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+      (call) => call.name === "private-followup-complete",
+    ),
+  );
+  expect(completions).toHaveLength(2);
+  expect(completions[1].input).toEqual({
+    lead_id: "40000000-0000-4000-8000-000000000001",
+  });
+  expect(
+    await page.evaluate(
+      () => (window as unknown as ScopeFixture).dailyWorkFixture.completedFollowUpLeadIds,
+    ),
+  ).toEqual(["40000000-0000-4000-8000-000000000001"]);
+
+  await setMode("ok");
+  await overdue.getByRole("button", { name: "加跟進日期", exact: true }).click();
+  if (followUpPresetOptions(new Date()).some((preset) => preset.key === "today-later"))
+    await expect(overdue.getByRole("button", { name: /^今天稍後 / })).toBeVisible();
+  await overdue.getByRole("button", { name: "明天 10:00", exact: true }).click();
+  await expect(overdue.getByRole("status")).toContainText("已設定跟進日期");
+  await expect(overdue.getByText("已排跟進", { exact: true })).toBeVisible();
+  const firstSchedules = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+      (call) => call.name === "private-followup-reschedule",
+    ),
+  );
+  expect(firstSchedules).toHaveLength(1);
+  expect(firstSchedules[0].input).toMatchObject({
+    lead_id: "40000000-0000-4000-8000-000000000001",
+  });
+  const tomorrowDue = (firstSchedules[0].input as { due_at: string }).due_at;
+  expect(tomorrowDue).toMatch(/T02:00:00\.000Z$/);
+  expect(tomorrowDue).toBe(tomorrowFollowUpAt(new Date())!.toISOString());
+  expect(
+    await page.evaluate(
+      () => (window as unknown as ScopeFixture).dailyWorkFixture.completedFollowUpLeadIds,
+    ),
+  ).toEqual([]);
+
+  await overdue.getByRole("button", { name: "改期", exact: true }).click();
+  const dueInput = overdue.getByLabel("跟進日期及時間", { exact: true });
+  await dueInput.fill("2020-01-01T10:00");
+  await overdue.getByRole("button", { name: "儲存跟進", exact: true }).click();
+  await expect(overdue.getByRole("alert")).toContainText("請選擇將來");
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+          (call) => call.name === "private-followup-reschedule",
+        ).length,
+    ),
+  ).toBe(1);
+  const futureDay = formatHkDateTimeLocalValue(
+    new Date(Date.now() + 5 * 24 * 60 * 60 * 1000),
+  )!.slice(0, 10);
+  const customValue = `${futureDay}T11:15`;
+  const expectedIso = `${futureDay}T03:15:00.000Z`;
+  await dueInput.fill(customValue);
+  await overdue.getByRole("button", { name: "儲存跟進", exact: true }).click();
+  await expect(overdue.getByRole("status")).toContainText("已設定跟進日期");
+  const schedules = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+      (call) => call.name === "private-followup-reschedule",
+    ),
+  );
+  expect(schedules).toHaveLength(2);
+  expect(schedules[1].input).toEqual({
+    lead_id: "40000000-0000-4000-8000-000000000001",
+    due_at: expectedIso,
+  });
+  const savedFollowUps = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.acceptedNotes.filter(
+      (entry) => entry.input.activity_type === "follow_up",
+    ),
+  );
+  expect(savedFollowUps.at(-1)?.input).toMatchObject({
+    lead_id: "40000000-0000-4000-8000-000000000001",
+    body: "私人查詢跟進",
+    due_at: expectedIso,
+    completed_at: null,
+  });
+});
+
+test("Sales sets a preset next step immediately after recording a private enquiry", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads", role: "agent", width: 320 });
+  await page.getByRole("button", { name: "記錄私人查詢", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "記錄私人查詢" });
+  await dialog.getByLabel("客戶稱呼").fill("合成客戶");
+  await dialog.getByLabel("聯絡電話").fill("61234567");
+  await dialog.getByRole("button", { name: "儲存查詢", exact: true }).click();
+  const recorded = page.getByRole("dialog", { name: "私人查詢已記錄" });
+  await recorded.getByRole("button", { name: "加跟進日期", exact: true }).click();
+  await expect(recorded.getByRole("button", { name: "明天 10:00", exact: true })).toBeVisible();
+  await recorded.getByRole("button", { name: "明天 10:00", exact: true }).click();
+  await expect(recorded.getByRole("status").filter({ hasText: "已設定跟進日期" })).toBeVisible();
+  const calls = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+      (call) => call.name === "private-followup-reschedule",
+    ),
+  );
+  expect(calls).toHaveLength(1);
+  expect((calls[0].input as { lead_id: string }).lead_id).toBe(
+    "40000000-0000-4000-8000-000000000001",
+  );
+  expect((calls[0].input as { due_at: string }).due_at).toMatch(/T02:00:00\.000Z$/);
+  await recorded.getByRole("button", { name: "完成", exact: true }).click();
+});
+
+test("Manager sets a preset next step immediately after recording a private enquiry", async ({
+  page,
+}) => {
+  await fixture.open(page, { path: "/admin/leads", role: "manager", width: 390 });
+  await page.getByRole("button", { name: "記錄私人查詢", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "記錄私人查詢" });
+  await dialog.getByLabel("客戶稱呼").fill("合成客戶");
+  await dialog.getByLabel("聯絡電話").fill("61234567");
+  await dialog.getByRole("button", { name: "儲存查詢", exact: true }).click();
+  const recorded = page.getByRole("dialog", { name: "私人查詢已記錄" });
+  await recorded.getByRole("button", { name: "加跟進日期", exact: true }).click();
+  await recorded.getByRole("button", { name: "明天 10:00", exact: true }).click();
+  await expect(recorded.getByRole("status").filter({ hasText: "已設定跟進日期" })).toBeVisible();
+  const calls = await page.evaluate(() =>
+    (window as unknown as ScopeFixture).dailyWorkFixture.calls.filter(
+      (call) => call.name === "private-followup-reschedule",
+    ),
+  );
+  expect(calls).toHaveLength(1);
+  expect(calls[0].role).toBe("manager");
+  expect((calls[0].input as { due_at: string }).due_at).toMatch(/T02:00:00\.000Z$/);
 });
 
 test("Sales private follow-up worklist reports a failed read and retries in place", async ({

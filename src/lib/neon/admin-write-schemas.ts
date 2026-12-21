@@ -80,6 +80,19 @@ export const adminLeadActivitySchema = z
   })
   .strict() satisfies z.ZodType<AdminLeadActivityInput>;
 
+export const privateFollowUpCompleteSchema = z
+  .object({
+    lead_id: z.string().uuid(),
+  })
+  .strict();
+
+export const privateFollowUpRescheduleSchema = z
+  .object({
+    lead_id: z.string().uuid(),
+    due_at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+
 export const privateEnquirySchema = z
   .object({
     requestId: z.string().uuid(),

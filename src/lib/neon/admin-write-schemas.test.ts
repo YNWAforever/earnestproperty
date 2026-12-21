@@ -201,6 +201,21 @@ const cases: Case[] = [
     accepts: [{ lead_id: LEAD }],
   },
   {
+    name: "completePrivateFollowUp",
+    schema: schemas.privateFollowUpCompleteSchema,
+    // src/components/admin/leads/MyPrivateFollowUps.tsx 已跟進.
+    accepts: [{ lead_id: LEAD }],
+  },
+  {
+    name: "reschedulePrivateFollowUp",
+    schema: schemas.privateFollowUpRescheduleSchema,
+    // src/components/admin/leads/FollowUpSchedulePicker.tsx presets and custom HK time.
+    accepts: [
+      { lead_id: LEAD, due_at: "2026-12-23T02:00:00.000Z" },
+      { lead_id: LEAD, due_at: "2026-12-25T11:15:00+08:00" },
+    ],
+  },
+  {
     name: "completeAdminLeadActivity",
     schema: schemas.completeAdminLeadActivitySchema,
     // No UI caller; the wrapper's type is { activity_id, lead_id }.
@@ -609,6 +624,12 @@ describe("staff write schemas", () => {
 });
 
 describe("wrong types are refused", () => {
+  test("a private follow-up reschedule requires an ISO instant with a timezone", () => {
+    for (const due_at of ["2026-12-25T11:15", "tomorrow", "2026-02-30T10:00:00Z"])
+      expect(
+        schemas.privateFollowUpRescheduleSchema.safeParse({ lead_id: LEAD, due_at }).success,
+      ).toBe(false);
+  });
   test("a lead update with a string budget", () => {
     const payload = cases.find((item) => item.name === "updateAdminLead")!.accepts[0];
     expect(schemas.adminLeadUpdateSchema.safeParse({ ...payload, budget_min: "100" }).success).toBe(
@@ -752,6 +773,8 @@ describe("no staff write keeps a pass-through validator", () => {
       correctPrivateEnquiryRecordServer: "privateDirectCorrectionSchema",
       voidPrivateEnquiryRecordServer: "privateVoidSchema",
       recordAdminLeadViewingServer: "adminLeadViewingSchema",
+      completePrivateFollowUpServer: "privateFollowUpCompleteSchema",
+      reschedulePrivateFollowUpServer: "privateFollowUpRescheduleSchema",
       saveAdminAudienceServer: "adminAudienceSchema",
       deleteAdminAudienceServer: "adminRowIdSchema",
       saveAdminCampaignServer: "adminCampaignSchema",

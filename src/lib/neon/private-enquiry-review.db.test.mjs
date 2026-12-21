@@ -346,6 +346,281 @@ test("current assignee can request a channel correction and a stale version is n
   });
 });
 
+test("Sales completes every open follow-up on their own private enquiry and retries safely", async () => {
+  await withDb(async () => {
+    const sales = await addStaff({ nameZh: "合成甲" });
+    const actor = actorFor(sales);
+    const created = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "跟進客戶", phone: "61140001" }),
+      actor,
+    );
+    const leadId = created.leadId;
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at, created_at)
+       VALUES ($1, $2, 'follow_up', '舊逾期', now() - interval '2 days', NULL, now() - interval '3 days'),
+              ($1, $2, 'follow_up', '最新未來', now() + interval '1 day', NULL, now() - interval '1 day')`,
+      [leadId, sales],
+    );
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+       VALUES ($1, $2, 'note', '普通備註', NULL, NULL)`,
+      [leadId, sales],
+    );
+    const before = (await adminData.getMyPrivateFollowUps(actor)).find((row) => row.id === leadId);
+    assert.equal(before?.priority, "scheduled");
+    assert.equal(before?.agentName, "合成甲");
+    assert.deepEqual(await adminData.completePrivateFollowUp({ lead_id: leadId }, actor), {
+      ok: true,
+      completed: 2,
+    });
+    assert.equal(
+      (
+        await one(
+          `SELECT count(*)::int AS n FROM crm_activities
+            WHERE lead_id = $1 AND activity_type = 'follow_up' AND completed_at IS NULL`,
+          [leadId],
+        )
+      ).n,
+      0,
+    );
+    assert.equal(
+      (
+        await one(
+          "SELECT completed_at FROM crm_activities WHERE lead_id = $1 AND activity_type = 'note'",
+          [leadId],
+        )
+      ).completed_at,
+      null,
+    );
+    const after = (await adminData.getMyPrivateFollowUps(actor)).find((row) => row.id === leadId);
+    assert.equal(after?.priority, "unscheduled");
+    assert.equal(after?.nextFollowUpAt, null);
+    assert.deepEqual(await adminData.completePrivateFollowUp({ lead_id: leadId }, actor), {
+      ok: true,
+      completed: 0,
+    });
+    const audits = await run(
+      `SELECT metadata FROM audit_logs
+        WHERE subject_id = $1 AND action = 'lead.private.followup.complete' ORDER BY id`,
+      [leadId],
+    );
+    assert.equal(audits.length, 2);
+    assert.equal(new Set(audits.map((row) => row.metadata.activityId)).size, 2);
+    for (const table of ["inquiries", "whatsapp_messages", "whatsapp_conversations"])
+      assert.equal((await run(`SELECT id FROM ${table}`)).length, 0, table);
+  });
+});
+
+test("Sales rescheduling closes stale follow-ups, keeps one new due and replays safely", async () => {
+  await withDb(async () => {
+    const sales = await addStaff({ nameZh: "合成甲" });
+    const actor = actorFor(sales);
+    const created = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "改期客戶", phone: "61140002" }),
+      actor,
+    );
+    const leadId = created.leadId;
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at, created_at)
+       VALUES ($1, $2, 'follow_up', '舊逾期', now() - interval '2 days', NULL, now() - interval '3 days')`,
+      [leadId, sales],
+    );
+    const due = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    due.setUTCSeconds(0, 0);
+    const dueIso = due.toISOString();
+    const scheduled = await adminData.reschedulePrivateFollowUp(
+      { lead_id: leadId, due_at: dueIso },
+      actor,
+    );
+    assert.equal(scheduled.ok, true);
+    assert.equal(scheduled.completed, 1);
+    assert.equal(scheduled.alreadyScheduled, false);
+    assert.equal(scheduled.dueAt, dueIso);
+    assert.equal(typeof scheduled.activityId, "string");
+    const afterDue = (await adminData.getMyPrivateFollowUps(actor)).find(
+      (row) => row.id === leadId,
+    );
+    assert.equal(afterDue?.priority, "scheduled");
+    assert.equal(new Date(afterDue?.nextFollowUpAt).toISOString(), dueIso);
+    const openAfter = await run(
+      `SELECT id::text AS id, due_at FROM crm_activities
+        WHERE lead_id = $1 AND activity_type = 'follow_up' AND completed_at IS NULL`,
+      [leadId],
+    );
+    assert.equal(openAfter.length, 1);
+    assert.equal(new Date(openAfter[0].due_at).toISOString(), dueIso);
+    assert.equal(openAfter[0].id, scheduled.activityId);
+
+    const replay = await adminData.reschedulePrivateFollowUp(
+      { lead_id: leadId, due_at: dueIso },
+      actor,
+    );
+    assert.equal(replay.ok, true);
+    assert.equal(replay.completed, 0);
+    assert.equal(replay.alreadyScheduled, true);
+    assert.equal(replay.activityId, scheduled.activityId);
+    assert.equal(
+      (
+        await one(
+          `SELECT count(*)::int AS n FROM crm_activities
+            WHERE lead_id = $1 AND activity_type = 'follow_up'`,
+          [leadId],
+        )
+      ).n,
+      2,
+    );
+
+    const laterIso = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const moved = await adminData.reschedulePrivateFollowUp(
+      { lead_id: leadId, due_at: laterIso },
+      actor,
+    );
+    assert.equal(moved.ok, true);
+    assert.equal(moved.completed, 1);
+    assert.equal(moved.alreadyScheduled, false);
+    const openMoved = await run(
+      `SELECT id::text AS id, due_at FROM crm_activities
+        WHERE lead_id = $1 AND activity_type = 'follow_up' AND completed_at IS NULL`,
+      [leadId],
+    );
+    assert.equal(openMoved.length, 1);
+    assert.equal(new Date(openMoved[0].due_at).toISOString(), laterIso);
+
+    const rescheduleAudits = await one(
+      `SELECT count(*)::int AS n FROM audit_logs
+        WHERE subject_id = $1 AND action = 'lead.private.followup.reschedule'`,
+      [leadId],
+    );
+    assert.equal(rescheduleAudits.n, 2);
+    assert.deepEqual(
+      await adminData.reschedulePrivateFollowUp(
+        { lead_id: leadId, due_at: new Date(Date.now() - 60_000).toISOString() },
+        actor,
+      ),
+      { ok: false, error: "DUE_IN_PAST" },
+    );
+    assert.equal(
+      (
+        await one(
+          `SELECT count(*)::int AS n FROM crm_activities
+            WHERE lead_id = $1 AND activity_type = 'follow_up' AND completed_at IS NULL`,
+          [leadId],
+        )
+      ).n,
+      1,
+    );
+  });
+});
+
+test("private follow-up actions are limited to the assigned Sales and eligible open enquiries", async () => {
+  await withDb(async () => {
+    const salesA = await addStaff({ nameZh: "合成甲" });
+    const salesB = await addStaff({ nameZh: "合成乙" });
+    const manager = actorFor(await addStaff({ nameZh: "合成經理" }), ["manager"]);
+    const actorA = actorFor(salesA);
+    const actorB = actorFor(salesB);
+    const viewer = actorFor(salesA, ["viewer"]);
+    const dualRole = actorFor(salesA, ["admin", "agent"]);
+    const created = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "權限客戶", phone: "61140003" }),
+      actorA,
+    );
+    const leadId = created.leadId;
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+       VALUES ($1, $2, 'follow_up', '逾期', now() - interval '1 day', NULL)`,
+      [leadId, salesA],
+    );
+    const futureIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const rejects403 = (fn) =>
+      assert.rejects(fn, (error) => error instanceof Response && error.status === 403);
+    for (const actor of [actorB, viewer]) {
+      await rejects403(() => adminData.completePrivateFollowUp({ lead_id: leadId }, actor));
+      await rejects403(() =>
+        adminData.reschedulePrivateFollowUp({ lead_id: leadId, due_at: futureIso }, actor),
+      );
+    }
+    const otherLead = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "另一位客戶", phone: "61140005" }),
+      actorB,
+    );
+    const dualRescheduled = await adminData.reschedulePrivateFollowUp(
+      { lead_id: otherLead.leadId, due_at: futureIso },
+      dualRole,
+    );
+    assert.equal(dualRescheduled.ok, true);
+    assert.equal(dualRescheduled.completed, 0);
+    assert.equal(
+      (
+        await one(
+          `SELECT count(*)::int AS n FROM crm_activities
+            WHERE lead_id = $1 AND activity_type = 'follow_up' AND completed_at IS NULL`,
+          [leadId],
+        )
+      ).n,
+      1,
+    );
+    assert.deepEqual(await adminData.completePrivateFollowUp({ lead_id: leadId }, manager), {
+      ok: true,
+      completed: 1,
+    });
+
+    const voided = await adminData.voidPrivateEnquiryRecord(
+      {
+        requestId: randomUUID(),
+        leadId,
+        expectedVersion: await leadVersion(leadId),
+        reason: "wrong_listing",
+      },
+      manager,
+    );
+    assert.equal(voided.ok, true);
+    assert.deepEqual(await adminData.completePrivateFollowUp({ lead_id: leadId }, actorA), {
+      ok: false,
+      error: "NOT_ELIGIBLE",
+    });
+    assert.deepEqual(
+      await adminData.reschedulePrivateFollowUp({ lead_id: leadId, due_at: futureIso }, actorA),
+      { ok: false, error: "NOT_ELIGIBLE" },
+    );
+
+    const second = await adminData.recordPrivateEnquiry(
+      privateInput({ name: "垃圾標記", phone: "61140004" }),
+      actorA,
+    );
+    await run(
+      `INSERT INTO crm_activities (lead_id, staff_user_id, activity_type, body, due_at, completed_at)
+       VALUES ($1, $2, 'follow_up', '逾期', now() - interval '1 day', NULL)`,
+      [second.leadId, salesA],
+    );
+    await run(
+      "UPDATE crm_leads SET quality = 'spam', quality_marked_at = now(), quality_prior_stage = stage WHERE id = $1",
+      [second.leadId],
+    );
+    assert.deepEqual(await adminData.completePrivateFollowUp({ lead_id: second.leadId }, actorA), {
+      ok: false,
+      error: "NOT_ELIGIBLE",
+    });
+    assert.deepEqual(
+      await adminData.reschedulePrivateFollowUp(
+        { lead_id: second.leadId, due_at: futureIso },
+        actorA,
+      ),
+      { ok: false, error: "NOT_ELIGIBLE" },
+    );
+    assert.equal(
+      (
+        await one(
+          `SELECT count(*)::int AS n FROM crm_activities
+            WHERE lead_id = $1 AND activity_type = 'follow_up' AND completed_at IS NULL`,
+          [second.leadId],
+        )
+      ).n,
+      1,
+    );
+  });
+});
+
 test("manager void keeps historical stage and removes the record from operational counts", async () => {
   await withDb(async () => {
     const sales = await addStaff({ nameZh: "合成代理" });

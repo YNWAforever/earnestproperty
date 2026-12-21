@@ -736,6 +736,8 @@ export const approveAdminAiTag = () => noMutation("approveTag");
 export const rejectAdminAiTag = () => noMutation("rejectTag");
 export const createAdminLeadActivity = () => noMutation("leadActivity");
 export const recordAdminLeadViewing = () => noMutation("recordLeadViewing");
+export const completePrivateFollowUp = () => noMutation("completePrivateFollowUp");
+export const reschedulePrivateFollowUp = () => noMutation("reschedulePrivateFollowUp");
 export const recordPrivateEnquiry = () => noMutation("recordPrivateEnquiry");
 export const requestPrivateEnquiryHandoff = () => noMutation("requestPrivateEnquiryHandoff");
 export const requestPrivateEnquiryCorrection = () => noMutation("requestPrivateEnquiryCorrection");

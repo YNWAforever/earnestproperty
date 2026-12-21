@@ -1,10 +1,12 @@
-import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { adminErrorMessage } from "@/components/admin/admin-error-text";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { writeToClipboard } from "@/lib/clipboard";
+import { toTelHref } from "@/lib/contact-links";
+import { buildLeadFollowUpMessage } from "@/lib/admin/lead-followup";
 import {
   PRIVATE_FOLLOWUP_PRIORITY_LABELS,
   type PrivateFollowUpRow,
@@ -12,10 +14,12 @@ import {
 import { LEAD_SOURCE_LABELS, LEAD_STAGE_LABELS } from "@/lib/admin/glossary";
 import { formatHkDateTime } from "@/lib/format";
 import {
-  createAdminLeadActivity,
+  completePrivateFollowUp,
   fetchMyPrivateFollowUps,
   recordAdminLeadViewing,
+  reschedulePrivateFollowUp,
 } from "@/lib/neon/admin-data";
+import { FollowUpSchedulePicker } from "./FollowUpSchedulePicker";
 import { PrivateCorrectionDialog } from "./PrivateCorrectionDialog";
 
 export function MyPrivateFollowUps({
@@ -28,12 +32,13 @@ export function MyPrivateFollowUps({
   const [rows, setRows] = useState<PrivateFollowUpRow[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState<{ id: string; action: "viewing" | "followup" } | null>(null);
+  const [busy, setBusy] = useState<{
+    id: string;
+    action: "viewing" | "reschedule" | "complete";
+  } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [dueAt, setDueAt] = useState("");
   const [feedback, setFeedback] = useState<{ id: string; message: string } | null>(null);
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
-  const [uncertainId, setUncertainId] = useState<string | null>(null);
   const [correcting, setCorrecting] = useState<PrivateFollowUpRow | null>(null);
   const requestIdRef = useRef(0);
   const pending = useRef(false);
@@ -106,50 +111,96 @@ export function MyPrivateFollowUps({
     }
   }
 
-  async function saveFollowUp(event: FormEvent<HTMLFormElement>, row: PrivateFollowUpRow) {
-    event.preventDefault();
-    if (pending.current || uncertainId === row.id || !active()) return;
-    const due = dueAt ? new Date(dueAt) : null;
-    if (!due || !Number.isFinite(due.getTime()) || due.getTime() <= Date.now()) {
+  async function scheduleFollowUp(row: PrivateFollowUpRow, due: Date) {
+    if (pending.current || !active()) return;
+    if (!Number.isFinite(due.getTime()) || due.getTime() <= Date.now()) {
       setRowError({ id: row.id, message: "請選擇將來嘅跟進日期及時間。" });
       return;
     }
     pending.current = true;
-    setBusy({ id: row.id, action: "followup" });
+    setBusy({ id: row.id, action: "reschedule" });
     setRowError(null);
     setFeedback(null);
     try {
-      const result = await createAdminLeadActivity(
-        {
-          data: {
-            lead_id: row.id,
-            activity_type: "follow_up",
-            body: "私人查詢跟進",
-            due_at: due.toISOString(),
-            completed_at: null,
-          },
-        },
+      const result = await reschedulePrivateFollowUp(
+        { data: { lead_id: row.id, due_at: due.toISOString() } },
         active,
       );
       if (!active()) return;
-      if (!result) throw Error("更新失敗");
+      if (!result.ok) {
+        setRowError({
+          id: row.id,
+          message:
+            result.error === "DUE_IN_PAST"
+              ? "請選擇將來嘅跟進日期及時間。"
+              : "查詢已結束或已改派，請重新整理。",
+        });
+        if (result.error === "NOT_ELIGIBLE") {
+          onChanged();
+          await load();
+        }
+        return;
+      }
       setEditingId(null);
-      setDueAt("");
       setFeedback({ id: row.id, message: "已設定跟進日期" });
       onChanged();
       await load();
     } catch {
       if (active()) {
-        setUncertainId(row.id);
         setRowError({
           id: row.id,
-          message: "未能確認跟進日期是否已儲存，請查看查詢核對。",
+          message: "未能確認跟進日期是否已儲存，請再試一次。",
         });
       }
     } finally {
       pending.current = false;
       if (active()) setBusy(null);
     }
+  }
+
+  async function completeFollowUp(row: PrivateFollowUpRow) {
+    if (pending.current || !active()) return;
+    pending.current = true;
+    setBusy({ id: row.id, action: "complete" });
+    setRowError(null);
+    setFeedback(null);
+    try {
+      const result = await completePrivateFollowUp({ data: { lead_id: row.id } }, active);
+      if (!active()) return;
+      if (!result.ok) {
+        setRowError({ id: row.id, message: "查詢已結束或已改派，請重新整理。" });
+        onChanged();
+        await load();
+        return;
+      }
+      setFeedback({
+        id: row.id,
+        message: result.completed > 0 ? "已記錄已跟進" : "沒有未完成嘅跟進",
+      });
+      onChanged();
+      await load();
+    } catch {
+      if (active()) {
+        setRowError({
+          id: row.id,
+          message: "未能確認已跟進狀態，請再試一次。",
+        });
+      }
+    } finally {
+      pending.current = false;
+      if (active()) setBusy(null);
+    }
+  }
+
+  async function copyPhone(row: PrivateFollowUpRow) {
+    const phone = row.phone?.trim();
+    if (!phone || !active()) return;
+    setRowError(null);
+    setFeedback(null);
+    const copied = await writeToClipboard(phone);
+    if (!active()) return;
+    if (copied) setFeedback({ id: row.id, message: "已複製電話" });
+    else setRowError({ id: row.id, message: "未能複製電話，請手動選取。" });
   }
 
   return (
@@ -204,6 +255,18 @@ export function MyPrivateFollowUps({
             const stage = LEAD_STAGE_LABELS[row.stage] ?? row.stage;
             const channel = LEAD_SOURCE_LABELS[row.source] ?? row.source;
             const isEditing = editingId === row.id;
+            const phone = row.phone?.trim() || null;
+            const telHref = toTelHref(phone);
+            const whatsAppHref = phone
+              ? `https://wa.me/?text=${encodeURIComponent(
+                  buildLeadFollowUpMessage({
+                    agentName: row.agentName && row.agentName !== "Sales" ? row.agentName : null,
+                    listingNo: row.listingNo,
+                    listingTitle: row.propertyTitle,
+                  }),
+                )}`
+              : null;
+            const scheduleLabel = row.priority === "unscheduled" ? "加跟進日期" : "改期";
             return (
               <li key={row.id} className="rounded-lg border p-3 sm:p-4">
                 <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
@@ -212,7 +275,7 @@ export function MyPrivateFollowUps({
                       {row.name?.trim() || "未提供稱呼"}
                     </h3>
                     <p className="mt-0.5 break-words text-sm text-muted-foreground">
-                      {row.phone ?? "未提供電話"}
+                      {phone ?? "未提供電話"}
                     </p>
                   </div>
                   <Badge
@@ -250,24 +313,62 @@ export function MyPrivateFollowUps({
                     {rowError.message}
                   </p>
                 ) : null}
-                {uncertainId !== row.id && !isEditing ? (
+                {!isEditing && phone ? (
                   <div className="mt-3 flex flex-wrap gap-2">
+                    {whatsAppHref ? (
+                      <Button asChild size="sm" className="h-11">
+                        <a href={whatsAppHref} target="_blank" rel="noreferrer">
+                          WhatsApp 跟進
+                        </a>
+                      </Button>
+                    ) : null}
+                    {telHref ? (
+                      <Button asChild variant="outline" size="sm" className="h-11">
+                        <a href={telHref}>致電</a>
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       variant="outline"
+                      size="sm"
+                      className="h-11"
+                      disabled={busy !== null}
+                      onClick={() => void copyPhone(row)}
+                    >
+                      複製電話
+                    </Button>
+                  </div>
+                ) : null}
+                {!isEditing ? (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="h-11"
+                      disabled={busy !== null}
+                      onClick={() => void completeFollowUp(row)}
+                    >
+                      {busy?.id === row.id && busy.action === "complete" ? "儲存中…" : "已跟進"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
                       className="h-11"
                       disabled={busy !== null}
                       onClick={() => {
                         setEditingId(row.id);
-                        setDueAt("");
                         setRowError(null);
                         setFeedback(null);
                       }}
                     >
-                      加跟進日期
+                      {scheduleLabel}
                     </Button>
                     <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       className="h-11"
                       disabled={busy !== null}
                       onClick={() => void recordViewing(row)}
@@ -277,6 +378,7 @@ export function MyPrivateFollowUps({
                     <Button
                       type="button"
                       variant="outline"
+                      size="sm"
                       className="h-11"
                       disabled={busy !== null}
                       onClick={() => setCorrecting(row)}
@@ -284,46 +386,18 @@ export function MyPrivateFollowUps({
                       申請更正
                     </Button>
                   </div>
-                ) : null}
-                {isEditing && uncertainId !== row.id ? (
-                  <form
-                    noValidate
-                    className="mt-3 rounded-md border bg-muted/30 p-3"
-                    onSubmit={(event) => void saveFollowUp(event, row)}
-                    onChange={() => {
-                      if (rowError?.id === row.id) setRowError(null);
+                ) : (
+                  <FollowUpSchedulePicker
+                    busy={busy !== null}
+                    busyLabel={busy?.action === "reschedule" ? "儲存中…" : undefined}
+                    onSchedule={(due) => scheduleFollowUp(row, due)}
+                    onCancel={() => {
+                      if (busy !== null) return;
+                      setEditingId(null);
+                      setRowError(null);
                     }}
-                  >
-                    <label className="block text-sm font-medium">
-                      跟進日期及時間
-                      <Input
-                        type="datetime-local"
-                        value={dueAt}
-                        disabled={busy !== null}
-                        className="mt-1 h-11"
-                        onChange={(event) => setDueAt(event.currentTarget.value)}
-                      />
-                    </label>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <Button type="submit" className="h-11" disabled={busy !== null}>
-                        {busy?.id === row.id && busy.action === "followup" ? "儲存中…" : "儲存跟進"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="h-11"
-                        disabled={busy !== null}
-                        onClick={() => {
-                          setEditingId(null);
-                          setDueAt("");
-                          setRowError(null);
-                        }}
-                      >
-                        返回
-                      </Button>
-                    </div>
-                  </form>
-                ) : null}
+                  />
+                )}
                 <div className="mt-2 flex justify-end">
                   <Button asChild variant="ghost" size="sm" className="h-11">
                     <Link to="/admin/leads" search={{ lead: row.id }}>

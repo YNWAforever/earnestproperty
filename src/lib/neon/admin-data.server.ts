@@ -3,6 +3,8 @@ export {
   recordPrivateEnquiry,
   searchPrivateEnquiryListings,
   getMyPrivateFollowUps,
+  completePrivateFollowUp,
+  reschedulePrivateFollowUp,
 } from "./private-enquiry.server.ts";
 import { getMyPrivateFollowUps } from "./private-enquiry.server.ts";
 export {
