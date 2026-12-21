@@ -1,8 +1,8 @@
-import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { adminErrorMessage } from "@/components/admin/admin-error-text";
-import { createAdminLeadActivity, recordAdminLeadViewing } from "@/lib/neon/admin-data";
+import { recordAdminLeadViewing, reschedulePrivateFollowUp } from "@/lib/neon/admin-data";
+import { FollowUpSchedulePicker } from "./FollowUpSchedulePicker";
 
 type DoneAction = "followup" | "viewing";
 
@@ -23,10 +23,8 @@ export function PrivateEnquiryNextStep({
 }) {
   const [mode, setMode] = useState<"actions" | "followup">("actions");
   const [done, setDone] = useState<DoneAction | null>(null);
-  const [dueAt, setDueAt] = useState("");
   const [busy, setBusy] = useState<"followup" | "viewing" | null>(null);
   const [error, setError] = useState("");
-  const [uncertain, setUncertain] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(true);
   useLayoutEffect(() => {
@@ -60,11 +58,9 @@ export function PrivateEnquiryNextStep({
     }
   }
 
-  async function saveFollowUp(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending.current || done || uncertain || !active()) return;
-    const due = dueAt ? new Date(dueAt) : null;
-    if (!due || !Number.isFinite(due.getTime()) || due.getTime() <= Date.now()) {
+  async function saveFollowUp(due: Date) {
+    if (pending.current || done || !active()) return;
+    if (!Number.isFinite(due.getTime()) || due.getTime() <= Date.now()) {
       setError("請選擇將來嘅跟進日期及時間。");
       return;
     }
@@ -73,27 +69,23 @@ export function PrivateEnquiryNextStep({
     setError("");
     onBusyChange(true);
     try {
-      const result = await createAdminLeadActivity(
-        {
-          data: {
-            lead_id: leadId,
-            activity_type: "follow_up",
-            body: "私人查詢跟進",
-            due_at: due.toISOString(),
-            completed_at: null,
-          },
-        },
+      const result = await reschedulePrivateFollowUp(
+        { data: { lead_id: leadId, due_at: due.toISOString() } },
         active,
       );
       if (!active()) return;
-      if (!result) throw Error("更新失敗");
+      if (!result.ok) {
+        setError(
+          result.error === "DUE_IN_PAST"
+            ? "請選擇將來嘅跟進日期及時間。"
+            : "查詢已結束或已改派，請重新整理。",
+        );
+        return;
+      }
       setDone("followup");
       onChanged();
     } catch {
-      if (active()) {
-        setUncertain(true);
-        setError("未能確認跟進日期是否已儲存，請開啟客戶查詢核對。");
-      }
+      if (active()) setError("未能確認跟進日期是否已儲存，請再試一次。");
     } finally {
       pending.current = false;
       if (active()) {
@@ -107,41 +99,23 @@ export function PrivateEnquiryNextStep({
     <div>
       <h3 className="text-sm font-semibold">下一步</h3>
       {mode === "followup" && !done ? (
-        <form onSubmit={saveFollowUp} noValidate onChange={() => setError("")}>
-          <label className="mt-3 block text-sm font-medium">
-            跟進日期及時間
-            <Input
-              type="datetime-local"
-              value={dueAt}
-              disabled={busy !== null}
-              className="mt-1 h-11"
-              onChange={(event) => setDueAt(event.currentTarget.value)}
-            />
-          </label>
+        <>
+          <FollowUpSchedulePicker
+            busy={busy !== null}
+            busyLabel={busy === "followup" ? "儲存中…" : undefined}
+            onSchedule={saveFollowUp}
+            onCancel={() => {
+              if (busy !== null) return;
+              setMode("actions");
+              setError("");
+            }}
+          />
           {error ? (
             <p role="alert" className="mt-2 text-sm text-destructive">
               {error}
             </p>
           ) : null}
-          <div className="mt-3 flex flex-wrap justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11"
-              disabled={busy !== null}
-              onClick={() => {
-                setMode("actions");
-                setDueAt("");
-                setError("");
-              }}
-            >
-              返回
-            </Button>
-            <Button type="submit" className="h-11" disabled={busy !== null}>
-              {busy === "followup" ? "儲存中…" : "儲存跟進"}
-            </Button>
-          </div>
-        </form>
+        </>
       ) : done ? (
         <>
           <p role="status" className="mt-3 text-sm">
@@ -158,40 +132,32 @@ export function PrivateEnquiryNextStep({
         </>
       ) : (
         <>
-          {uncertain ? (
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <Button
+              type="button"
+              className="h-11"
+              disabled={busy !== null}
+              onClick={() => {
+                setMode("followup");
+                setError("");
+              }}
+            >
+              加跟進日期
+            </Button>
+            <Button
+              type="button"
+              className="h-11"
+              disabled={busy !== null}
+              onClick={() => void recordViewing()}
+            >
+              {busy === "viewing" ? "儲存中…" : "已約睇樓"}
+            </Button>
+          </div>
+          {error ? (
             <p role="alert" className="mt-2 text-sm text-destructive">
               {error}
             </p>
-          ) : (
-            <>
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                <Button
-                  type="button"
-                  className="h-11"
-                  disabled={busy !== null}
-                  onClick={() => {
-                    setMode("followup");
-                    setError("");
-                  }}
-                >
-                  加跟進日期
-                </Button>
-                <Button
-                  type="button"
-                  className="h-11"
-                  disabled={busy !== null}
-                  onClick={() => void recordViewing()}
-                >
-                  {busy === "viewing" ? "儲存中…" : "已約睇樓"}
-                </Button>
-              </div>
-              {error ? (
-                <p role="alert" className="mt-2 text-sm text-destructive">
-                  {error}
-                </p>
-              ) : null}
-            </>
-          )}
+          ) : null}
           <div className="mt-3 flex flex-wrap justify-end gap-2">
             <Button
               type="button"

@@ -11,6 +11,8 @@ import {
   adminLeadActivitySchema,
   adminLeadViewingSchema,
   privateEnquirySchema,
+  privateFollowUpCompleteSchema,
+  privateFollowUpRescheduleSchema,
   privateHandoffRequestSchema,
   privateCorrectionRequestSchema,
   privateDirectCorrectionSchema,
@@ -22,6 +24,10 @@ import {
   type PrivateMutationResult,
   adminLeadUpdateSchema,
 } from "../../../src/lib/neon/admin-write-schemas";
+import type {
+  PrivateFollowUpCompleteResult,
+  PrivateFollowUpScheduleResult,
+} from "../../../src/lib/admin/private-followups";
 const now = "2026-10-03T00:00:00.000Z";
 const state = {
   actor: sessionStorage.getItem("daily-work-actor") ?? "actor-a",
@@ -33,6 +39,8 @@ const state = {
   noteMode: "ok",
   viewingMode: "ok",
   privateMode: "ok",
+  followUpMode: "ok",
+  completedFollowUpLeadIds: [] as string[],
   mutationPending: [] as { release: () => void }[],
   acceptedNotes: [] as { actor: string; input: Record<string, unknown> }[],
   leadUpdates: [] as { actor: string; input: Record<string, unknown> }[],
@@ -353,6 +361,100 @@ export async function recordAdminLeadViewing({ data }: { data: { lead_id: string
   });
   call("lead-viewing-return", data);
   return { ok: true, id, alreadyRecorded: false };
+}
+
+function assertSyntheticFollowUpLead(leadId: string) {
+  const ordinal = Number(leadId.slice(-12)) - 1;
+  if (!leadId.startsWith("40000000-0000-4000-8000-") || ordinal < 0 || ordinal >= 3)
+    throw new Response("Owned forbidden", { status: 403 });
+  return ordinal;
+}
+
+export async function completePrivateFollowUp({
+  data,
+}: {
+  data: { lead_id: string };
+}): Promise<PrivateFollowUpCompleteResult> {
+  privateFollowUpCompleteSchema.parse(data);
+  call("private-followup-complete", data);
+  const privileged = state.role === "admin" || state.role === "manager";
+  if (state.denied || !(privileged || state.role === "agent"))
+    throw new Response("Owned forbidden", { status: 403 });
+  if (!privileged) assertSyntheticFollowUpLead(data.lead_id);
+  const mode = state.followUpMode;
+  if (mode === "failure") throw Error("Owned follow-up save unavailable");
+  if (mode === "delayed" || mode === "delayed-failure")
+    await new Promise<void>((release) => state.mutationPending.push({ release }));
+  if (mode === "delayed-failure") throw Error("Owned follow-up save failed");
+  if (mode === "not_eligible") return { ok: false, error: "NOT_ELIGIBLE" };
+  const already = state.completedFollowUpLeadIds.includes(data.lead_id);
+  if (!already) state.completedFollowUpLeadIds.push(data.lead_id);
+  const openNotes = state.acceptedNotes.filter(
+    (entry) => entry.input.lead_id === data.lead_id && entry.input.activity_type === "follow_up",
+  ).length;
+  return { ok: true, completed: already ? 0 : Math.max(1, openNotes + 1) };
+}
+
+export async function reschedulePrivateFollowUp({
+  data,
+}: {
+  data: { lead_id: string; due_at: string };
+}): Promise<PrivateFollowUpScheduleResult> {
+  privateFollowUpRescheduleSchema.parse(data);
+  call("private-followup-reschedule", data);
+  const privileged = state.role === "admin" || state.role === "manager";
+  if (state.denied || !(privileged || state.role === "agent"))
+    throw new Response("Owned forbidden", { status: 403 });
+  if (!privileged) assertSyntheticFollowUpLead(data.lead_id);
+  const mode = state.followUpMode;
+  if (mode === "failure") throw Error("Owned follow-up save unavailable");
+  if (mode === "delayed" || mode === "delayed-failure")
+    await new Promise<void>((release) => state.mutationPending.push({ release }));
+  if (mode === "delayed-failure") throw Error("Owned follow-up save failed");
+  if (mode === "not_eligible") return { ok: false, error: "NOT_ELIGIBLE" };
+  const dueMs = Date.parse(data.due_at);
+  if (!Number.isFinite(dueMs) || dueMs <= Date.now()) return { ok: false, error: "DUE_IN_PAST" };
+  const completed = state.completedFollowUpLeadIds.includes(data.lead_id);
+  const previousFollowUps = state.acceptedNotes.filter(
+    (entry) => entry.input.lead_id === data.lead_id && entry.input.activity_type === "follow_up",
+  );
+  const latest = previousFollowUps[previousFollowUps.length - 1];
+  if (
+    !completed &&
+    latest &&
+    latest.input.completed_at === null &&
+    latest.input.due_at === data.due_at
+  ) {
+    return {
+      ok: true,
+      activityId: String(latest.input.id),
+      dueAt: data.due_at,
+      completed: 0,
+      alreadyScheduled: true,
+    };
+  }
+  state.completedFollowUpLeadIds = state.completedFollowUpLeadIds.filter(
+    (id) => id !== data.lead_id,
+  );
+  const id = `owned-followup-${state.acceptedNotes.length + 1}`;
+  state.acceptedNotes.push({
+    actor: state.actor,
+    input: {
+      id,
+      lead_id: data.lead_id,
+      activity_type: "follow_up",
+      body: "私人查詢跟進",
+      due_at: data.due_at,
+      completed_at: null,
+    },
+  });
+  return {
+    ok: true,
+    activityId: id,
+    dueAt: data.due_at,
+    completed: completed ? 0 : 1 + previousFollowUps.length,
+    alreadyScheduled: false,
+  };
 }
 export async function updateAdminLead({ data }: { data: Record<string, unknown> }) {
   adminLeadUpdateSchema.parse(data);

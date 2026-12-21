@@ -236,6 +236,7 @@ function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
       id: "40000000-0000-4000-8000-000000000001",
       name: "合成逾期客戶",
       phone: "61110001",
+      agentName: "合成同事甲",
       stage: "contacted",
       source: "private_whatsapp",
       listingNo: "EP123",
@@ -252,6 +253,7 @@ function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
       id: "40000000-0000-4000-8000-000000000002",
       name: "合成未排客戶",
       phone: "61110002",
+      agentName: "合成同事甲",
       stage: "new",
       source: "private_whatsapp",
       listingNo: null,
@@ -268,6 +270,7 @@ function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
       id: "40000000-0000-4000-8000-000000000003",
       name: "合成已排客戶",
       phone: "61110003",
+      agentName: "合成同事甲",
       stage: "contacted",
       source: "private_phone",
       listingNo: "EP555",
@@ -281,21 +284,26 @@ function fixturePrivateFollowUps(): PrivateFollowUpRow[] {
       priority: "scheduled",
     },
   ];
-  const notes =
-    (
-      window as unknown as {
-        dailyWorkFixture?: { acceptedNotes?: { input: Record<string, unknown> }[] };
-      }
-    ).dailyWorkFixture?.acceptedNotes ?? [];
+  const fixture = (
+    window as unknown as {
+      dailyWorkFixture?: {
+        acceptedNotes?: { input: Record<string, unknown> }[];
+        completedFollowUpLeadIds?: string[];
+      };
+    }
+  ).dailyWorkFixture;
+  const notes = fixture?.acceptedNotes ?? [];
+  const completedIds = fixture?.completedFollowUpLeadIds ?? [];
   return base.map((row) => {
     const activities = notes.filter((entry) => entry.input.lead_id === row.id);
-    if (!activities.length) return row;
-    const dueTimes = activities
+    if (!activities.length && !completedIds.includes(row.id)) return row;
+    const followUpDueTimes = activities
       .filter((entry) => entry.input.activity_type === "follow_up")
       .map((entry) => Date.parse(String(entry.input.due_at ?? "")))
-      .filter(Number.isFinite)
-      .sort((left, right) => left - right);
-    const nextDue = dueTimes[0];
+      .filter(Number.isFinite);
+    const nextDue = completedIds.includes(row.id)
+      ? undefined
+      : followUpDueTimes[followUpDueTimes.length - 1];
     return {
       ...row,
       lastTouchedAt: new Date().toISOString(),

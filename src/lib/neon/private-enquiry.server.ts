@@ -9,10 +9,22 @@ import {
   type PrivateListingOption,
 } from "./admin-write-schemas.ts";
 import type { StaffAccess } from "./auth.server";
-import { dateOrNull, queryRows, stringOrEmpty, stringOrNull, transactionRows } from "./db.server";
+import {
+  dateOrNull,
+  numberOrNull,
+  queryRows,
+  stringOrEmpty,
+  stringOrNull,
+  transactionRows,
+} from "./db.server";
 import { canonicalListingCte } from "./public-listing-query.js";
 import type { LeadStage } from "../admin/glossary.ts";
-import type { PrivateFollowUpPriority, PrivateFollowUpRow } from "../admin/private-followups.ts";
+import type {
+  PrivateFollowUpCompleteResult,
+  PrivateFollowUpPriority,
+  PrivateFollowUpRow,
+  PrivateFollowUpScheduleResult,
+} from "../admin/private-followups.ts";
 import { staffPhoneSql } from "./staff-phone-sql.ts";
 import { internalTestLeadSql } from "./lead-test-data-sql.ts";
 import { notPrivateVoidedSql, staffResultNameSql } from "./private-enquiry-sql.ts";
@@ -219,6 +231,7 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
     listing_no: string | null;
     property_title: string | null;
     recorder_name: string;
+    agent_name: string | null;
     is_reassigned: boolean;
     created_at: string | Date;
     last_touched_at: string | Date;
@@ -232,6 +245,7 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
               p.title_zh AS property_title,
               c.name, c.phone,
               ${staffResultNameSql("recorder", "Sales")} AS recorder_name,
+              ${staffResultNameSql("assignee", "Sales")} AS agent_name,
               l.private_recorded_by,
               ${leadVersionSql("l")} AS version,
               recent.last_activity_at,
@@ -240,6 +254,7 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
          LEFT JOIN crm_contacts c ON c.id = l.contact_id
          LEFT JOIN properties p ON p.id = l.property_id
          LEFT JOIN staff_users recorder ON recorder.id = l.private_recorded_by
+         LEFT JOIN staff_users assignee ON assignee.id = l.assigned_agent_id
          LEFT JOIN LATERAL (
            SELECT max(activity.created_at) AS last_activity_at
              FROM crm_activities activity WHERE activity.lead_id = l.id
@@ -271,6 +286,7 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
      )
      SELECT id::text, name, phone, stage::text AS stage, source, listing_no, property_title, version,
             COALESCE(NULLIF(trim(recorder_name), ''), 'Sales') AS recorder_name,
+            COALESCE(NULLIF(trim(agent_name), ''), 'Sales') AS agent_name,
             COALESCE(private_recorded_by <> $1::uuid, true) AS is_reassigned,
             created_at, last_touched_at, next_follow_up_at, priority
        FROM classified
@@ -284,6 +300,7 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
     id: row.id,
     name: stringOrNull(row.name),
     phone: stringOrNull(row.phone),
+    agentName: stringOrEmpty(row.agent_name),
     stage: row.stage as LeadStage,
     source: row.source,
     listingNo: stringOrNull(row.listing_no),
@@ -296,4 +313,171 @@ export async function getMyPrivateFollowUps(actor: StaffAccess): Promise<Private
     nextFollowUpAt: dateOrNull(row.next_follow_up_at),
     priority: row.priority as PrivateFollowUpPriority,
   }));
+}
+
+const PRIVATE_FOLLOWUP_ELIGIBLE_SQL = `
+  l.private_recorded_by IS NOT NULL
+  AND l.stage NOT IN ('closed_won', 'closed_lost')
+  AND ${notPrivateVoidedSql("l")}
+  AND l.quality IS NULL
+  AND NOT ${staffPhoneSql("c.phone")}
+  AND NOT ${internalTestLeadSql("l", "c")}
+`;
+
+/**
+ * Record that Sales has followed up: close every open follow_up on their own
+ * eligible private enquiry. Repeating the call is a no-op returning completed 0.
+ * A plain Sales (agent) may only act on leads assigned to them; admin/manager
+ * keep the wider scope used by recordAdminLeadViewing.
+ */
+export async function completePrivateFollowUp(
+  input: { lead_id: string },
+  actor: StaffAccess,
+): Promise<PrivateFollowUpCompleteResult> {
+  const roles = actor?.roles ?? [];
+  const privileged = roles.includes("admin") || roles.includes("manager");
+  if (!actor?.staffId || !(privileged || roles.includes("agent")))
+    throw new Response("Forbidden", { status: 403 });
+  const scope: string | null = privileged ? null : actor.staffId;
+  const results = await transactionRows([
+    {
+      statement: `SELECT l.id, l.assigned_agent_id FROM crm_leads l WHERE l.id = $1::uuid FOR UPDATE`,
+      params: [input.lead_id],
+    },
+    {
+      statement: `WITH target AS (
+          SELECT l.id
+          FROM crm_leads l
+          LEFT JOIN crm_contacts c ON c.id = l.contact_id
+          WHERE l.id = $1::uuid
+            AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
+            AND ${PRIVATE_FOLLOWUP_ELIGIBLE_SQL}
+        ), done AS (
+          UPDATE crm_activities a
+          SET completed_at = now()
+          FROM target t
+          WHERE a.lead_id = t.id AND a.activity_type = 'follow_up' AND a.completed_at IS NULL
+          RETURNING a.id, a.lead_id
+        ), audit AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $3::uuid, 'lead.private.followup.complete', 'lead', done.lead_id,
+            jsonb_build_object('activityId', done.id::text)
+          FROM done
+          RETURNING id
+        )
+        SELECT (SELECT count(*)::int FROM target) AS eligible,
+               (SELECT count(*)::int FROM done) AS completed`,
+      params: [input.lead_id, scope, actor.staffId],
+    },
+  ]);
+  const locked = Array.isArray(results[0]) ? results[0][0] : undefined;
+  if (!locked) {
+    if (scope !== null) throw new Response("Forbidden", { status: 403 });
+    throw new Response("Not found", { status: 404 });
+  }
+  if (scope !== null && stringOrNull(locked.assigned_agent_id) !== scope)
+    throw new Response("Forbidden", { status: 403 });
+  const row = Array.isArray(results[1]) ? results[1][0] : undefined;
+  if (!row || numberOrNull(row.eligible) !== 1) return { ok: false, error: "NOT_ELIGIBLE" };
+  return { ok: true, completed: numberOrNull(row.completed) ?? 0 };
+}
+
+/**
+ * Reschedule a private follow-up. A plain Sales (agent) may only act on leads
+ * assigned to them; admin/manager keep the wider scope used by
+ * recordAdminLeadViewing. In one transaction (under the lead row lock) it closes
+ * earlier open follow_ups and keeps/creates exactly one open follow_up at the
+ * requested instant. Repeating the same instant is a no-op returning the
+ * existing activity, so a lost response can be retried safely.
+ */
+export async function reschedulePrivateFollowUp(
+  input: { lead_id: string; due_at: string },
+  actor: StaffAccess,
+): Promise<PrivateFollowUpScheduleResult> {
+  const roles = actor?.roles ?? [];
+  const privileged = roles.includes("admin") || roles.includes("manager");
+  if (!actor?.staffId || !(privileged || roles.includes("agent")))
+    throw new Response("Forbidden", { status: 403 });
+  const scope: string | null = privileged ? null : actor.staffId;
+  const due = new Date(input.due_at);
+  if (!Number.isFinite(due.getTime())) throw new Response("Invalid due time", { status: 400 });
+  if (due.getTime() <= Date.now()) return { ok: false, error: "DUE_IN_PAST" };
+  const dueIso = due.toISOString();
+  const results = await transactionRows([
+    {
+      statement: `SELECT l.id, l.assigned_agent_id FROM crm_leads l WHERE l.id = $1::uuid FOR UPDATE`,
+      params: [input.lead_id],
+    },
+    {
+      statement: `WITH target AS (
+          SELECT l.id, l.contact_id
+          FROM crm_leads l
+          LEFT JOIN crm_contacts c ON c.id = l.contact_id
+          WHERE l.id = $1::uuid
+            AND ($2::uuid IS NULL OR l.assigned_agent_id = $2::uuid)
+            AND ${PRIVATE_FOLLOWUP_ELIGIBLE_SQL}
+        ), keep AS MATERIALIZED (
+          SELECT a.id, a.due_at
+          FROM crm_activities a
+          JOIN target t ON t.id = a.lead_id
+          WHERE a.activity_type = 'follow_up'
+            AND a.completed_at IS NULL
+            AND a.due_at = $4::timestamptz
+          ORDER BY a.created_at DESC, a.id DESC
+          LIMIT 1
+        ), done AS (
+          UPDATE crm_activities a
+          SET completed_at = now()
+          FROM target t
+          WHERE a.lead_id = t.id
+            AND a.activity_type = 'follow_up'
+            AND a.completed_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM keep k WHERE k.id = a.id)
+          RETURNING a.id, a.lead_id
+        ), ins AS (
+          INSERT INTO crm_activities (
+            lead_id, contact_id, staff_user_id, activity_type, body, due_at, completed_at
+          )
+          SELECT t.id, t.contact_id, $3::uuid, 'follow_up', $5::text, $4::timestamptz, NULL
+          FROM target t
+          WHERE NOT EXISTS (SELECT 1 FROM keep)
+          RETURNING id, lead_id
+        ), audit_done AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $3::uuid, 'lead.private.followup.complete', 'lead', done.lead_id,
+            jsonb_build_object('activityId', done.id::text, 'reason', 'rescheduled')
+          FROM done
+          RETURNING id
+        ), audit_schedule AS (
+          INSERT INTO audit_logs (actor_id, action, subject_type, subject_id, metadata)
+          SELECT $3::uuid, 'lead.private.followup.reschedule', 'lead', ins.lead_id,
+            jsonb_build_object('activityId', ins.id::text, 'dueAt', $4::timestamptz)
+          FROM ins
+          RETURNING id
+        )
+        SELECT (SELECT count(*)::int FROM target) AS eligible,
+               (SELECT count(*)::int FROM done) AS completed,
+               (SELECT count(*)::int FROM ins) AS inserted,
+               COALESCE((SELECT id::text FROM keep), (SELECT id::text FROM ins)) AS activity_id`,
+      params: [input.lead_id, scope, actor.staffId, dueIso, "私人查詢跟進"],
+    },
+  ]);
+  const locked = Array.isArray(results[0]) ? results[0][0] : undefined;
+  if (!locked) {
+    if (scope !== null) throw new Response("Forbidden", { status: 403 });
+    throw new Response("Not found", { status: 404 });
+  }
+  if (scope !== null && stringOrNull(locked.assigned_agent_id) !== scope)
+    throw new Response("Forbidden", { status: 403 });
+  const row = Array.isArray(results[1]) ? results[1][0] : undefined;
+  if (!row || numberOrNull(row.eligible) !== 1) return { ok: false, error: "NOT_ELIGIBLE" };
+  const activityId = stringOrNull(row.activity_id);
+  if (!activityId) throw new Error("Private follow-up could not be scheduled");
+  return {
+    ok: true,
+    activityId,
+    dueAt: dueIso,
+    completed: numberOrNull(row.completed) ?? 0,
+    alreadyScheduled: numberOrNull(row.inserted) === 0,
+  };
 }

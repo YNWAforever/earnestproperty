@@ -101,6 +101,8 @@ export type PrivateFollowUpRow = {
   id: string;
   name: string | null;
   phone: string | null;
+  /** Current assignee's display name, used to sign the prepared WhatsApp message. */
+  agentName: string;
   stage: LeadStage;
   source: string;
   listingNo: string | null;
@@ -113,6 +115,20 @@ export type PrivateFollowUpRow = {
   nextFollowUpAt: string | null;
   priority: PrivateFollowUpPriority;
 };
+
+export type PrivateFollowUpCompleteResult =
+  | { ok: true; completed: number }
+  | { ok: false; error: "NOT_ELIGIBLE" };
+
+export type PrivateFollowUpScheduleResult =
+  | {
+      ok: true;
+      activityId: string;
+      dueAt: string;
+      completed: number;
+      alreadyScheduled: boolean;
+    }
+  | { ok: false; error: "DUE_IN_PAST" | "NOT_ELIGIBLE" };
 
 export function nextStepRateLabel(withNextStep: number, recordedEnquiries: number) {
   if (
